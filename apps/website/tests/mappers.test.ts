@@ -41,6 +41,42 @@ test("whole-media platform associations span every season in the all-seasons vie
   expect(row.allSeasonSegments).toMatchObject([{ start: 1, end: 2, nativeId: "abc" }]);
 });
 
+test("an open-ended run stops at the page's own episode count", () => {
+  // TMDB puts all 59 episodes in season 1; the Douban entry holds the first 24.
+  const seg = (episodeStart: number, nonLinear = false) => ({
+    season: 1,
+    episodeStart,
+    episodeEnd: null,
+    targetEpisodeStart: 1,
+    baseline: "tmdb",
+    nonLinear,
+  });
+  const document = {
+    media: {
+      id: "m1",
+      type: "tv",
+      baseline: "tmdb",
+      snapshot: { title: "T", seasons: [{ season: 1, episodeCount: 59 }] },
+    },
+    variants: [],
+    externalIds: [],
+    associations: [
+      { id: "d1", namespace: "douban", nativeId: "1", segments: [seg(1)], episodeCount: 24 },
+      { id: "d2", namespace: "douban", nativeId: "2", segments: [seg(25)], episodeCount: 99 },
+      { id: "d3", namespace: "douban", nativeId: "3", segments: [seg(48)] },
+      { id: "d4", namespace: "douban", nativeId: "4", segments: [seg(1, true)], episodeCount: 12 },
+    ],
+  } as unknown as MediaDocument;
+
+  const bars = mediaItemFrom("m1", document, null)!.catalogRows[0]!.segmentsBySeason![1]!;
+  expect(bars.map((b) => [b.nativeId, b.start, b.end])).toEqual([
+    ["1", 1, 24], // capped by the page
+    ["4", 1, 59], // out of order: only the page as a whole is known
+    ["2", 25, 59], // the season ends first
+    ["3", 48, 59], // page size unknown
+  ]);
+});
+
 test("auto-check list shows Step 1 and Step 2 conflicts together when Step 1 fails", () => {
   // Only the fields the mapper reads; Step 2 now runs even when Step 1 fails.
   const cr = {

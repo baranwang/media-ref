@@ -259,8 +259,20 @@ function segmentsBySeason(
   }
   assoc.segments.forEach((seg, index) => {
     const season = isMovie ? 0 : seg.season;
+    // An open-ended run reaches the season's end, but no further than the page's own episodes
+    // (a 24-episode Douban entry on a 59-episode TMDB season). Out-of-order pages keep the season.
+    const pageEnd =
+      assoc.episodeCount && !seg.nonLinear
+        ? seg.episodeStart + assoc.episodeCount - Math.max(seg.targetEpisodeStart, 1)
+        : Infinity;
+    const openEnd = Math.min(seasonEpisodeCount(seasons, seg.season) || Infinity, pageEnd);
     const end =
-      seg.episodeEnd ?? (isMovie ? 1 : seasonEpisodeCount(seasons, seg.season) || seg.episodeStart);
+      seg.episodeEnd ??
+      (isMovie
+        ? 1
+        : Number.isFinite(openEnd)
+          ? Math.max(openEnd, seg.episodeStart)
+          : seg.episodeStart);
     (out[season] ??= []).push(
       bar(`${assoc.id}-${index}`, seg.episodeStart, end, seg.targetEpisodeStart, seg.nonLinear),
     );
