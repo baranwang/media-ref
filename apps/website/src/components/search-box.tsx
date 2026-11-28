@@ -6,7 +6,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { searchQuery } from "#/lib/queries";
 import { parseExternalInput } from "#/lib/url-parser";
-import { NAMESPACE_LABELS, NamespaceLogo } from "./brand-logos";
+import { NAMESPACE_LABELS, NamespaceLogo } from "@media-ref/ui/components/brand-logos";
 import { categoryLabelOf } from "./media-card";
 
 const DEBOUNCE_MS = 250;

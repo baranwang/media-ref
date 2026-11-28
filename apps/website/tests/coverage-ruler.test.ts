@@ -1,5 +1,5 @@
 import { expect, test } from "vite-plus/test";
-import { computeRulerTicks } from "../src/components/coverage-bar.tsx";
+import { computeRulerTicks } from "@media-ref/ui/components/coverage-bar";
 
 test("ruler keeps long series readable (#126)", () => {
   const labels = computeRulerTicks(1155, "episode").map((t) => t.label);

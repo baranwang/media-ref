@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { trendingQuery } from "#/lib/queries";
-import { BrandLogo } from "./brand-logos";
+import { BrandLogo } from "@media-ref/ui/components/brand-logos";
 
 const COLLAGE_COLUMNS = 7;
 const COLLAGE_ROWS = 6;

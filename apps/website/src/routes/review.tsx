@@ -22,10 +22,14 @@ import { RiArrowRightUpLine } from "@remixicon/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
-import { NAMESPACE_LABELS, NamespaceLogo } from "#/components/brand-logos";
+import { NAMESPACE_LABELS, NamespaceLogo } from "@media-ref/ui/components/brand-logos";
 import { CheckItemRow } from "#/components/check-item-row";
 import { CommentComposer, CommentThread } from "#/components/comment-thread";
-import { CoverageLegend, CoverageRuler, CoverageTrack } from "#/components/coverage-bar";
+import {
+  CoverageLegend,
+  CoverageRuler,
+  CoverageTrack,
+} from "@media-ref/ui/components/coverage-bar";
 import { TopNav } from "#/components/top-nav";
 import { useAppStore } from "#/lib/app-store";
 import { formatEpisodeRange, formatRelativeTime, formatSegmentEpisodeLabel } from "#/lib/format";

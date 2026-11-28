@@ -4,7 +4,7 @@ import { Empty, EmptyHeader, EmptyTitle } from "@media-ref/ui/components/empty";
 import { Skeleton } from "@media-ref/ui/components/skeleton";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { NamespaceLogo } from "#/components/brand-logos";
+import { NamespaceLogo } from "@media-ref/ui/components/brand-logos";
 import { categoryLabelOf, MediaCard, MediaCardSkeleton } from "#/components/media-card";
 import { SearchBox } from "#/components/search-box";
 import { TopNav } from "#/components/top-nav";

@@ -1,4 +1,7 @@
 import { isCatalogNamespace, isNamespace, type MediaType, type Namespace } from "@media-ref/client";
+import { buildExternalUrl } from "@media-ref/ui/lib/media";
+
+export { buildExternalUrl };
 
 export interface ParsedExternalLink {
   namespace: Namespace;
@@ -37,68 +40,6 @@ const bareIdPatterns: Partial<Record<Namespace, RegExp>> = {
   tencent: tencentCid,
   youku: youkuShowId,
 };
-
-export function buildExternalUrl(
-  namespace: Namespace,
-  nativeId: string,
-  mediaType: MediaType = "tv",
-): string {
-  switch (namespace) {
-    case "bilibili": {
-      if (/^(ss|ep)/i.test(nativeId)) {
-        return `https://www.bilibili.com/bangumi/play/${nativeId.toLowerCase()}`;
-      }
-      if (/^md/i.test(nativeId)) {
-        return `https://www.bilibili.com/bangumi/media/${nativeId.toLowerCase()}`;
-      }
-      return `https://www.bilibili.com/bangumi/play/ss${nativeId}`;
-    }
-    case "tencent":
-      return `https://v.qq.com/x/cover/${nativeId}.html`;
-    case "iqiyi": {
-      if (/^[av]_/.test(nativeId)) return `https://www.iqiyi.com/${nativeId}.html`;
-      if (!/^\d+$/.test(nativeId)) return `https://www.iqiyi.com/a_${nativeId}.html`;
-      // iQIYI page slugs are base36 of (id XOR "upiqgl"); movie/episode tvIds end in 00 and live on v_ pages.
-      const slug = (BigInt(nativeId) ^ 0x75706971676cn).toString(36);
-      return `https://www.iqiyi.com/${nativeId.endsWith("00") ? "v" : "a"}_${slug}.html`;
-    }
-    case "youku": {
-      const show = nativeId.match(youkuShowId);
-      if (show) return `https://list.youku.com/show/id_z${show[1]!.toLowerCase()}.html`;
-      return `https://v.youku.com/v_show/id_${nativeId}.html`;
-    }
-    case "mgtv":
-      return `https://www.mgtv.com/h/${nativeId}.html`;
-    case "tmdb": {
-      const m = nativeId.match(/^(tv|movie):(\d+)$/);
-      if (m) return `https://www.themoviedb.org/${m[1]}/${m[2]}?language=zh-CN`;
-      return `https://www.themoviedb.org/${mediaType}/${nativeId}?language=zh-CN`;
-    }
-    case "tvdb": {
-      const m = nativeId.match(/^(series|movies?|tv|episode|season):(.+)$/i);
-      if (m) {
-        const prefix = m[1]!.toLowerCase();
-        const kind =
-          prefix === "movie" || prefix === "movies" ? "movie" : prefix === "tv" ? "series" : prefix;
-        return `https://thetvdb.com/dereferrer/${kind}/${m[2]!}`;
-      }
-      return `https://thetvdb.com/dereferrer/${mediaType === "movie" ? "movie" : "series"}/${nativeId}`;
-    }
-    case "imdb":
-      return `https://www.imdb.com/title/${nativeId}/`;
-    case "douban":
-      return `https://movie.douban.com/subject/${nativeId}/`;
-    case "trakt": {
-      const m = nativeId.match(/^(movie|show):(.+)$/i);
-      if (m) {
-        return `https://trakt.tv/${m[1]!.toLowerCase() === "movie" ? "movies" : "shows"}/${m[2]!}`;
-      }
-      return `https://trakt.tv/${mediaType === "movie" ? "movies" : "shows"}/${nativeId}`;
-    }
-    case "bangumi":
-      return `https://bgm.tv/subject/${nativeId}`;
-  }
-}
 
 export function parseExternalInput(rawInput: string): ParsedExternalLink | null {
   const trimmed = rawInput.trim();

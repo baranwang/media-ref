@@ -19,7 +19,7 @@ import { useForm } from "@tanstack/react-form";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { AuthLayout } from "#/components/auth-layout";
-import { NamespaceLogo } from "#/components/brand-logos";
+import { NamespaceLogo } from "@media-ref/ui/components/brand-logos";
 import {
   requestSocialSignInUrl,
   resolveOAuthErrorMessage,

@@ -1,0 +1,32 @@
+{
+  "name": "@media-ref/mcp-app",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev",
+    "gen": "vp build && vpx scripts/to-json.ts",
+    "test": "vp test --run"
+  },
+  "dependencies": {
+    "@bufbuild/protobuf": "catalog:",
+    "@media-ref/client": "workspace:*",
+    "@media-ref/ui": "workspace:*",
+    "@modelcontextprotocol/ext-apps": "2.0.4",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "catalog:",
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "@vitejs/plugin-react": "^6.0.1",
+    "tailwindcss": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vite-plugin-singlefile": "2.3.4",
+    "vite-plus": "catalog:"
+  }
+}

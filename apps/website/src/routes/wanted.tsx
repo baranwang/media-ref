@@ -4,7 +4,7 @@ import { Tabs, TabsList, TabsTrigger } from "@media-ref/ui/components/tabs";
 import { infiniteQueryOptions, useSuspenseInfiniteQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState } from "react";
-import { NamespaceLogo } from "#/components/brand-logos";
+import { NamespaceLogo } from "@media-ref/ui/components/brand-logos";
 import { TopNav } from "#/components/top-nav";
 import { fetchDemands } from "#/lib/server-fns";
 

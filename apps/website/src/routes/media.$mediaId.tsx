@@ -35,9 +35,13 @@ import {
 import { useQueries, useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { NAMESPACE_LABELS, NamespaceLogo } from "#/components/brand-logos";
+import { NAMESPACE_LABELS, NamespaceLogo } from "@media-ref/ui/components/brand-logos";
 import { ContributeDrawer } from "#/components/contribute-drawer";
-import { CoverageLegend, CoverageRuler, CoverageTrack } from "#/components/coverage-bar";
+import {
+  CoverageLegend,
+  CoverageRuler,
+  CoverageTrack,
+} from "@media-ref/ui/components/coverage-bar";
 import { TopNav } from "#/components/top-nav";
 import { useAppStore } from "#/lib/app-store";
 import { PLATFORM_COUNT } from "#/lib/catalogs";
