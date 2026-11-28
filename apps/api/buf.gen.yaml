@@ -1,14 +1,10 @@
+# `vp run gen` in this package; the input is the root buf module (`buf generate ../..`).
+# No `clean`: src/gen also holds the MCP App card that @media-ref/mcp-app#gen writes.
 version: v2
-clean: true
 plugins:
-  - local: protoc-gen-es
-    out: packages/client/src/gen
-    opt:
-      - target=ts
-      - import_extension=.ts
   # OpenAPI 3.1 of the public API, comments included; the MCP server reads its tools from it.
   - remote: buf.build/community/sudorandom-connect-openapi:v0.28.0
-    out: apps/api/src/gen
+    out: src/gen
     opt:
       - format=json
       - path=openapi.json

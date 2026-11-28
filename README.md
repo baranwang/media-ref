@@ -7,7 +7,7 @@ Project principles are in [`CONSTITUTION.md`](./CONSTITUTION.md).
 
 ## Workspace Layout
 
-- `proto/mediaref/v1/`: Canonical Protobuf v3 schemas for the public API (single source of truth, including the structured `MediaRef` `oneof`, generated into `packages/client/src/gen` via Buf).
+- `proto/mediaref/v1/`: Canonical Protobuf v3 schemas for the public API (single source of truth, including the structured `MediaRef` `oneof`, generated into `packages/client/src/gen` via Buf; gitignored, see `vp run gen`).
 - `proto/mediaref/internal/v1/`: Website-only RPCs (session or reviewer auth). Generated alongside the public schemas but exposed only through the workspace-only `@media-ref/client/internal` entry, never packed or published.
 - `apps/api` (`@media-ref/api`): ConnectRPC Protobuf Cloudflare Worker (`api.mediaref.org`) built directly on Web Fetch API (`@connectrpc/connect` + Better Auth + Kysely).
 - `apps/worker` (`@media-ref/worker`): Background Cloudflare Worker (Queues & Cron) for evidence gate checks, exploration agent loops, and TMDB daily sync.
@@ -22,11 +22,14 @@ Project principles are in [`CONSTITUTION.md`](./CONSTITUTION.md).
 - [Bun](https://bun.sh/) (see `devEngines` in `package.json`)
 - [Docker](https://www.docker.com/) (for local PostgreSQL 19)
 
-Install dependencies:
+Install dependencies, then generate the files that are not in git:
 
 ```bash
 bun install
+vp run gen
 ```
+
+`vp run gen` writes the Protobuf-ES descriptors (`packages/client/src/gen`), the OpenAPI document and MCP App card (`apps/api/src/gen`), the website route tree (`apps/website/src/routeTree.gen.ts`, by building the site) and the website's Worker types (`apps/website/worker-configuration.d.ts`). All of them are gitignored. Each package's `test`, `build`, `dev`, `deploy` and `check` tasks regenerate what they read through `dependsOn`, so `vp run <task>` (not `bun run`) keeps them current; root `vp check` does not, so rerun `vp run gen` before it when `proto/`, `packages/mcp-app` or the routes change. The OpenAPI step calls a [Buf remote plugin](https://buf.build/community/sudorandom-connect-openapi), so it needs network access.
 
 ## Protobuf & ConnectRPC Codegen
 
@@ -36,8 +39,8 @@ Public APIs are defined under [`proto/mediaref/v1/`](./proto/mediaref/v1/) (`Med
 # Lint .proto schemas with Buf
 vp run proto:lint
 
-# Regenerate TypeScript Protobuf-ES & ConnectRPC descriptors into packages/client/src/gen
-vp run proto:gen
+# Regenerate everything generated (see Prerequisites), including packages/client/src/gen
+vp run gen
 ```
 
 ## Local PostgreSQL 19

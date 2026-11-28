@@ -28,10 +28,6 @@
     "access": "public"
   },
   "scripts": {
-    "build": "vp pack",
-    "dev": "vp pack --watch",
-    "test": "vp test --run",
-    "check": "vp check",
     "prepublishOnly": "vp run build"
   },
   "dependencies": {
@@ -40,6 +36,8 @@
     "@connectrpc/connect-web": "catalog:"
   },
   "devDependencies": {
+    "@bufbuild/buf": "catalog:",
+    "@bufbuild/protoc-gen-es": "catalog:",
     "typescript": "catalog:",
     "vite-plus": "catalog:"
   }

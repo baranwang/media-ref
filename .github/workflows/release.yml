@@ -41,7 +41,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Build and test
         working-directory: packages/client
-        run: bun run test && bun run build
+        run: bunx vp run test && bunx vp run build
       - name: Pack
         working-directory: packages/client
         # Neither bun nor npm applies publishConfig.exports, so hoist it; bun pack resolves catalog: ranges.

@@ -41,3 +41,9 @@ dist-ssr
 .dev.vars.*
 !/apps/api/.dev.vars.example
 !/apps/worker/.dev.vars.example
+
+# Generated files: produced by the gen tasks (`vp run gen`), never committed
+/packages/client/src/gen/
+/apps/api/src/gen/
+/apps/website/src/routeTree.gen.ts
+/apps/website/worker-configuration.d.ts
