@@ -119,7 +119,7 @@ export function MediaCardTitle({
   ].filter(Boolean);
 
   return (
-    <article>
+    <article className="overflow-hidden rounded-2xl border bg-background">
       <header className="relative isolate flex items-end gap-4 overflow-hidden px-5 pt-5 pb-4">
         {backdrop && (
           <>
@@ -307,7 +307,7 @@ export function MediaCardSkeleton() {
     </div>
   );
   return (
-    <div className="flex flex-col gap-5 p-5" aria-busy="true">
+    <div className="flex flex-col gap-5 rounded-2xl border bg-background p-5" aria-busy="true">
       <div className="flex items-end gap-4">
         <Skeleton className="aspect-2/3 w-20 rounded-lg" />
         <div className="flex flex-col gap-2.5">

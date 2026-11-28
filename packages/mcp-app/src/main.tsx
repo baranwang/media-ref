@@ -86,13 +86,15 @@ function App() {
     document.documentElement.classList.toggle("dark", theme === "dark");
   }, [theme]);
 
-  const note = (text: string) => <p className="p-5 text-sm text-muted-foreground">{text}</p>;
+  const note = (text: string) => (
+    <p className="rounded-2xl border bg-background p-5 text-sm text-muted-foreground">{text}</p>
+  );
   if (error) return note("无法连接到对话。");
   if (!shown) return <MediaCardSkeleton />;
   if ("error" in shown) return note(shown.error);
   return (
     <TooltipProvider>
-      <main className="divide-y font-sans text-foreground">
+      <main className="flex flex-col gap-3 font-sans text-foreground">
         {shown.message.map((doc) => (
           <MediaCardTitle
             key={doc.media.id}
