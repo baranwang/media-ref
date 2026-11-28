@@ -20,7 +20,12 @@ import {
   type CatalogCard,
 } from "@media-ref/core";
 import type { ServiceImpl } from "@connectrpc/connect";
-import { authorizePublicRead, getRuntime, type ApiRequestRuntime } from "./context.ts";
+import {
+  authorizePublicRead,
+  getRuntime,
+  scheduleBackgroundTask,
+  type ApiRequestRuntime,
+} from "./context.ts";
 
 const DEFAULT_TRENDING_LIMIT = 18;
 const DEFAULT_SEARCH_LIMIT = 10;
@@ -39,6 +44,7 @@ function browseOptions(runtime: ApiRequestRuntime): CatalogBrowseOptions {
     outbound: runtime.outbound,
     config: runtime.catalogConfig,
     cache: runtime.browseCache,
+    scheduleBackground: (work) => scheduleBackgroundTask(runtime, work),
   };
 }
 

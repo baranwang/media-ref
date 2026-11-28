@@ -59,6 +59,12 @@
       "allowed_sender_addresses": ["noreply@mediaref.org"],
     },
   ],
+  "kv_namespaces": [
+    {
+      "binding": "BROWSE_CACHE",
+      "id": "a8e4eefc90a2407fb321f0950da3a546",
+    },
+  ],
   "hyperdrive": [
     {
       "binding": "HYPERDRIVE_READ",

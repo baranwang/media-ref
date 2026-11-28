@@ -47,21 +47,32 @@ export interface CatalogDetail extends CatalogCard {
   seasons: Array<{ season: number; episodeCount: number }>;
 }
 
-/** Small key-value cache; the API backs it with the Workers Cache API, tests leave it out. */
+/** Small key-value cache; the API backs it with Workers L1 + KV, tests may leave it out. */
 export interface BrowseCache {
   get(key: string): Promise<unknown>;
   put(key: string, value: unknown, ttlSeconds: number): Promise<void>;
+  /**
+   * Read-through loader for trending shelves (`trending:<namespace>:<type>`).
+   * Implementations own layered storage, soft expiration, and background refresh;
+   * `load` must return the full unsliced shelf.
+   */
+  getOrLoadTrending?(
+    key: string,
+    load: () => Promise<CatalogCard[]>,
+    scheduleBackground?: (work: () => Promise<unknown>) => void,
+  ): Promise<CatalogCard[]>;
 }
 
 export interface CatalogBrowseOptions {
   outbound: OutboundClient;
   config?: CatalogGatewayConfig;
   cache?: BrowseCache;
+  scheduleBackground?: (work: () => Promise<unknown>) => void;
 }
 
 export const TRENDING_CACHE_TTL_SECONDS = 3600;
-/** An empty or failed shelf is remembered this long so a blocked upstream is not retried per page view. */
-export const TRENDING_FAILURE_TTL_SECONDS = 600;
+/** An empty or failed shelf is remembered briefly in simple caches so a blocked upstream is not retried per page view. */
+export const TRENDING_FAILURE_TTL_SECONDS = 60;
 export const DETAIL_CACHE_TTL_SECONDS = 6 * 3600;
 export const TMDB_POSTER_BASE = "https://image.tmdb.org/t/p/w500";
 export const TMDB_BACKDROP_BASE = "https://image.tmdb.org/t/p/w1280";
@@ -136,10 +147,24 @@ async function fetchJson(
       headers: { accept: "application/json", ...headers },
       timeoutMs,
     });
-  } catch {
+  } catch (error) {
+    console.warn("catalog_browse", {
+      event: "upstream_request_failed",
+      source: "upstream",
+      namespace,
+      error: error instanceof Error ? error.message : String(error),
+    });
     return null;
   }
   if (response.status < 200 || response.status >= 300) {
+    if (response.status !== 404) {
+      console.warn("catalog_browse", {
+        event: "upstream_http_error",
+        source: "upstream",
+        namespace,
+        status: response.status,
+      });
+    }
     return null;
   }
   try {
@@ -573,14 +598,21 @@ export async function listTrending(
   opts: CatalogBrowseOptions,
 ): Promise<CatalogCard[]> {
   const key = `trending:${namespace}:${type}`;
-  const hit = opts.cache ? await opts.cache.get(key).catch(() => null) : null;
+  const load = () => TRENDING_LOADERS[namespace](opts, type);
   let cards: CatalogCard[];
-  if (Array.isArray(hit)) {
-    cards = hit as CatalogCard[];
+  if (opts.cache?.getOrLoadTrending) {
+    cards = await opts.cache.getOrLoadTrending(key, load, opts.scheduleBackground);
+  } else if (opts.cache) {
+    const hit = await opts.cache.get(key).catch(() => null);
+    if (Array.isArray(hit)) {
+      cards = hit as CatalogCard[];
+    } else {
+      cards = await load();
+      const ttl = cards.length > 0 ? TRENDING_CACHE_TTL_SECONDS : TRENDING_FAILURE_TTL_SECONDS;
+      await opts.cache.put(key, cards, ttl).catch(() => undefined);
+    }
   } else {
-    cards = await TRENDING_LOADERS[namespace](opts, type);
-    const ttl = cards.length > 0 ? TRENDING_CACHE_TTL_SECONDS : TRENDING_FAILURE_TTL_SECONDS;
-    await opts.cache?.put(key, cards, ttl).catch(() => undefined);
+    cards = await load();
   }
   return cards.slice(0, Math.min(Math.max(limit, 1), MAX_TRENDING_LIMIT));
 }

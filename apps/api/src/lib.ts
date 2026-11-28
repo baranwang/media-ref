@@ -24,6 +24,12 @@ export {
 export { createApiApp, type ApiApp, type ApiConfig, type ApiDeps } from "./app.ts";
 export { associationServiceImpl } from "./associations.ts";
 export {
+  createWorkersBrowseCache,
+  type BrowseKvStore,
+  type BrowseL1Cache,
+  type WorkersBrowseCacheOptions,
+} from "./browse-cache.ts";
+export {
   AUTH_BASE_PATH,
   createAuth,
   DEFAULT_API_BASE_URL,
