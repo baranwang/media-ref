@@ -1,12 +1,16 @@
-import { isBrowseNamespace, type BrowseCache, type CatalogCard } from "@media-ref/core";
+import {
+  TRENDING_CACHE_TTL_SECONDS,
+  TRENDING_FAILURE_TTL_SECONDS,
+  isValidCatalogCard,
+  type BrowseCache,
+  type CatalogCard,
+} from "@media-ref/core";
 
 // Synthetic origin for cache keys; the Cache API only keys on URLs and never fetches them.
 const CACHE_ORIGIN = "https://browse-cache.mediaref.internal/";
 
 const TRENDING_KV_ENVELOPE_VERSION = 1;
-const TRENDING_FRESH_TTL_SECONDS = 3600;
 const TRENDING_STALE_COOLDOWN_SECONDS = 300;
-const TRENDING_COLD_FAILURE_TTL_SECONDS = 60;
 const TRENDING_MIN_REMAINING_L1_TTL_SECONDS = 60;
 
 export interface BrowseL1Cache {
@@ -16,11 +20,7 @@ export interface BrowseL1Cache {
 
 export interface BrowseKvStore {
   get(key: string): Promise<string | null>;
-  put(
-    key: string,
-    value: string,
-    options?: { expiration?: number; expirationTtl?: number },
-  ): Promise<void>;
+  put(key: string, value: string): Promise<void>;
 }
 
 export interface WorkersBrowseCacheOptions {
@@ -54,26 +54,6 @@ function isKvRateLimitError(error: unknown): boolean {
     return true;
   }
   return /\b429\b|too many requests|rate limit/i.test(formatError(error));
-}
-
-function isValidCatalogCard(value: unknown): value is CatalogCard {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return false;
-  }
-  const card = value as Record<string, unknown>;
-  return (
-    typeof card.key === "string" &&
-    card.key.length > 0 &&
-    typeof card.namespace === "string" &&
-    isBrowseNamespace(card.namespace) &&
-    (card.type === "movie" || card.type === "tv") &&
-    typeof card.isAnime === "boolean" &&
-    typeof card.title === "string" &&
-    card.title.length > 0 &&
-    (card.originalTitle === null || typeof card.originalTitle === "string") &&
-    (card.year === null || (typeof card.year === "number" && Number.isFinite(card.year))) &&
-    (card.posterUrl === null || typeof card.posterUrl === "string")
-  );
 }
 
 function parseTrendingKvEnvelope(raw: string): TrendingKvEnvelope | null {
@@ -216,16 +196,24 @@ export function createWorkersBrowseCache(
     const envelope: TrendingKvEnvelope = {
       v: TRENDING_KV_ENVELOPE_VERSION,
       fetchedAt,
-      freshUntil: fetchedAt + TRENDING_FRESH_TTL_SECONDS * 1000,
+      freshUntil: fetchedAt + TRENDING_CACHE_TTL_SECONDS * 1000,
       items,
     };
-    await Promise.all([writeL1(key, items, TRENDING_FRESH_TTL_SECONDS), writeKv(key, envelope)]);
+    await Promise.all([writeL1(key, items, TRENDING_CACHE_TTL_SECONDS), writeKv(key, envelope)]);
   }
 
   async function safeLoad(key: string, load: () => Promise<CatalogCard[]>): Promise<CatalogCard[]> {
     try {
       const cards = await load();
-      return Array.isArray(cards) ? cards : [];
+      if (!Array.isArray(cards) || !cards.every(isValidCatalogCard)) {
+        console.warn("browse_cache", {
+          event: "trending_load_invalid",
+          source: "upstream",
+          key,
+        });
+        return [];
+      }
+      return cards;
     } catch (error) {
       console.warn("browse_cache", {
         event: "trending_load_failed",
@@ -294,7 +282,7 @@ export function createWorkersBrowseCache(
         return cards;
       }
       // Cold start failure / empty result: never write to KV; remember briefly in L1 only.
-      await writeL1(key, [], TRENDING_COLD_FAILURE_TTL_SECONDS);
+      await writeL1(key, [], TRENDING_FAILURE_TTL_SECONDS);
       return [];
     },
   };

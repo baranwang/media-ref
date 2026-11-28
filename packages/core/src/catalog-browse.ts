@@ -590,6 +590,26 @@ export function isBrowseNamespace(value: string): value is BrowseNamespace {
   return value in TRENDING_LOADERS;
 }
 
+export function isValidCatalogCard(value: unknown): value is CatalogCard {
+  const card = asRecord(value);
+  if (!card) {
+    return false;
+  }
+  return (
+    typeof card.key === "string" &&
+    card.key.length > 0 &&
+    typeof card.namespace === "string" &&
+    isBrowseNamespace(card.namespace) &&
+    (card.type === "movie" || card.type === "tv") &&
+    typeof card.isAnime === "boolean" &&
+    typeof card.title === "string" &&
+    card.title.length > 0 &&
+    (card.originalTitle === null || typeof card.originalTitle === "string") &&
+    (card.year === null || (typeof card.year === "number" && Number.isFinite(card.year))) &&
+    (card.posterUrl === null || typeof card.posterUrl === "string")
+  );
+}
+
 /** Trending titles on one catalog site. Failures yield an empty list, never an error. */
 export async function listTrending(
   namespace: BrowseNamespace,

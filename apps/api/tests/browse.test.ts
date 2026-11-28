@@ -598,13 +598,9 @@ function createMemoryKvStore(): MemoryKvStore {
       store.getCount += 1;
       return values.get(key) ?? null;
     },
-    async put(
-      key: string,
-      value: string,
-      options?: { expiration?: number; expirationTtl?: number },
-    ) {
+    async put(key: string, value: string, ...extraArgs: unknown[]) {
       store.putCount += 1;
-      store.putOptions.push(options);
+      store.putOptions.push(extraArgs[0]);
       values.set(key, value);
     },
     async delete(key: string) {
@@ -1018,7 +1014,7 @@ describe("BrowseService layered trending cache (L1 + KV SWR)", () => {
     expect(after.items.map((c) => c.key)).toEqual(["tmdb:tv:1399"]);
   });
 
-  test("stale-if-error preserves KV and L1 when background refresh gets 429 or empty array, then recovers after 300s cooldown", async () => {
+  test("stale-if-error preserves KV and L1 when background refresh gets 429, empty array, or thrown network error, then recovers after 300s cooldown", async () => {
     const { testDb } = await seedLibraryDb();
     const clock = createFakeClock();
     const kv = createMemoryKvStore();
@@ -1041,7 +1037,7 @@ describe("BrowseService layered trending cache (L1 + KV SWR)", () => {
 
     // Expire freshness; first refresh receives HTTP 429.
     clock.advanceSeconds(3600);
-    let mode: "429" | "empty" | "ok" = "429";
+    let mode: "429" | "empty" | "throw" | "ok" = "429";
     let traktCallsB = 0;
     const coloB = createColoClient({
       testDb,
@@ -1050,6 +1046,7 @@ describe("BrowseService layered trending cache (L1 + KV SWR)", () => {
           traktCallsB += 1;
           if (mode === "429") return json(req.url, { error: "rate_limited" }, 429);
           if (mode === "empty") return json(req.url, []);
+          if (mode === "throw") throw new Error("network reset during SWR refresh");
           return json(req.url, [
             { watchers: 50, show: { title: "Game of Thrones", year: 2011, ids: { tmdb: 1399 } } },
           ]);
@@ -1100,6 +1097,28 @@ describe("BrowseService layered trending cache (L1 + KV SWR)", () => {
     expect(afterEmpty.items.map((c) => c.key)).toEqual(["tmdb:tv:95479"]);
     expect(traktCallsB).toBe(2);
 
+    // Advance past 300s cooldown; next refresh throws a network error from upstream.
+    clock.advanceSeconds(300);
+    mode = "throw";
+    const onThrow = await coloB.rpc.browse.listTrending({
+      namespace: "trakt",
+      type: proto.BrowseType.UNSPECIFIED,
+    });
+    expect(onThrow.items.map((c) => c.key)).toEqual(["tmdb:tv:95479"]);
+    await coloB.drainBackground();
+    expect(coloB.backgroundErrors).toEqual([]);
+    expect(kv.putCount).toBe(1);
+    expect(kv.values.get("trending:trakt:all")).toBe(rawBefore);
+    expect(traktCallsB).toBe(3);
+
+    // L1 still serves stale shelf after thrown network error.
+    const afterThrow = await coloB.rpc.browse.listTrending({
+      namespace: "trakt",
+      type: proto.BrowseType.UNSPECIFIED,
+    });
+    expect(afterThrow.items.map((c) => c.key)).toEqual(["tmdb:tv:95479"]);
+    expect(traktCallsB).toBe(3);
+
     // Advance past 300s cooldown again; upstream recovers with new shelf.
     clock.advanceSeconds(300);
     mode = "ok";
@@ -1116,6 +1135,91 @@ describe("BrowseService layered trending cache (L1 + KV SWR)", () => {
       type: proto.BrowseType.UNSPECIFIED,
     });
     expect(recovered.items.map((c) => c.key)).toEqual(["tmdb:tv:1399"]);
+  });
+
+  test("safeLoad rejects malformed card arrays and thrown loader errors without overwriting valid stale KV or L1", async () => {
+    const clock = createFakeClock();
+    const kv = createMemoryKvStore();
+    const l1 = createMemoryL1Cache(clock);
+    const cache = createWorkersBrowseCache({ l1, kv, now: clock.now });
+    if (!cache) {
+      throw new Error("expected workers browse cache");
+    }
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const validCard = {
+        key: "tmdb:tv:95479",
+        namespace: "trakt" as const,
+        type: "tv" as const,
+        isAnime: true,
+        title: "咒术回战",
+        originalTitle: "呪術廻戦",
+        year: 2020,
+        posterUrl: null,
+      };
+      const background: Promise<unknown>[] = [];
+      const schedule = (work: () => Promise<unknown>) => {
+        background.push(work());
+      };
+
+      // Seed valid shelf into L1 + KV.
+      const seeded = await cache.getOrLoadTrending!(
+        "trending:trakt:all",
+        async () => [validCard],
+        schedule,
+      );
+      expect(seeded).toEqual([validCard]);
+      expect(kv.putCount).toBe(1);
+      const rawBefore = kv.values.get("trending:trakt:all");
+
+      // Advance past freshness; malformed card returned during SWR must not overwrite KV or L1.
+      clock.advanceSeconds(3600);
+      const staleOnInvalid = await cache.getOrLoadTrending!(
+        "trending:trakt:all",
+        async () => [{ key: "bad-card" } as never],
+        schedule,
+      );
+      expect(staleOnInvalid).toEqual([validCard]);
+      await Promise.all(background.splice(0));
+      expect(kv.putCount).toBe(1);
+      expect(kv.values.get("trending:trakt:all")).toBe(rawBefore);
+
+      // L1 still holds the valid stale card during 300s cooldown.
+      const cachedDuringCooldown = await cache.getOrLoadTrending!(
+        "trending:trakt:all",
+        async () => {
+          throw new Error("should not call loader during cooldown");
+        },
+        schedule,
+      );
+      expect(cachedDuringCooldown).toEqual([validCard]);
+
+      // Advance past 300s cooldown; direct loader rejection during SWR preserves KV and L1.
+      clock.advanceSeconds(300);
+      const staleOnThrow = await cache.getOrLoadTrending!(
+        "trending:trakt:all",
+        async () => {
+          throw new Error("upstream socket hang up");
+        },
+        schedule,
+      );
+      expect(staleOnThrow).toEqual([validCard]);
+      await Promise.all(background.splice(0));
+      expect(kv.putCount).toBe(1);
+      expect(kv.values.get("trending:trakt:all")).toBe(rawBefore);
+
+      // Cold start receiving invalid cards writes nothing to KV and returns [].
+      const coldInvalid = await cache.getOrLoadTrending!(
+        "trending:douban:movie",
+        async () => [{ key: "", namespace: "douban" } as never],
+        schedule,
+      );
+      expect(coldInvalid).toEqual([]);
+      expect(kv.values.has("trending:douban:movie")).toBe(false);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   test("cold start on 429 writes only a 60s L1 negative cache with zero KV writes and retries after 60s", async () => {
