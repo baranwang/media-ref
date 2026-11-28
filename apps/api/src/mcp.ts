@@ -124,7 +124,8 @@ function createServer(transport: Transport): McpServer {
           uri: MEDIA_CARD_URI,
           mimeType: MCP_APP_MIME_TYPE,
           text: mediaCardHtml,
-          _meta: { ui: { csp: MEDIA_CARD_CSP } },
+          // The card draws its own rounded frame; a host border would double it.
+          _meta: { ui: { csp: MEDIA_CARD_CSP, prefersBorder: false } },
         },
       ],
     }),

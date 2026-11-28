@@ -242,6 +242,7 @@ describe("MCP server at /mcp", () => {
     // Scripts and styles are inlined; only poster images come from outside, listed in the CSP.
     expect(content.text).not.toMatch(/<(script|link)[^>]+(src|href)=/);
     expect(content._meta.ui.csp.resourceDomains).toContain("https://image.tmdb.org");
+    expect(content._meta.ui.prefersBorder).toBe(false);
   });
 
   test("rejects requests without a key or with an invalid key at the HTTP layer", async () => {
