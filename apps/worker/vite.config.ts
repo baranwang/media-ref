@@ -9,6 +9,7 @@ export class WorkerEntrypoint {
     this.env = env;
   }
 }
+export const tracing = { getActiveSpan: () => undefined };
 `;
 
 export default defineConfig({
