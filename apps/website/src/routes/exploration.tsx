@@ -9,7 +9,7 @@ import { RiArrowDownSLine, RiArrowRightUpLine } from "@remixicon/react";
 import { infiniteQueryOptions, useInfiniteQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { NAMESPACE_LABELS, NamespaceLogo } from "#/components/brand-logos";
+import { NAMESPACE_LABELS, NamespaceLogo } from "@media-ref/ui/components/brand-logos";
 import { TopNav } from "#/components/top-nav";
 import { useAppStore } from "#/lib/app-store";
 import { formatRelativeTime } from "#/lib/format";

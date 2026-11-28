@@ -23,7 +23,7 @@ import {
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { useAppStore } from "#/lib/app-store";
-import { BrandLogo } from "./brand-logos";
+import { BrandLogo } from "@media-ref/ui/components/brand-logos";
 import { SearchBox } from "./search-box";
 
 interface TopNavProps {

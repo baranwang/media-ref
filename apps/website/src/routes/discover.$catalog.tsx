@@ -19,7 +19,7 @@ import { Tabs, TabsList, TabsTrigger } from "@media-ref/ui/components/tabs";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link, notFound } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
-import { NamespaceLogo } from "#/components/brand-logos";
+import { NamespaceLogo } from "@media-ref/ui/components/brand-logos";
 import { MediaCard, MediaCardSkeleton } from "#/components/media-card";
 import { TopNav } from "#/components/top-nav";
 import { DISCOVERY_CATALOGS, isBrowseSlug } from "#/lib/catalogs";

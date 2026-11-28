@@ -1,66 +1,20 @@
 import type { ChangeRequestLink } from "./change-request-link";
 import type {
-  BaselineSource,
-  CatalogNamespace,
   ChangeRequestStatus,
   MediaType,
   Namespace,
   PlatformNamespace,
 } from "@media-ref/client";
+import type { MediaCategory } from "@media-ref/ui/lib/media";
 
-/** One bar on a coverage track. */
-export interface CoverageSegment {
-  id: string;
-  title: string;
-  nativeId: string;
-  /** 1-based start episode (or season in all-seasons mode) */
-  start: number;
-  /** 1-based inclusive end episode (or season in all-seasons mode) */
-  end: number;
-  targetStart?: number;
-  nonLinear?: boolean;
-  /** An authority catalog ID is independent of change requests. */
-  isExternalId?: boolean;
-  status: "confirmed" | "pending" | "muted";
-  changeRequestId?: string;
-  /** Association that backs this bar (for version history). */
-  associationId?: string;
-}
-
-export interface PlatformVariantRow {
-  id: string;
-  namespace: PlatformNamespace;
-  variantId: string | null;
-  label: string;
-  isDefault?: boolean;
-  /** Season-keyed coverage segments; key 0 represents whole-movie coverage */
-  segmentsBySeason: Record<number, CoverageSegment[]>;
-  /** All-seasons summary segments (season ranges) */
-  allSeasonSegments?: CoverageSegment[];
-}
-
-export interface CatalogDirectoryRow {
-  id: string;
-  namespace: CatalogNamespace;
-  roleLabel: string;
-  /** Replaces roleLabel when the all-seasons overview is shown */
-  allSeasonsRoleLabel?: string;
-  isBaseline?: boolean;
-  wholeMediaNativeId?: string;
-  wholeMediaLabel?: string;
-  /** The directory shows one label. Review needs the evidence state of every whole entry. */
-  wholeMediaEntries?: Omit<CoverageSegment, "start" | "end">[];
-  segmentsBySeason?: Record<number, CoverageSegment[]>;
-  allSeasonSegments?: CoverageSegment[];
-  externalUrl?: string;
-}
-
-export interface MediaSeasonInfo {
-  season: number;
-  episodeCount: number;
-}
-
-export type MediaCategory = "tv" | "movie" | "anime";
+export type {
+  CatalogDirectoryRow,
+  CoverageSegment,
+  MediaCategory,
+  MediaItem,
+  MediaSeasonInfo,
+  PlatformVariantRow,
+} from "@media-ref/ui/lib/media";
 
 /** A title on a list/grid. `id` is the route param for `/media/$mediaId`. */
 export interface CardItem {
@@ -76,35 +30,6 @@ export interface CardItem {
   category: MediaCategory;
   posterUrl: string | null;
   platforms: PlatformNamespace[];
-}
-
-/** Media detail page model: MediaRef coverage (when in the library) + catalog presentation. */
-export interface MediaItem {
-  /** Route param: the media UUID when in the library, otherwise the catalog key. */
-  id: string;
-  mediaId: string | null;
-  /** Catalog key for presentation lookups and as the change-request target. */
-  catalogKey: string;
-  type: MediaType;
-  category: MediaCategory;
-  title: string;
-  originalTitle: string | null;
-  yearRange: string;
-  year: number | null;
-  region: string;
-  statusLabel: string;
-  genres: string[];
-  synopsis: string;
-  credits: Array<{ role: string; name: string }>;
-  posterUrl: string | null;
-  backdropUrl: string | null;
-  baseline: BaselineSource | null;
-  seasons: MediaSeasonInfo[];
-  totalEpisodes?: number;
-  defaultSeason?: number;
-  platformRows: PlatformVariantRow[];
-  catalogRows: CatalogDirectoryRow[];
-  catalogNote?: string;
 }
 
 export interface DemandItem {

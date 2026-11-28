@@ -22,7 +22,7 @@ import { cn } from "@media-ref/ui/lib/utils";
 import { RiArrowLeftSLine, RiArrowRightUpLine } from "@remixicon/react";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { NAMESPACE_LABELS, NamespaceLogo } from "#/components/brand-logos";
+import { NAMESPACE_LABELS, NamespaceLogo } from "@media-ref/ui/components/brand-logos";
 import { CheckItemRow } from "#/components/check-item-row";
 import { CommentComposer, CommentThread } from "#/components/comment-thread";
 import { ReviewAgentNote } from "#/components/review-agent-note";

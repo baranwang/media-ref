@@ -1,7 +1,6 @@
-import { Tooltip, TooltipContent, TooltipTrigger } from "@media-ref/ui/components/tooltip";
-import { cn } from "@media-ref/ui/lib/utils";
-import { formatSegmentEpisodeLabel } from "#/lib/format";
-import type { CoverageSegment } from "#/lib/types";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./tooltip";
+import { cn } from "../lib/utils";
+import { formatSegmentEpisodeLabel, type CoverageSegment } from "../lib/media";
 
 export function computeRulerTicks(
   total: number,

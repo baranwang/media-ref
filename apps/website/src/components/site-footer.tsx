@@ -1,6 +1,6 @@
 import { RiArrowRightUpLine, RiGithubLine } from "@remixicon/react";
 import { Link } from "@tanstack/react-router";
-import { BrandLogo } from "./brand-logos";
+import { BrandLogo } from "@media-ref/ui/components/brand-logos";
 
 const linkClass =
   "-my-1 py-1 text-muted-foreground transition-colors hover:text-foreground pointer-coarse:-my-2.5 pointer-coarse:py-2.5";

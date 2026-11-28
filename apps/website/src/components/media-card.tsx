@@ -1,7 +1,7 @@
 import { Skeleton } from "@media-ref/ui/components/skeleton";
 import { Link } from "@tanstack/react-router";
 import type { CardItem, MediaCategory } from "#/lib/types";
-import { NamespaceLogo } from "./brand-logos";
+import { NamespaceLogo } from "@media-ref/ui/components/brand-logos";
 
 export function categoryLabelOf(category: MediaCategory): string {
   return category === "movie" ? "电影" : category === "anime" ? "动画" : "剧集";

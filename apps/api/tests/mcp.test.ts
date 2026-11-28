@@ -223,6 +223,27 @@ describe("MCP server at /mcp", () => {
     expect(unknownField).toMatchObject({ isError: true, data: { error: "INVALID_ARGUMENT" } });
   });
 
+  test("serves the get_media card as an MCP Apps resource", async () => {
+    const { app, readKey } = await setup();
+    const headers = { "x-api-key": readKey };
+
+    const tools = (await mcp(app, "tools/list", {}, headers)).body.result.tools as {
+      name: string;
+      _meta?: { ui?: { resourceUri: string } };
+    }[];
+    const uri = tools.find((tool) => tool.name === "get_media")!._meta!.ui!.resourceUri;
+    expect(uri).toMatch(/^ui:\/\//);
+    expect(tools.filter((tool) => tool._meta?.ui).map((tool) => tool.name)).toEqual(["get_media"]);
+
+    const read = await mcp(app, "resources/read", { uri }, headers);
+    const [content] = read.body.result.contents;
+    expect(content.mimeType).toBe("text/html;profile=mcp-app");
+    expect(content.text).toContain("ui/notifications/tool-result");
+    // Scripts and styles are inlined; only poster images come from outside, listed in the CSP.
+    expect(content.text).not.toMatch(/<(script|link)[^>]+(src|href)=/);
+    expect(content._meta.ui.csp.resourceDomains).toContain("https://image.tmdb.org");
+  });
+
   test("rejects requests without a key or with an invalid key at the HTTP layer", async () => {
     const { app } = await setup();
 

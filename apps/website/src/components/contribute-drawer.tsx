@@ -37,8 +37,8 @@ import { useAppStore } from "#/lib/app-store";
 import { browserClients, mediaDetailQuery } from "#/lib/queries";
 import type { CoverageSegment, MediaItem } from "#/lib/types";
 import { contributionLinkFields, parseExternalInput } from "#/lib/url-parser";
-import { NAMESPACE_LABELS, NamespaceLogo } from "./brand-logos";
-import { CoverageRuler, CoverageTrack } from "./coverage-bar";
+import { NAMESPACE_LABELS, NamespaceLogo } from "@media-ref/ui/components/brand-logos";
+import { CoverageRuler, CoverageTrack } from "@media-ref/ui/components/coverage-bar";
 
 type ScopeKind = "whole_media" | "whole_season" | "partial" | "single";
 

@@ -11,7 +11,7 @@ import {
 import { Skeleton } from "@media-ref/ui/components/skeleton";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { NAMESPACE_LABELS, NamespaceLogo } from "#/components/brand-logos";
+import { NAMESPACE_LABELS, NamespaceLogo } from "@media-ref/ui/components/brand-logos";
 import { TopNav } from "#/components/top-nav";
 import { useAppStore } from "#/lib/app-store";
 import { formatDateTime } from "#/lib/format";

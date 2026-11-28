@@ -1,5 +1,5 @@
 import type { Namespace } from "@media-ref/client";
-import { cn } from "@media-ref/ui/lib/utils";
+import { cn } from "../lib/utils";
 import { useId, type ReactNode } from "react";
 
 export const NAMESPACE_LABELS: Record<Namespace, string> = {
