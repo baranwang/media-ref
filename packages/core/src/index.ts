@@ -500,8 +500,11 @@ export {
   type OutboundProxyConfig,
 } from "./outbound.ts";
 export {
+  TRENDING_CACHE_TTL_SECONDS,
+  TRENDING_FAILURE_TTL_SECONDS,
   getCatalogDetail,
   isBrowseNamespace,
+  isValidCatalogCard,
   listTrending,
   resolveLookupKeys,
   searchCatalogTitles,

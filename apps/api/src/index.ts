@@ -59,7 +59,7 @@ export async function handleWorkerRequest(
       emailBinding: env.EMAIL,
       defaultEmailFrom: env.EMAIL_FROM ?? DEFAULT_EMAIL_FROM,
     }),
-    browseCache: createWorkersBrowseCache(),
+    browseCache: createWorkersBrowseCache({ kv: env.BROWSE_CACHE }),
     usageRecorder: createAnalyticsUsageRecorder(env.API_USAGE),
     usageReader: createAnalyticsUsageReader(env.ANALYTICS_SQL),
     onBackgroundTask: (promise) => {

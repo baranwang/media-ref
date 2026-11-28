@@ -6,9 +6,14 @@ import {
   type FakeOutboundHandlers,
 } from "@media-ref/core";
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
-import { afterEach, describe, expect, test } from "vite-plus/test";
+import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import { INTERNAL_VISITOR_IP_HEADER } from "../src/app.ts";
-import { createApiApp } from "../src/lib.ts";
+import {
+  createApiApp,
+  createWorkersBrowseCache,
+  type BrowseKvStore,
+  type BrowseL1Cache,
+} from "../src/lib.ts";
 import { createRpcClients, expectRpcError, TEST_BASE_URL } from "./rpc-helpers.ts";
 
 const TEST_AUTH_SECRET = "test-browse-secret-4d1a-8c2e-77f0-91bb-3e5d6c7a8b9c0d1e2f3a";
@@ -504,5 +509,1022 @@ describe("BrowseService", () => {
         liveChangeRequestId: null,
       },
     ]);
+  });
+});
+
+interface FakeClock {
+  now: () => number;
+  advanceMs: (ms: number) => void;
+  advanceSeconds: (seconds: number) => void;
+}
+
+function createFakeClock(initialMs = Date.UTC(2026, 10, 28, 12, 0, 0)): FakeClock {
+  let current = initialMs;
+  return {
+    now: () => current,
+    advanceMs: (ms) => {
+      current += ms;
+    },
+    advanceSeconds: (seconds) => {
+      current += seconds * 1000;
+    },
+  };
+}
+
+interface MemoryL1Entry {
+  body: string;
+  contentType: string;
+  expiresAt: number;
+}
+
+interface MemoryL1Cache extends BrowseL1Cache {
+  matchCount: number;
+  putCount: number;
+  lastTtlSeconds: Map<string, number>;
+}
+
+function createMemoryL1Cache(clock: FakeClock): MemoryL1Cache {
+  const entries = new Map<string, MemoryL1Entry>();
+  const lastTtlSeconds = new Map<string, number>();
+  const cache: MemoryL1Cache = {
+    matchCount: 0,
+    putCount: 0,
+    lastTtlSeconds,
+    async match(request: Request) {
+      cache.matchCount += 1;
+      const entry = entries.get(request.url);
+      if (!entry) return undefined;
+      if (clock.now() >= entry.expiresAt) {
+        entries.delete(request.url);
+        return undefined;
+      }
+      return new Response(entry.body, { headers: { "content-type": entry.contentType } });
+    },
+    async put(request: Request, response: Response) {
+      cache.putCount += 1;
+      const cc = response.headers.get("cache-control") ?? "";
+      const match = cc.match(/max-age=(\d+)/i);
+      const maxAge = match ? Number(match[1]) : 0;
+      lastTtlSeconds.set(request.url, maxAge);
+      const body = await response.text();
+      entries.set(request.url, {
+        body,
+        contentType: response.headers.get("content-type") ?? "application/json",
+        expiresAt: clock.now() + maxAge * 1000,
+      });
+    },
+  };
+  return cache;
+}
+
+interface MemoryKvStore extends BrowseKvStore {
+  values: Map<string, string>;
+  getCount: number;
+  putCount: number;
+  putOptions: Array<unknown>;
+  deleteCount: number;
+  delete(key: string): Promise<void>;
+}
+
+function createMemoryKvStore(): MemoryKvStore {
+  const values = new Map<string, string>();
+  const store: MemoryKvStore = {
+    values,
+    getCount: 0,
+    putCount: 0,
+    putOptions: [],
+    deleteCount: 0,
+    async get(key: string) {
+      store.getCount += 1;
+      return values.get(key) ?? null;
+    },
+    async put(key: string, value: string, ...extraArgs: unknown[]) {
+      store.putCount += 1;
+      store.putOptions.push(extraArgs[0]);
+      values.set(key, value);
+    },
+    async delete(key: string) {
+      store.deleteCount += 1;
+      values.delete(key);
+    },
+  };
+  return store;
+}
+
+describe("BrowseService layered trending cache (L1 + KV SWR)", () => {
+  const handles: TestDbHandle[] = [];
+
+  afterEach(async () => {
+    while (handles.length > 0) {
+      await handles.pop()?.cleanup();
+    }
+  });
+
+  async function seedLibraryDb() {
+    const testDb = await createTestDb();
+    handles.push(testDb);
+    const media = await testDb.writeDb
+      .insertInto("media")
+      .values({
+        type: "tv",
+        baseline: "tmdb",
+        title: "咒术回战",
+        original_title: "呪術廻戦",
+        year: 2020,
+        seasons: JSON.stringify([{ season: 1, episodeCount: 24, airYear: 2020 }]),
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    const variant = await testDb.writeDb
+      .insertInto("variants")
+      .values({ media_id: media.id, platform: "bilibili", description: "原声", is_default: true })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await testDb.writeDb
+      .insertInto("associations")
+      .values([
+        {
+          status: "confirmed",
+          is_external_id: true,
+          media_id: media.id,
+          namespace: "tmdb",
+          native_id: "tv:95479",
+        },
+        {
+          status: "confirmed",
+          media_id: media.id,
+          namespace: "bilibili",
+          native_id: "ss38221",
+          variant_id: variant.id,
+        },
+      ])
+      .execute();
+    return { testDb, mediaId: media.id };
+  }
+
+  function createColoClient(input: {
+    testDb: TestDbHandle;
+    fetchExternal: FakeOutboundHandlers["fetchExternal"];
+    l1?: BrowseL1Cache;
+    kv?: BrowseKvStore;
+    clock: FakeClock;
+  }) {
+    const backgroundTasks: Promise<unknown>[] = [];
+    const backgroundErrors: unknown[] = [];
+    const browseCache = createWorkersBrowseCache({
+      l1: input.l1,
+      kv: input.kv,
+      now: input.clock.now,
+    });
+    const app = createApiApp({
+      dbRead: input.testDb.readDb,
+      dbWrite: input.testDb.writeDb,
+      outbound: createFakeOutboundClient({ fetchExternal: input.fetchExternal }),
+      browseCache,
+      onBackgroundTask: (promise) => {
+        backgroundTasks.push(promise);
+      },
+      onBackgroundTaskError: (error) => {
+        backgroundErrors.push(error);
+      },
+      config: {
+        baseUrl: TEST_BASE_URL,
+        authSecret: TEST_AUTH_SECRET,
+        catalog: { traktClientId: "test-trakt-client-id" },
+      },
+    });
+    const rpc = createRpcClients((req) => app.fetchInternal(req), {
+      headers: { [INTERNAL_VISITOR_IP_HEADER]: "203.0.113.1" },
+    });
+    return {
+      rpc,
+      backgroundTasks,
+      backgroundErrors,
+      async drainBackground() {
+        while (backgroundTasks.length > 0) {
+          const batch = backgroundTasks.splice(0, backgroundTasks.length);
+          await Promise.all(batch);
+        }
+      },
+    };
+  }
+
+  function traktAndTmdbStub(
+    traktShows: Array<{ title: string; year: number; tmdb: number }>,
+    counters: { trakt: number; tmdb: number },
+  ): FakeOutboundHandlers["fetchExternal"] {
+    return (req: ExternalHttpRequest) => {
+      if (req.namespace === "trakt") {
+        counters.trakt += 1;
+        expect(req.headers?.["trakt-api-key"]).toBe("test-trakt-client-id");
+        return json(
+          req.url,
+          traktShows.map((show) => ({
+            watchers: 10,
+            show: { title: show.title, year: show.year, ids: { tmdb: show.tmdb } },
+          })),
+        );
+      }
+      counters.tmdb += 1;
+      return tmdbStub(req);
+    };
+  }
+
+  test("shares a fresh trending shelf across colos via KV, backfills L1 with remaining TTL, and computes library state live", async () => {
+    const { testDb, mediaId } = await seedLibraryDb();
+    const clock = createFakeClock();
+    const kv = createMemoryKvStore();
+    const l1A = createMemoryL1Cache(clock);
+    const l1B = createMemoryL1Cache(clock);
+    const l1C = createMemoryL1Cache(clock);
+
+    const countersA = { trakt: 0, tmdb: 0 };
+    const countersB = { trakt: 0, tmdb: 0 };
+    const countersC = { trakt: 0, tmdb: 0 };
+    const shows = [
+      { title: "Jujutsu Kaisen", year: 2020, tmdb: 95479 },
+      { title: "Game of Thrones", year: 2011, tmdb: 1399 },
+    ];
+
+    const coloA = createColoClient({
+      testDb,
+      fetchExternal: traktAndTmdbStub(shows, countersA),
+      l1: l1A,
+      kv,
+      clock,
+    });
+    const coloB = createColoClient({
+      testDb,
+      fetchExternal: traktAndTmdbStub(shows, countersB),
+      l1: l1B,
+      kv,
+      clock,
+    });
+    const coloC = createColoClient({
+      testDb,
+      fetchExternal: traktAndTmdbStub(shows, countersC),
+      l1: l1C,
+      kv,
+      clock,
+    });
+
+    // Colo A cold-starts: fetches Trakt + TMDB, writes KV without physical expiration.
+    const first = await coloA.rpc.browse.listTrending({
+      namespace: "trakt",
+      type: proto.BrowseType.UNSPECIFIED,
+    });
+    expect(first.items.map((c) => [c.key, c.title, c.mediaId ?? null, c.platforms])).toEqual([
+      ["tmdb:tv:95479", "咒术回战", mediaId, ["bilibili"]],
+      ["tmdb:tv:1399", "权力的游戏", null, []],
+    ]);
+    expect(countersA.trakt).toBe(1);
+    expect(kv.putCount).toBe(1);
+    expect(kv.putOptions).toEqual([undefined]);
+
+    // Repeat on Colo A hits L1: zero extra KV reads, zero upstream calls.
+    const kvReadsAfterColdStart = kv.getCount;
+    const secondA = await coloA.rpc.browse.listTrending({
+      namespace: "trakt",
+      type: proto.BrowseType.UNSPECIFIED,
+    });
+    expect(secondA.items.map((c) => c.key)).toEqual(["tmdb:tv:95479", "tmdb:tv:1399"]);
+    expect(kv.getCount).toBe(kvReadsAfterColdStart);
+    expect(countersA.trakt).toBe(1);
+
+    // Add a new confirmed platform in DB; cache hit must compute library platforms live.
+    const iqiyiVariant = await testDb.writeDb
+      .insertInto("variants")
+      .values({ media_id: mediaId, platform: "iqiyi", description: "原声", is_default: true })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await testDb.writeDb
+      .insertInto("associations")
+      .values({
+        status: "confirmed",
+        media_id: mediaId,
+        namespace: "iqiyi",
+        native_id: "a_19rrk123",
+        variant_id: iqiyiVariant.id,
+      })
+      .execute();
+
+    // Advance 20 minutes; Colo B misses its own L1, reads fresh KV, makes zero upstream calls,
+    // sees the newly added DB platform, and backfills L1 for remaining 40 minutes (2400s).
+    clock.advanceSeconds(20 * 60);
+    const firstB = await coloB.rpc.browse.listTrending({
+      namespace: "trakt",
+      type: proto.BrowseType.UNSPECIFIED,
+    });
+    expect(firstB.items[0]?.platforms.slice().sort()).toEqual(["bilibili", "iqiyi"]);
+    expect(countersB.trakt).toBe(0);
+    expect(countersB.tmdb).toBe(0);
+    expect(kv.getCount).toBe(kvReadsAfterColdStart + 1);
+
+    // At +39m59s from Colo B backfill (total 59m59s), Colo B still hits L1 (0 new KV reads).
+    clock.advanceSeconds(40 * 60 - 1);
+    const kvReadsBeforeBHit = kv.getCount;
+    await coloB.rpc.browse.listTrending({ namespace: "trakt", type: proto.BrowseType.UNSPECIFIED });
+    expect(kv.getCount).toBe(kvReadsBeforeBHit);
+    expect(countersB.trakt).toBe(0);
+
+    // Colo C reads when only 1s of freshness remains: backfills L1 with minimum 60s TTL.
+    await coloC.rpc.browse.listTrending({ namespace: "trakt", type: proto.BrowseType.UNSPECIFIED });
+    expect(countersC.trakt).toBe(0);
+    const kvReadsAfterCBackfill = kv.getCount;
+
+    // 59s later (past freshUntil, still within Colo C's 60s minimum L1 TTL), Colo C hits L1.
+    clock.advanceSeconds(59);
+    await coloC.rpc.browse.listTrending({ namespace: "trakt", type: proto.BrowseType.UNSPECIFIED });
+    expect(kv.getCount).toBe(kvReadsAfterCBackfill);
+    expect(countersC.trakt).toBe(0);
+  });
+
+  test("serves stale shelf immediately at now === freshUntil, cools down L1 for 300s, and updates both layers on background refresh", async () => {
+    const { testDb } = await seedLibraryDb();
+    const clock = createFakeClock();
+    const kv = createMemoryKvStore();
+    const l1A = createMemoryL1Cache(clock);
+    const l1B = createMemoryL1Cache(clock);
+    const l1C = createMemoryL1Cache(clock);
+
+    const oldShows = [{ title: "Jujutsu Kaisen", year: 2020, tmdb: 95479 }];
+    const newShows = [{ title: "Game of Thrones", year: 2011, tmdb: 1399 }];
+
+    const countersA = { trakt: 0, tmdb: 0 };
+    const coloA = createColoClient({
+      testDb,
+      fetchExternal: traktAndTmdbStub(oldShows, countersA),
+      l1: l1A,
+      kv,
+      clock,
+    });
+
+    // Seed KV at t = 0 (freshUntil = t + 3600s).
+    const seeded = await coloA.rpc.browse.listTrending({
+      namespace: "trakt",
+      type: proto.BrowseType.UNSPECIFIED,
+    });
+    expect(seeded.items.map((c) => c.key)).toEqual(["tmdb:tv:95479"]);
+
+    // Advance to exact boundary now === freshUntil (soft-expired).
+    clock.advanceSeconds(3600);
+
+    let releaseRefresh!: () => void;
+    const refreshGate = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+    let traktCallsB = 0;
+    const coloB = createColoClient({
+      testDb,
+      fetchExternal: async (req) => {
+        if (req.namespace === "trakt") {
+          traktCallsB += 1;
+          await refreshGate;
+          return json(
+            req.url,
+            newShows.map((show) => ({
+              watchers: 20,
+              show: { title: show.title, year: show.year, ids: { tmdb: show.tmdb } },
+            })),
+          );
+        }
+        return tmdbStub(req);
+      },
+      l1: l1B,
+      kv,
+      clock,
+    });
+
+    // RPC returns stale shelf immediately while upstream Promise stays pending.
+    const staleRes = await coloB.rpc.browse.listTrending({
+      namespace: "trakt",
+      type: proto.BrowseType.UNSPECIFIED,
+    });
+    expect(staleRes.items.map((c) => c.key)).toEqual(["tmdb:tv:95479"]);
+    expect(coloB.backgroundTasks).toHaveLength(1);
+
+    // Second sequential request within 300s cooldown hits L1 and does not re-trigger upstream.
+    const kvReadsDuringCooldown = kv.getCount;
+    clock.advanceSeconds(299);
+    const cooldownRes = await coloB.rpc.browse.listTrending({
+      namespace: "trakt",
+      type: proto.BrowseType.UNSPECIFIED,
+    });
+    expect(cooldownRes.items.map((c) => c.key)).toEqual(["tmdb:tv:95479"]);
+    expect(kv.getCount).toBe(kvReadsDuringCooldown);
+    expect(traktCallsB).toBe(1);
+
+    // Advance 10s so refresh completion timestamp is clearly distinct, then release upstream.
+    clock.advanceSeconds(10);
+    releaseRefresh();
+    await coloB.drainBackground();
+    expect(coloB.backgroundErrors).toEqual([]);
+    expect(kv.putCount).toBe(2);
+    expect(kv.putOptions).toEqual([undefined, undefined]);
+
+    // Subsequent request on Colo B immediately sees the refreshed shelf from L1.
+    const kvReadsAfterRefresh = kv.getCount;
+    const refreshedB = await coloB.rpc.browse.listTrending({
+      namespace: "trakt",
+      type: proto.BrowseType.UNSPECIFIED,
+    });
+    expect(refreshedB.items.map((c) => c.key)).toEqual(["tmdb:tv:1399"]);
+    expect(kv.getCount).toBe(kvReadsAfterRefresh);
+    expect(traktCallsB).toBe(1);
+
+    // Colo C sees the refreshed shelf from KV as still fresh 3599s after refresh completion.
+    clock.advanceSeconds(3599);
+    let traktCallsC = 0;
+    const coloC = createColoClient({
+      testDb,
+      fetchExternal: (req) => {
+        if (req.namespace === "trakt") traktCallsC += 1;
+        return tmdbStub(req);
+      },
+      l1: l1C,
+      kv,
+      clock,
+    });
+    const freshC = await coloC.rpc.browse.listTrending({
+      namespace: "trakt",
+      type: proto.BrowseType.UNSPECIFIED,
+    });
+    expect(freshC.items.map((c) => c.key)).toEqual(["tmdb:tv:1399"]);
+    expect(traktCallsC).toBe(0);
+    expect(coloC.backgroundTasks).toHaveLength(0);
+  });
+
+  test("completes stale L1 cooldown write before starting background refresh so stale data cannot overwrite fresh data", async () => {
+    const { testDb } = await seedLibraryDb();
+    const clock = createFakeClock();
+    const kv = createMemoryKvStore();
+    const l1A = createMemoryL1Cache(clock);
+    const events: string[] = [];
+
+    const coloA = createColoClient({
+      testDb,
+      fetchExternal: traktAndTmdbStub([{ title: "Jujutsu Kaisen", year: 2020, tmdb: 95479 }], {
+        trakt: 0,
+        tmdb: 0,
+      }),
+      l1: l1A,
+      kv,
+      clock,
+    });
+    await coloA.rpc.browse.listTrending({ namespace: "trakt", type: proto.BrowseType.UNSPECIFIED });
+    clock.advanceSeconds(3600);
+
+    const backingL1B = createMemoryL1Cache(clock);
+    const instrumentedL1B: BrowseL1Cache = {
+      match: (req) => backingL1B.match(req),
+      async put(req, res) {
+        const isTrending = req.url.includes("trending%3Atrakt%3Aall");
+        if (isTrending) events.push("l1:put:start");
+        await Promise.resolve();
+        await backingL1B.put(req, res);
+        if (isTrending) events.push("l1:put:end");
+      },
+    };
+
+    const coloB = createColoClient({
+      testDb,
+      fetchExternal: (req) => {
+        if (req.namespace === "trakt") {
+          events.push("origin:trakt");
+          return json(req.url, [
+            { watchers: 30, show: { title: "Game of Thrones", year: 2011, ids: { tmdb: 1399 } } },
+          ]);
+        }
+        return tmdbStub(req);
+      },
+      l1: instrumentedL1B,
+      kv,
+      clock,
+    });
+
+    await coloB.rpc.browse.listTrending({ namespace: "trakt", type: proto.BrowseType.UNSPECIFIED });
+    await coloB.drainBackground();
+
+    // First L1 put (300s stale cooldown) must finish before origin refresh starts.
+    expect(events.slice(0, 3)).toEqual(["l1:put:start", "l1:put:end", "origin:trakt"]);
+    const after = await coloB.rpc.browse.listTrending({
+      namespace: "trakt",
+      type: proto.BrowseType.UNSPECIFIED,
+    });
+    expect(after.items.map((c) => c.key)).toEqual(["tmdb:tv:1399"]);
+  });
+
+  test("stale-if-error preserves KV and L1 when background refresh gets 429, empty array, or thrown network error, then recovers after 300s cooldown", async () => {
+    const { testDb } = await seedLibraryDb();
+    const clock = createFakeClock();
+    const kv = createMemoryKvStore();
+    const l1A = createMemoryL1Cache(clock);
+    const l1B = createMemoryL1Cache(clock);
+
+    const coloA = createColoClient({
+      testDb,
+      fetchExternal: traktAndTmdbStub([{ title: "Jujutsu Kaisen", year: 2020, tmdb: 95479 }], {
+        trakt: 0,
+        tmdb: 0,
+      }),
+      l1: l1A,
+      kv,
+      clock,
+    });
+    await coloA.rpc.browse.listTrending({ namespace: "trakt", type: proto.BrowseType.UNSPECIFIED });
+    const rawBefore = kv.values.get("trending:trakt:all");
+    expect(rawBefore).toBeDefined();
+
+    // Expire freshness; first refresh receives HTTP 429.
+    clock.advanceSeconds(3600);
+    let mode: "429" | "empty" | "throw" | "ok" = "429";
+    let traktCallsB = 0;
+    const coloB = createColoClient({
+      testDb,
+      fetchExternal: (req) => {
+        if (req.namespace === "trakt") {
+          traktCallsB += 1;
+          if (mode === "429") return json(req.url, { error: "rate_limited" }, 429);
+          if (mode === "empty") return json(req.url, []);
+          if (mode === "throw") throw new Error("network reset during SWR refresh");
+          return json(req.url, [
+            { watchers: 50, show: { title: "Game of Thrones", year: 2011, ids: { tmdb: 1399 } } },
+          ]);
+        }
+        return tmdbStub(req);
+      },
+      l1: l1B,
+      kv,
+      clock,
+    });
+
+    const on429 = await coloB.rpc.browse.listTrending({
+      namespace: "trakt",
+      type: proto.BrowseType.UNSPECIFIED,
+    });
+    expect(on429.items.map((c) => c.key)).toEqual(["tmdb:tv:95479"]);
+    await coloB.drainBackground();
+    expect(kv.putCount).toBe(1);
+    expect(kv.values.get("trending:trakt:all")).toBe(rawBefore);
+    expect(traktCallsB).toBe(1);
+
+    // Still inside 300s cooldown: L1 serves stale shelf (never replaced with []), no upstream call.
+    const duringCooldown = await coloB.rpc.browse.listTrending({
+      namespace: "trakt",
+      type: proto.BrowseType.UNSPECIFIED,
+    });
+    expect(duringCooldown.items.map((c) => c.key)).toEqual(["tmdb:tv:95479"]);
+    expect(traktCallsB).toBe(1);
+
+    // Advance past 300s cooldown; next refresh receives HTTP 200 with [].
+    clock.advanceSeconds(300);
+    mode = "empty";
+    const onEmpty = await coloB.rpc.browse.listTrending({
+      namespace: "trakt",
+      type: proto.BrowseType.UNSPECIFIED,
+    });
+    expect(onEmpty.items.map((c) => c.key)).toEqual(["tmdb:tv:95479"]);
+    await coloB.drainBackground();
+    expect(kv.putCount).toBe(1);
+    expect(kv.values.get("trending:trakt:all")).toBe(rawBefore);
+    expect(traktCallsB).toBe(2);
+
+    // L1 still serves stale shelf after empty refresh.
+    const afterEmpty = await coloB.rpc.browse.listTrending({
+      namespace: "trakt",
+      type: proto.BrowseType.UNSPECIFIED,
+    });
+    expect(afterEmpty.items.map((c) => c.key)).toEqual(["tmdb:tv:95479"]);
+    expect(traktCallsB).toBe(2);
+
+    // Advance past 300s cooldown; next refresh throws a network error from upstream.
+    clock.advanceSeconds(300);
+    mode = "throw";
+    const onThrow = await coloB.rpc.browse.listTrending({
+      namespace: "trakt",
+      type: proto.BrowseType.UNSPECIFIED,
+    });
+    expect(onThrow.items.map((c) => c.key)).toEqual(["tmdb:tv:95479"]);
+    await coloB.drainBackground();
+    expect(coloB.backgroundErrors).toEqual([]);
+    expect(kv.putCount).toBe(1);
+    expect(kv.values.get("trending:trakt:all")).toBe(rawBefore);
+    expect(traktCallsB).toBe(3);
+
+    // L1 still serves stale shelf after thrown network error.
+    const afterThrow = await coloB.rpc.browse.listTrending({
+      namespace: "trakt",
+      type: proto.BrowseType.UNSPECIFIED,
+    });
+    expect(afterThrow.items.map((c) => c.key)).toEqual(["tmdb:tv:95479"]);
+    expect(traktCallsB).toBe(3);
+
+    // Advance past 300s cooldown again; upstream recovers with new shelf.
+    clock.advanceSeconds(300);
+    mode = "ok";
+    const triggeringRecovery = await coloB.rpc.browse.listTrending({
+      namespace: "trakt",
+      type: proto.BrowseType.UNSPECIFIED,
+    });
+    expect(triggeringRecovery.items.map((c) => c.key)).toEqual(["tmdb:tv:95479"]);
+    await coloB.drainBackground();
+    expect(kv.putCount).toBe(2);
+
+    const recovered = await coloB.rpc.browse.listTrending({
+      namespace: "trakt",
+      type: proto.BrowseType.UNSPECIFIED,
+    });
+    expect(recovered.items.map((c) => c.key)).toEqual(["tmdb:tv:1399"]);
+  });
+
+  test("safeLoad rejects malformed card arrays and thrown loader errors without overwriting valid stale KV or L1", async () => {
+    const clock = createFakeClock();
+    const kv = createMemoryKvStore();
+    const l1 = createMemoryL1Cache(clock);
+    const cache = createWorkersBrowseCache({ l1, kv, now: clock.now });
+    if (!cache) {
+      throw new Error("expected workers browse cache");
+    }
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const validCard = {
+        key: "tmdb:tv:95479",
+        namespace: "trakt" as const,
+        type: "tv" as const,
+        isAnime: true,
+        title: "咒术回战",
+        originalTitle: "呪術廻戦",
+        year: 2020,
+        posterUrl: null,
+      };
+      const background: Promise<unknown>[] = [];
+      const schedule = (work: () => Promise<unknown>) => {
+        background.push(work());
+      };
+
+      // Seed valid shelf into L1 + KV.
+      const seeded = await cache.getOrLoadTrending!(
+        "trending:trakt:all",
+        async () => [validCard],
+        schedule,
+      );
+      expect(seeded).toEqual([validCard]);
+      expect(kv.putCount).toBe(1);
+      const rawBefore = kv.values.get("trending:trakt:all");
+
+      // Advance past freshness; malformed card returned during SWR must not overwrite KV or L1.
+      clock.advanceSeconds(3600);
+      const staleOnInvalid = await cache.getOrLoadTrending!(
+        "trending:trakt:all",
+        async () => [{ key: "bad-card" } as never],
+        schedule,
+      );
+      expect(staleOnInvalid).toEqual([validCard]);
+      await Promise.all(background.splice(0));
+      expect(kv.putCount).toBe(1);
+      expect(kv.values.get("trending:trakt:all")).toBe(rawBefore);
+
+      // L1 still holds the valid stale card during 300s cooldown.
+      const cachedDuringCooldown = await cache.getOrLoadTrending!(
+        "trending:trakt:all",
+        async () => {
+          throw new Error("should not call loader during cooldown");
+        },
+        schedule,
+      );
+      expect(cachedDuringCooldown).toEqual([validCard]);
+
+      // Advance past 300s cooldown; direct loader rejection during SWR preserves KV and L1.
+      clock.advanceSeconds(300);
+      const staleOnThrow = await cache.getOrLoadTrending!(
+        "trending:trakt:all",
+        async () => {
+          throw new Error("upstream socket hang up");
+        },
+        schedule,
+      );
+      expect(staleOnThrow).toEqual([validCard]);
+      await Promise.all(background.splice(0));
+      expect(kv.putCount).toBe(1);
+      expect(kv.values.get("trending:trakt:all")).toBe(rawBefore);
+
+      // Cold start receiving invalid cards writes nothing to KV and returns [].
+      const coldInvalid = await cache.getOrLoadTrending!(
+        "trending:douban:movie",
+        async () => [{ key: "", namespace: "douban" } as never],
+        schedule,
+      );
+      expect(coldInvalid).toEqual([]);
+      expect(kv.values.has("trending:douban:movie")).toBe(false);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  test("cold start on 429 writes only a 60s L1 negative cache with zero KV writes and retries after 60s", async () => {
+    const { testDb } = await seedLibraryDb();
+    const clock = createFakeClock();
+    const kv = createMemoryKvStore();
+    const l1 = createMemoryL1Cache(clock);
+
+    let fail = true;
+    let traktCalls = 0;
+    const colo = createColoClient({
+      testDb,
+      fetchExternal: (req) => {
+        if (req.namespace === "trakt") {
+          traktCalls += 1;
+          if (fail) return json(req.url, { error: "rate_limited" }, 429);
+          return json(req.url, [
+            { watchers: 10, show: { title: "Jujutsu Kaisen", year: 2020, ids: { tmdb: 95479 } } },
+          ]);
+        }
+        return tmdbStub(req);
+      },
+      l1,
+      kv,
+      clock,
+    });
+
+    // Cold start fails with 429 -> empty list, 0 KV writes.
+    const first = await colo.rpc.browse.listTrending({
+      namespace: "trakt",
+      type: proto.BrowseType.UNSPECIFIED,
+    });
+    expect(first.items).toEqual([]);
+    expect(traktCalls).toBe(1);
+    expect(kv.putCount).toBe(0);
+
+    // Repeat at +59s hits L1 negative cache -> 0 KV reads, 0 KV writes, 0 new upstream calls.
+    const kvReadsAfterFirst = kv.getCount;
+    clock.advanceSeconds(59);
+    const second = await colo.rpc.browse.listTrending({
+      namespace: "trakt",
+      type: proto.BrowseType.UNSPECIFIED,
+    });
+    expect(second.items).toEqual([]);
+    expect(traktCalls).toBe(1);
+    expect(kv.getCount).toBe(kvReadsAfterFirst);
+    expect(kv.putCount).toBe(0);
+
+    // At +60s negative cache expires -> retries upstream, succeeds, populates KV + L1.
+    clock.advanceSeconds(1);
+    fail = false;
+    const third = await colo.rpc.browse.listTrending({
+      namespace: "trakt",
+      type: proto.BrowseType.UNSPECIFIED,
+    });
+    expect(third.items.map((c) => c.key)).toEqual(["tmdb:tv:95479"]);
+    expect(traktCalls).toBe(2);
+    expect(kv.putCount).toBe(1);
+    expect(kv.putOptions).toEqual([undefined]);
+  });
+
+  test("keeps detail and search strictly on L1 with zero KV reads and zero KV writes", async () => {
+    const { testDb } = await seedLibraryDb();
+    const clock = createFakeClock();
+    const kv = createMemoryKvStore();
+    const l1 = createMemoryL1Cache(clock);
+
+    let detailCalls = 0;
+    let searchCalls = 0;
+    const colo = createColoClient({
+      testDb,
+      fetchExternal: (req) => {
+        if (req.url.includes("/tv/1399")) detailCalls += 1;
+        if (req.url.includes("/search/multi")) searchCalls += 1;
+        return tmdbStub(req);
+      },
+      l1,
+      kv,
+      clock,
+    });
+
+    const d1 = await colo.rpc.browse.getCatalogDetail({ key: "tmdb:tv:1399" });
+    const d2 = await colo.rpc.browse.getCatalogDetail({ key: "tmdb:tv:1399" });
+    expect(d1.detail?.card?.title).toBe("权力的游戏");
+    expect(d2.detail?.card?.title).toBe("权力的游戏");
+    expect(detailCalls).toBe(1);
+
+    const s1 = await colo.rpc.browse.search({ query: "咒术" });
+    const s2 = await colo.rpc.browse.search({ query: "咒术" });
+    expect(s1.items.map((c) => c.key)).toContain("tmdb:movie:777");
+    expect(s2.items.map((c) => c.key)).toContain("tmdb:movie:777");
+    expect(searchCalls).toBe(1);
+
+    expect(kv.getCount).toBe(0);
+    expect(kv.putCount).toBe(0);
+  });
+
+  test("degrades smoothly when L1 throws, KV throws, or KV holds a corrupt envelope without deleting the KV key", async () => {
+    const { testDb } = await seedLibraryDb();
+    const clock = createFakeClock();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    try {
+      // 1. L1 throws on both match and put -> falls back to KV, still writes KV and serves fresh KV.
+      const kv = createMemoryKvStore();
+      const brokenL1: BrowseL1Cache = {
+        async match() {
+          throw new Error("L1 match exploded");
+        },
+        async put() {
+          throw new Error("L1 put exploded");
+        },
+      };
+      const counters = { trakt: 0, tmdb: 0 };
+      const coloBrokenL1 = createColoClient({
+        testDb,
+        fetchExternal: traktAndTmdbStub(
+          [{ title: "Jujutsu Kaisen", year: 2020, tmdb: 95479 }],
+          counters,
+        ),
+        l1: brokenL1,
+        kv,
+        clock,
+      });
+      const r1 = await coloBrokenL1.rpc.browse.listTrending({
+        namespace: "trakt",
+        type: proto.BrowseType.UNSPECIFIED,
+      });
+      expect(r1.items.map((c) => c.key)).toEqual(["tmdb:tv:95479"]);
+      expect(kv.putCount).toBe(1);
+
+      const r2 = await coloBrokenL1.rpc.browse.listTrending({
+        namespace: "trakt",
+        type: proto.BrowseType.UNSPECIFIED,
+      });
+      expect(r2.items.map((c) => c.key)).toEqual(["tmdb:tv:95479"]);
+      expect(counters.trakt).toBe(1);
+
+      // 2. KV read throws -> degrades to upstream without RPC error or KV delete.
+      const l1ForBrokenKv = createMemoryL1Cache(clock);
+      let brokenKvDeletes = 0;
+      const brokenKv: BrowseKvStore & { delete(k: string): Promise<void> } = {
+        async get() {
+          throw new Error("KV read timeout");
+        },
+        async put() {
+          throw new Error("KV write timeout");
+        },
+        async delete() {
+          brokenKvDeletes += 1;
+        },
+      };
+      const coloBrokenKv = createColoClient({
+        testDb,
+        fetchExternal: traktAndTmdbStub([{ title: "Game of Thrones", year: 2011, tmdb: 1399 }], {
+          trakt: 0,
+          tmdb: 0,
+        }),
+        l1: l1ForBrokenKv,
+        kv: brokenKv,
+        clock,
+      });
+      const r3 = await coloBrokenKv.rpc.browse.listTrending({
+        namespace: "trakt",
+        type: proto.BrowseType.UNSPECIFIED,
+      });
+      expect(r3.items.map((c) => c.key)).toEqual(["tmdb:tv:1399"]);
+      expect(brokenKvDeletes).toBe(0);
+
+      // 3. Corrupt KV envelopes (malformed JSON & empty items / invalid schema):
+      //    treated as miss without throwing and without deleting the existing KV key.
+      for (const corruptRaw of [
+        "{not-json",
+        JSON.stringify({ v: 1, fetchedAt: 0, freshUntil: Number.POSITIVE_INFINITY, items: [] }),
+        JSON.stringify({ v: 99, fetchedAt: 1, freshUntil: 2, items: [{ key: "bad" }] }),
+      ]) {
+        const corruptKv = createMemoryKvStore();
+        corruptKv.values.set("trending:trakt:all", corruptRaw);
+        const coloCorrupt = createColoClient({
+          testDb,
+          fetchExternal: (req) => {
+            if (req.namespace === "trakt") return json(req.url, { error: "429" }, 429);
+            return tmdbStub(req);
+          },
+          l1: createMemoryL1Cache(clock),
+          kv: corruptKv,
+          clock,
+        });
+        const emptyRes = await coloCorrupt.rpc.browse.listTrending({
+          namespace: "trakt",
+          type: proto.BrowseType.UNSPECIFIED,
+        });
+        expect(emptyRes.items).toEqual([]);
+        expect(corruptKv.deleteCount).toBe(0);
+        expect(corruptKv.putCount).toBe(0);
+        expect(corruptKv.values.get("trending:trakt:all")).toBe(corruptRaw);
+      }
+
+      // 4. Missing L1 with KV provided still enables KV sharing (does not disable KV).
+      const kvOnly = createMemoryKvStore();
+      const kvOnlyCounters = { trakt: 0, tmdb: 0 };
+      const coloKvOnly = createColoClient({
+        testDb,
+        fetchExternal: traktAndTmdbStub(
+          [{ title: "Jujutsu Kaisen", year: 2020, tmdb: 95479 }],
+          kvOnlyCounters,
+        ),
+        l1: undefined,
+        kv: kvOnly,
+        clock,
+      });
+      const kvFirst = await coloKvOnly.rpc.browse.listTrending({
+        namespace: "trakt",
+        type: proto.BrowseType.UNSPECIFIED,
+      });
+      const kvSecond = await coloKvOnly.rpc.browse.listTrending({
+        namespace: "trakt",
+        type: proto.BrowseType.UNSPECIFIED,
+      });
+      expect(kvFirst.items.map((c) => c.key)).toEqual(["tmdb:tv:95479"]);
+      expect(kvSecond.items.map((c) => c.key)).toEqual(["tmdb:tv:95479"]);
+      expect(kvOnlyCounters.trakt).toBe(1);
+      expect(kvOnly.putCount).toBe(1);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  test("isolates KV write 429 from L1 writes and response, and logs KV 429 distinctly from upstream 429", async () => {
+    const { testDb } = await seedLibraryDb();
+    const clock = createFakeClock();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    try {
+      // Case A: KV write throws 429 -> L1 is still written, shelf is still returned, log tags source="kv".
+      const l1A = createMemoryL1Cache(clock);
+      const rateLimitedKv: BrowseKvStore = {
+        async get() {
+          return null;
+        },
+        async put() {
+          throw new Error("KV PUT failed: 429 Too Many Requests");
+        },
+      };
+      const countersA = { trakt: 0, tmdb: 0 };
+      const coloA = createColoClient({
+        testDb,
+        fetchExternal: traktAndTmdbStub(
+          [{ title: "Jujutsu Kaisen", year: 2020, tmdb: 95479 }],
+          countersA,
+        ),
+        l1: l1A,
+        kv: rateLimitedKv,
+        clock,
+      });
+
+      const first = await coloA.rpc.browse.listTrending({
+        namespace: "trakt",
+        type: proto.BrowseType.UNSPECIFIED,
+      });
+      expect(first.items.map((c) => c.key)).toEqual(["tmdb:tv:95479"]);
+      // L1 write was not blocked by KV 429 -> second request hits L1 with 0 new upstream calls.
+      const second = await coloA.rpc.browse.listTrending({
+        namespace: "trakt",
+        type: proto.BrowseType.UNSPECIFIED,
+      });
+      expect(second.items.map((c) => c.key)).toEqual(["tmdb:tv:95479"]);
+      expect(countersA.trakt).toBe(1);
+
+      // Case B: Upstream Trakt returns HTTP 429 -> log tags source="upstream", namespace="trakt", status=429.
+      const coloB = createColoClient({
+        testDb,
+        fetchExternal: (req) => {
+          if (req.namespace === "trakt") return json(req.url, { error: "rate_limited" }, 429);
+          return tmdbStub(req);
+        },
+        l1: createMemoryL1Cache(clock),
+        kv: createMemoryKvStore(),
+        clock,
+      });
+      const failed = await coloB.rpc.browse.listTrending({
+        namespace: "trakt",
+        type: proto.BrowseType.UNSPECIFIED,
+      });
+      expect(failed.items).toEqual([]);
+
+      const warnPayloads = warnSpy.mock.calls.map((args) => args[1]).filter(Boolean);
+      expect(warnPayloads).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            source: "kv",
+            event: "kv_write_rate_limited",
+            status: 429,
+            key: "trending:trakt:all",
+          }),
+          expect.objectContaining({
+            source: "upstream",
+            event: "upstream_http_error",
+            namespace: "trakt",
+            status: 429,
+          }),
+        ]),
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

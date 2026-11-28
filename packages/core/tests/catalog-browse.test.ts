@@ -184,7 +184,7 @@ describe("listTrending", () => {
     ]);
   });
 
-  test("an upstream failure yields an empty shelf, remembered briefly so it is not retried", async () => {
+  test("an upstream failure yields an empty shelf without throwing", async () => {
     const cache = memoryCache();
     let calls = 0;
     const outbound = createFakeOutboundClient({
@@ -196,7 +196,28 @@ describe("listTrending", () => {
     expect(await listTrending("tmdb", "all", 10, { outbound, cache })).toEqual([]);
     expect(await listTrending("tmdb", "all", 10, { outbound, cache })).toEqual([]);
     expect(calls).toBe(1);
-    expect(cache.ttls.get("trending:tmdb:all")).toBe(600);
+  });
+
+  test("a small limit request caches the full shelf so a larger limit request is not truncated", async () => {
+    const cache = memoryCache();
+    let calls = 0;
+    const outbound = createFakeOutboundClient({
+      fetchExternal: (req: ExternalHttpRequest) => {
+        calls += 1;
+        return json(req.url, {
+          results: [
+            { id: 1, media_type: "movie", title: "A" },
+            { id: 2, media_type: "movie", title: "B" },
+            { id: 3, media_type: "movie", title: "C" },
+          ],
+        });
+      },
+    });
+    const small = await listTrending("tmdb", "all", 1, { outbound, cache });
+    const full = await listTrending("tmdb", "all", 10, { outbound, cache });
+    expect(small.map((c) => c.key)).toEqual(["tmdb:movie:1"]);
+    expect(full.map((c) => c.key)).toEqual(["tmdb:movie:1", "tmdb:movie:2", "tmdb:movie:3"]);
+    expect(calls).toBe(1);
   });
 
   test('the Trakt shelf makes a single Trakt request (shows) for "all"', async () => {
@@ -322,6 +343,24 @@ describe("searchCatalogTitles", () => {
     const cards = await searchCatalogTitles("三体", { outbound });
     expect(cards.map((c) => c.key)).toEqual(["tmdb:tv:1", "tmdb:movie:3"]);
     expect(await searchCatalogTitles("   ", { outbound })).toEqual([]);
+  });
+
+  test("normalizes search query whitespace and casing for cache reuse", async () => {
+    const cache = memoryCache();
+    let calls = 0;
+    const outbound = createFakeOutboundClient({
+      fetchExternal: (req: ExternalHttpRequest) => {
+        calls += 1;
+        return json(req.url, {
+          results: [{ id: 42, media_type: "movie", title: "Dune" }],
+        });
+      },
+    });
+    const first = await searchCatalogTitles("  Dune  ", { outbound, cache });
+    const second = await searchCatalogTitles("dune", { outbound, cache });
+    expect(first.map((c) => c.key)).toEqual(["tmdb:movie:42"]);
+    expect(second.map((c) => c.key)).toEqual(["tmdb:movie:42"]);
+    expect(calls).toBe(1);
   });
 });
 

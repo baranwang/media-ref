@@ -1,10 +1,16 @@
-import type { AnalyticsSQLBinding, Hyperdrive, SendEmail } from "@cloudflare/workers-types";
+import type {
+  AnalyticsSQLBinding,
+  Hyperdrive,
+  KVNamespace,
+  SendEmail,
+} from "@cloudflare/workers-types";
 import type { EgressFetcher } from "@media-ref/core";
 import type { RateLimitBinding } from "./rate-limit.ts";
 
 export interface ApiWorkerEnv {
   HYPERDRIVE_READ: Hyperdrive;
   HYPERDRIVE_WRITE: Hyperdrive;
+  BROWSE_CACHE?: KVNamespace;
   EMAIL?: SendEmail;
   EMAIL_FROM?: string;
   AUTH_SECRET?: string;
