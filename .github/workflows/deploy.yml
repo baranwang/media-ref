@@ -15,6 +15,10 @@ on:
       - "packages/core/**"
       - "packages/db/**"
       - "packages/client/**"
+      - "packages/mcp-app/**"
+      - "proto/**"
+      - "buf.yaml"
+      - "vite.config.ts"
       - "package.json"
       - "bun.lock"
       - ".github/workflows/deploy.yml"
@@ -71,7 +75,7 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: 9c578ed9cad837fb4a2564db7b36b483
-        run: bun run deploy
+        run: bunx vp run deploy
 
   website:
     needs: deploy
@@ -89,4 +93,4 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: 9c578ed9cad837fb4a2564db7b36b483
           VITE_API_BASE_URL: https://api.mediaref.org
-        run: bun run deploy
+        run: bunx vp run deploy

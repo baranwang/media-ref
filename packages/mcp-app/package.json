@@ -3,11 +3,6 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "scripts": {
-    "dev": "vp dev",
-    "gen": "vp build && vpx scripts/to-json.ts",
-    "test": "vp test --run"
-  },
   "dependencies": {
     "@bufbuild/protobuf": "catalog:",
     "@media-ref/client": "workspace:*",

@@ -6,10 +6,6 @@
   "exports": {
     ".": "./src/index.ts"
   },
-  "scripts": {
-    "test": "vp test --run",
-    "check": "vp check"
-  },
   "dependencies": {
     "@earendil-works/pi-ai": "catalog:",
     "@media-ref/client": "workspace:*",

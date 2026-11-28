@@ -8,18 +8,17 @@
   ],
   "type": "module",
   "scripts": {
-    "ready": "vp check && vp run -r test && vp run -r build",
+    "ready": "vp run gen && vp check && vp run -r test && vp run -r build",
     "dev": "vp run @media-ref/website#dev",
     "db:up": "vp run @media-ref/db#up",
     "db:down": "vp run @media-ref/db#down",
     "db:migrate": "vp run @media-ref/db#migrate",
     "proto:lint": "buf lint",
-    "proto:gen": "buf generate && vp fmt packages/client/src/gen apps/api/src/gen",
+    "gen": "vp run -r gen && vp run @media-ref/website#build",
     "prepare": "vp config"
   },
   "devDependencies": {
     "@bufbuild/buf": "catalog:",
-    "@bufbuild/protoc-gen-es": "catalog:",
     "vite": "catalog:",
     "vite-plus": "catalog:"
   },

@@ -11,7 +11,20 @@ export class WorkerEntrypoint {
 }
 `;
 
+const gen = ["@media-ref/client#gen"];
+// Tests drive the API Worker's router, which reads its own generated files.
+const genWithApi = [...gen, "@media-ref/api#gen"];
+
 export default defineConfig({
+  run: {
+    tasks: {
+      dev: { command: "wrangler dev", dependsOn: gen, cache: false },
+      build: { command: "wrangler deploy --dry-run --outdir dist", dependsOn: gen },
+      deploy: { command: "wrangler deploy", dependsOn: gen, cache: false },
+      test: { command: "vp test --run", dependsOn: genWithApi },
+      check: { command: "vp check", dependsOn: genWithApi },
+    },
+  },
   plugins: [
     {
       name: "cloudflare-workers-test-shim",

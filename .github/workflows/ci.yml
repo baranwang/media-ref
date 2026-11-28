@@ -28,6 +28,9 @@ jobs:
         with:
           bun-version: 1.4.5
       - run: bun install --frozen-lockfile
+      # Generated files are not in git: protobuf descriptors, OpenAPI, MCP App card, route tree, Worker types.
+      # `vp check` type checks from the root without going through package tasks, so generate first.
+      - run: bunx vp run gen
       - run: bunx vp check
       - run: bunx vp run -r test
       - run: bunx vp run -r build

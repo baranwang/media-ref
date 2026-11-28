@@ -8,13 +8,6 @@
     "./worker": "./src/index.ts",
     "./app": "./src/app.ts"
   },
-  "scripts": {
-    "dev": "wrangler dev",
-    "build": "wrangler deploy --dry-run --outdir dist",
-    "deploy": "wrangler deploy",
-    "test": "vp test --run",
-    "check": "vp check"
-  },
   "dependencies": {
     "@better-auth/api-key": "1.7.27",
     "@bufbuild/protobuf": "catalog:",
@@ -26,6 +19,7 @@
     "better-auth": "1.7.27"
   },
   "devDependencies": {
+    "@bufbuild/buf": "catalog:",
     "@cloudflare/workers-types": "catalog:",
     "@types/node": "catalog:",
     "typescript": "catalog:",
