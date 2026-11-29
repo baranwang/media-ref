@@ -159,7 +159,8 @@ export async function withUnairedSeasons(
   return unairedSeasons.length > 0 ? { ...catalog, unairedSeasons } : catalog;
 }
 
-function subtitle(label: string, collectionTitle: string): string | null {
+/** An episode label's distinctive name, without the collection title or 「第N集」; null when generic. */
+export function subtitle(label: string, collectionTitle: string): string | null {
   let text = label.normalize("NFKC").trim();
   collectionTitle = collectionTitle.normalize("NFKC").trim();
   if (text.startsWith(collectionTitle)) text = text.slice(collectionTitle.length).trim();

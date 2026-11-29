@@ -50,7 +50,9 @@ function jsonResponse(url: string, payload: unknown, status = 200): ExternalHttp
   };
 }
 
-// 灵笼 第一季 on Bilibili: 16 feature entries; 中章 sits between 006 and 007 (ADR 0003 §6.1).
+// 灵笼 第一季 on Bilibili: 16 feature entries; 中章 sits between 006 and 007 (ADR 0003 §6.1). Here
+// it is listed by an episode name with no 中章 marker, so the Evidence Gate cannot tell it is an
+// extra and the split needs the review agent; ss28891 lists it as 「中章」.
 const LINGLONG_TITLES = [
   "001",
   "002",
@@ -58,7 +60,7 @@ const LINGLONG_TITLES = [
   "004",
   "005",
   "006",
-  "中章",
+  "觉醒",
   "007",
   "008",
   "009",
@@ -135,7 +137,7 @@ function httpStub(request: ExternalHttpRequest): ExternalHttpResponse {
     }
     if (url.includes("/tv/91234/season/0")) {
       return jsonResponse(url, {
-        episodes: ["中章", "终章上", "终章下", "特别篇"].map((name, i) => ({
+        episodes: ["觉醒", "终章上", "终章下", "特别篇"].map((name, i) => ({
           episode_number: i + 1,
           name,
           air_date: "2019-09-01",
@@ -170,6 +172,28 @@ function httpStub(request: ExternalHttpRequest): ExternalHttpResponse {
         publish: { pub_time: "2019-07-13 11:00:00" },
         episodes: LINGLONG_TITLES.map((title, i) => ({
           id: 300000 + i,
+          title,
+          long_title: "",
+          badge: "",
+          badge_type: 0,
+          section_type: 0,
+          duration: 1500000,
+        })),
+      },
+    });
+  }
+  if (request.namespace === "bilibili" && url.includes("season_id=28891")) {
+    // 灵笼 as Bilibili lists it, the extras named: 中章, 终章上下, 特别篇.
+    return jsonResponse(url, {
+      code: 0,
+      message: "success",
+      result: {
+        season_id: 28891,
+        title: "灵笼",
+        type: 4,
+        publish: { pub_time: "2019-07-13 11:00:00" },
+        episodes: LINGLONG_TITLES.with(6, "中章").map((title, i) => ({
+          id: 330000 + i,
           title,
           long_title: "",
           badge: "",
@@ -2178,6 +2202,21 @@ describe("review agent: reject with correction (#76)", () => {
     await ctx.drain();
 
     expect((await ctx.changeRequest(id)).status).toBe("approved");
+  });
+
+  test("灵笼 with its 中章 named: the split resubmitted passes the Evidence Gate with no model", async () => {
+    const ctx = track(
+      await setup(() => {
+        throw new Error("the review agent must not run");
+      }),
+    );
+    const id = await ctx.submit("ss28891");
+
+    await ctx.drain();
+
+    const cr = await ctx.changeRequest(id);
+    expect(cr.status).toBe("approved");
+    expect((cr.evidence as Record<string, any>).gate.conflicts).toEqual([]);
   });
 
   test.each([
