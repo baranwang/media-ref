@@ -87,7 +87,7 @@ export function CoverageLegend({
 interface CoverageTrackProps {
   total: number;
   segments: CoverageSegment[];
-  mode?: "episode" | "season";
+  mode?: "episode" | "season" | "movie";
   compact?: boolean;
   onSegmentClick?: (segment: CoverageSegment) => void;
   className?: string;
@@ -140,11 +140,13 @@ export function CoverageTrack({
           isNonLinearEpisodeBar && clampedStart === 1 && clampedEnd === safeTotal;
 
         const rangeText =
-          mode === "season"
-            ? clampedStart === clampedEnd
-              ? `第 ${clampedStart} 季`
-              : `第 ${clampedStart}–${clampedEnd} 季`
-            : formatSegmentEpisodeLabel(clampedStart, clampedEnd, seg.nonLinear, safeTotal);
+          mode === "movie"
+            ? "正片"
+            : mode === "season"
+              ? clampedStart === clampedEnd
+                ? `第 ${clampedStart} 季`
+                : `第 ${clampedStart}–${clampedEnd} 季`
+              : formatSegmentEpisodeLabel(clampedStart, clampedEnd, seg.nonLinear, safeTotal);
 
         const barClass =
           seg.status === "pending"
