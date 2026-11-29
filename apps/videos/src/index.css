@@ -1,0 +1,3 @@
+@import "@media-ref/ui/globals.css";
+/* globals.css scans apps/ and the UI package; the MCP card lives in packages/mcp-app. */
+@source "../../../packages/mcp-app/src";
