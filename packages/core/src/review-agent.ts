@@ -9,6 +9,8 @@
  * - Gate conflicts get one model session, reusing the exploration agent's loop, budget, wrap-up and
  *   query tools. It ends with `approve`, `reject_with_correction` or `reject`. The same work's
  *   `needs_review` requests share one job and one session, each concluded by its number (修订三).
+ * - A correction that keeps the submitted seasons as submitted confirms the submission: it is
+ *   checked as a correction and, if it holds, approves the request instead of rejecting it.
  * - Code confirms an approval (§3) and a correction (§4); anything it does not confirm, no
  *   conclusion or a spent session is a plain rejection: the demand backs off and exploration tries
  *   again later. A model or catalog outage, or a spent daily budget, retries the job instead.
@@ -1535,19 +1537,35 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
       const fetched = fetchedBefore(member.conclusionStep);
       let correction = concluded?.correction ?? null;
       let fallback: string | null = concluded ? null : stopReason(stop);
+      // A "correction" that keeps the submitted seasons as submitted confirms the submission.
+      const endorsed =
+        concluded?.verdict === "reject_with_correction" &&
+        correction !== null &&
+        keepsSubmission(member.cr, correction);
       if (concluded?.verdict === "approve") {
         fallback = approvalBlocker(member.cr, member.conflictCodes, concluded.reasons, fetched);
       }
       if (concluded?.verdict === "reject_with_correction") {
-        fallback = await correctionBlocker(ctx.db, member.mediaId, member.cr, correction, fetched, {
-          submittedCodes: member.conflictCodes,
-          reasons: concluded.reasons,
-        });
-        if (fallback === null) {
+        fallback = endorsed
+          ? (nonOverridableBlocker(member.conflictCodes) ??
+            (await correctionBlocker(
+              ctx.db,
+              member.mediaId,
+              member.cr,
+              { season: member.cr.segments[0]!.season, segments: member.cr.segments },
+              fetched,
+              { submittedCodes: member.conflictCodes, reasons: concluded.reasons },
+              { endorsing: true },
+            )))
+          : await correctionBlocker(ctx.db, member.mediaId, member.cr, correction, fetched, {
+              submittedCodes: member.conflictCodes,
+              reasons: concluded.reasons,
+            });
+        if (fallback === null && !endorsed) {
           correction = boundToCollection(member.cr, correction!, fetched);
         }
       }
-      decisions.push({ member, concluded, correction, fallback });
+      decisions.push({ member, concluded, correction, fallback, endorsed });
     }
 
     // Approval creates the media from the catalog: fetch it outside the transaction, once for
@@ -1555,7 +1573,9 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
     let prefetchedCatalog: CatalogTargetSnapshot | null = null;
     const creating = decisions.find(
       (d) =>
-        d.concluded?.verdict === "approve" && d.fallback === null && d.member.cr.mediaId === null,
+        (d.concluded?.verdict === "approve" || d.endorsed) &&
+        d.fallback === null &&
+        d.member.cr.mediaId === null,
     );
     if (creating) {
       const key = parseCatalogTargetKey(creating.member.cr.targetExternalKey);
@@ -1578,21 +1598,26 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
       }
     }
 
-    const applies = decisions.map(({ member, concluded, correction, fallback }) => {
+    const applies = decisions.map(({ member, concluded, correction, fallback, endorsed }) => {
       const record = recordFor(member);
       const memberCr = member.cr;
       const memberEvidence = memberCr.evidence ?? {};
-      const approved = concluded?.verdict === "approve" && fallback === null;
-      const rejected = concluded?.verdict === "reject_with_correction" && fallback === null;
+      const approved = (concluded?.verdict === "approve" || endorsed) && fallback === null;
+      const rejected =
+        concluded?.verdict === "reject_with_correction" && !endorsed && fallback === null;
       let opinion = concluded?.opinion ?? null;
-      if (!rejected && correction) {
+      if (!rejected && !approved && correction) {
         // Rejected plainly: the opinion keeps the correction that did not hold (§4).
         opinion = `${opinion ?? ""}\n改正建议：${describeCorrection(correction)}`.trim();
       }
       const reviewAgent = record(
         approved ? "approve" : rejected ? "reject_with_correction" : "reject",
         fallback,
-        { opinion, ...(rejected ? { correction: correction as unknown as JsonObject } : {}) },
+        {
+          opinion,
+          ...(rejected ? { correction: correction as unknown as JsonObject } : {}),
+          ...(endorsed ? { endorsed: true } : {}),
+        },
       );
       outcomes.set(memberCr.id, { verdict: reviewAgent.verdict as ReviewVerdict, fallback });
       // No approval and no confirmed correction: reject, and exploration tries again later.
@@ -1645,7 +1670,9 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
           await approveChangeRequestInTransaction(trx, {
             changeRequestId: memberCr.id,
             reviewerUserId: REVIEW_AGENT_USER_ID,
-            reason: concluded!.reasons.map((r) => `${r.code}: ${r.reason}`).join("; "),
+            reason:
+              concluded!.reasons.map((r) => `${r.code}: ${r.reason}`).join("; ") ||
+              (concluded!.opinion ?? ""),
             evidence: { ...memberEvidence, reviewAgent },
             conflictReason: memberCr.conflictReason,
             prefetchedCatalog: memberCr.mediaId === null ? prefetchedCatalog : null,
@@ -1822,9 +1849,9 @@ function approvalBlocker(
   reasons: readonly ReviewReason[],
   fetched: SessionFetches,
 ): string | null {
-  const blocking = conflictCodes.filter((code) => NON_OVERRIDABLE_CONFLICT_CODES.has(code));
-  if (blocking.length > 0) {
-    return `non_overridable_conflict: ${blocking.join(", ")}`;
+  const blocking = nonOverridableBlocker(conflictCodes);
+  if (blocking) {
+    return blocking;
   }
   const notFetched = fetchBlocker(cr, cr.segments, fetched);
   if (notFetched) {
@@ -1883,6 +1910,29 @@ function boundToCollection(
   };
 }
 
+const segmentKey = (s: ReviewCorrection["segments"][number]) =>
+  `${s.season}:${s.episodeStart}:${s.episodeEnd}:${s.targetEpisodeStart}:${Boolean(s.nonLinear)}`;
+
+/**
+ * Whether a correction leaves the submitted seasons exactly as submitted. Segments it adds for
+ * other seasons (a special at the end of the list in season 0) don't make the submission wrong.
+ */
+export function keepsSubmission(
+  cr: Pick<ChangeRequestRecord, "segments">,
+  correction: ReviewCorrection,
+): boolean {
+  if (cr.segments.length === 0) return false;
+  const seasons = new Set(cr.segments.map((s) => s.season));
+  const kept = correction.segments.filter((s) => seasons.has(s.season));
+  return kept.map(segmentKey).join() === cr.segments.map(segmentKey).join();
+}
+
+/** The gate conflicts no review approves over (§1), as a blocker. */
+function nonOverridableBlocker(conflictCodes: readonly string[]): string | null {
+  const blocking = conflictCodes.filter((code) => NON_OVERRIDABLE_CONFLICT_CODES.has(code));
+  return blocking.length > 0 ? `non_overridable_conflict: ${blocking.join(", ")}` : null;
+}
+
 /**
  * Why code does not follow the model's correction (ADR 0003 §4), or null when it does: Evidence
  * Gate step 2 must pass on it, with the catalog and the collection this session fetched.
@@ -1894,6 +1944,8 @@ async function correctionBlocker(
   correction: ReviewCorrection | null,
   fetched: SessionFetches,
   explained: { submittedCodes: readonly string[]; reasons: readonly ReviewReason[] },
+  /** The model restated the submission: check it as a correction would be checked, to approve it. */
+  { endorsing = false } = {},
 ): Promise<string | null> {
   if (!correction) {
     return "invalid_correction";
@@ -1902,9 +1954,10 @@ async function correctionBlocker(
   if (notFetched) {
     return notFetched;
   }
-  const key = (s: ReviewCorrection["segments"][number]) =>
-    `${s.season}:${s.episodeStart}:${s.episodeEnd}:${s.targetEpisodeStart}:${Boolean(s.nonLinear)}`;
-  if (correction.segments.map(key).join() === cr.segments.map(key).join()) {
+  if (
+    !endorsing &&
+    correction.segments.map(segmentKey).join() === cr.segments.map(segmentKey).join()
+  ) {
     return "correction_same_as_submission";
   }
   const evidence = cr.evidence ?? {};

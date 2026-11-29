@@ -5,9 +5,9 @@ import type {
   NormalizedSegment,
   SeasonSnapshot,
 } from "@media-ref/client";
-import type { CollectionInfo } from "./adapters/types.ts";
+import type { CollectionInfo, FeatureEpisode } from "./adapters/types.ts";
 import { isPlatformNamespace } from "@media-ref/client";
-import { seasonCoverageConflict, type SeasonEpisode } from "./season-coverage.ts";
+import { seasonCoverageConflict, subtitle, type SeasonEpisode } from "./season-coverage.ts";
 
 export type EvidenceGateDecision = "pass" | "needs_review";
 
@@ -1106,6 +1106,119 @@ function checkSegmentEpisodeBounds(
   return true;
 }
 
+/** A platform entry that is not a catalog episode: 特别篇, 番外, 中章, an MV, 「10.5」 between 10 and 11. */
+const EXTRA_ENTRY_PATTERN =
+  /特别篇|特別篇|番外|中章|终章|終章|先导|先導|加更|总集篇|總集篇|花絮|彩蛋|预告|特辑|纯享|(?<![a-z])(?:sp|mv|pv|ova|oad)(?![a-z])|^\d+\.5$/iu;
+
+/** Catalog episode numbers a label names: 「001」, 「第1集」, 「EP01 …」, 「01-02」 (two in one entry). */
+function labelEpisodes(label: string, collectionTitle: string): [number, number] | null {
+  let text = label.normalize("NFKC").trim();
+  const title = collectionTitle.normalize("NFKC").trim();
+  if (title && text.startsWith(title)) text = text.slice(title.length).trim();
+  const match = text.match(
+    /^(?:第\s*)?(?:e(?:p(?:isode)?)?\s*)?(\d{1,4})(?:\s*[-~～—]\s*(\d{1,4}))?\s*[集话話回]?(?=$|[\s:：])/iu,
+  );
+  if (!match) return null;
+  const first = Number(match[1]);
+  const last = Number(match[2] ?? match[1]);
+  return first <= last ? [first, last] : null;
+}
+
+function entryLabels(entry: FeatureEpisode): string[] {
+  return [entry.title, entry.longTitle].filter((l): l is string => Boolean(l?.trim()));
+}
+
+/**
+ * Extras between feature episodes (灵笼's 中章, an 特别篇) take platform positions no segment maps, so
+ * the positions skip and the collection holds more entries than the mapped episodes. That is
+ * verified, not assumed, when each segment's first and last entries name its catalog episodes (by
+ * number or title) and every unmapped entry names an extra, is a short clip, or comes after the
+ * season's last episode under a later number while the catalog has a next season (银魂's list
+ * running on into season 2).
+ */
+function unmappedPositionsAreExtras(
+  catalog: CatalogEvidence,
+  collection: CollectionInfo,
+  segments: readonly NormalizedSegment[],
+  seasonMap: ReadonlyMap<number, SeasonSnapshot>,
+): boolean {
+  const entries = collection.featureEpisodes;
+  if (
+    !isPlatformNamespace(collection.namespace) ||
+    entries.length !== collection.featureEpisodeCount
+  )
+    return false;
+  const names = (entry: FeatureEpisode | undefined, seg: NormalizedSegment, episode: number) => {
+    if (!entry) return false;
+    const labels = entryLabels(entry);
+    if (
+      labels.some((l) => {
+        const range = labelEpisodes(l, collection.title);
+        return range !== null && range[0] <= episode && episode <= range[1];
+      })
+    )
+      return true;
+    if (seg.baseline !== catalog.namespace) return false;
+    const catalogEpisodes = catalog.seasonEpisodes?.[seg.season] ?? [];
+    const name = subtitle(
+      catalogEpisodes.find((ep) => ep.episode === episode)?.title ?? "",
+      collection.title,
+    );
+    return (
+      name !== null &&
+      catalogEpisodes.filter((ep) => subtitle(ep.title ?? "", collection.title) === name).length ===
+        1 &&
+      labels.some((l) => subtitle(l, collection.title) === name)
+    );
+  };
+
+  const mapped = new Set<number>();
+  let previous: { season: number; episode: number; position: number; count: number } | null = null;
+  for (const seg of segments) {
+    const count = seasonMap.get(seg.season)?.episodeCount ?? 0;
+    if (!Number.isInteger(count) || count <= 0) return false;
+    const end =
+      seg.episodeEnd ?? Math.min(count, seg.episodeStart + entries.length - seg.targetEpisodeStart);
+    const endPosition = seg.targetEpisodeStart + end - seg.episodeStart;
+    if (
+      end < seg.episodeStart ||
+      endPosition > entries.length ||
+      (previous !== null &&
+        (seg.targetEpisodeStart <= previous.position ||
+          (seg.season === previous.season && seg.episodeStart <= previous.episode)))
+    )
+      return false;
+    if (
+      !names(entries[seg.targetEpisodeStart - 1], seg, seg.episodeStart) ||
+      !names(entries[endPosition - 1], seg, end)
+    )
+      return false;
+    for (let p = seg.targetEpisodeStart; p <= endPosition; p += 1) mapped.add(p);
+    previous = { season: seg.season, episode: end, position: endPosition, count };
+  }
+  const last = previous;
+  if (last === null) return false;
+
+  const durations = entries
+    .filter((e, i) => mapped.has(i + 1) && (e.durationSeconds ?? 0) > 0)
+    .map((e) => e.durationSeconds!)
+    .toSorted((a, b) => a - b);
+  const median = durations[Math.floor(durations.length / 2)];
+  return entries.every((entry, i) => {
+    if (mapped.has(i + 1)) return true;
+    const labels = entryLabels(entry);
+    const duration = entry.durationSeconds ?? 0;
+    return (
+      labels.some((l) => EXTRA_ENTRY_PATTERN.test(l.normalize("NFKC").trim())) ||
+      (median !== undefined && duration > 0 && duration < median / 2) ||
+      (i + 1 > last.position &&
+        last.episode === last.count &&
+        seasonMap.has(last.season + 1) &&
+        labels.some((l) => (labelEpisodes(l, collection.title)?.[0] ?? 0) > last.count))
+    );
+  });
+}
+
 export function evaluateEvidenceGateStep2(
   context: EvidenceGateStep2Context,
 ): EvidenceGateStep2Result {
@@ -1298,7 +1411,13 @@ export function evaluateEvidenceGateStep2(
     a.season !== b.season ? a.season - b.season : a.episodeStart - b.episodeStart,
   );
 
-  let canVerifyTotals = true;
+  const extrasExplainPositions = unmappedPositionsAreExtras(
+    context.catalog,
+    context.collection,
+    sortedSegments,
+    seasonMap,
+  );
+  let canVerifyTotals = !extrasExplainPositions;
   let expectedTargetStart = 1;
   let totalMinCovered = 0;
   let totalMaxCovered = 0;
@@ -1335,7 +1454,7 @@ export function evaluateEvidenceGateStep2(
     const effectiveEnd = seg.episodeEnd ?? seasonSnapshot.episodeCount;
     const maxSpan = effectiveEnd - seg.episodeStart + 1;
 
-    if (seg.targetEpisodeStart !== expectedTargetStart) {
+    if (seg.targetEpisodeStart !== expectedTargetStart && !extrasExplainPositions) {
       conflicts.push({
         step: 2,
         code: "target_episode_start_mismatch",

@@ -50,7 +50,9 @@ function jsonResponse(url: string, payload: unknown, status = 200): ExternalHttp
   };
 }
 
-// 灵笼 第一季 on Bilibili: 16 feature entries; 中章 sits between 006 and 007 (ADR 0003 §6.1).
+// 灵笼 第一季 on Bilibili: 16 feature entries; 中章 sits between 006 and 007 (ADR 0003 §6.1). Here
+// it is listed by an episode name with no 中章 marker, so the Evidence Gate cannot tell it is an
+// extra and the split needs the review agent; ss28891 lists it as 「中章」.
 const LINGLONG_TITLES = [
   "001",
   "002",
@@ -58,7 +60,7 @@ const LINGLONG_TITLES = [
   "004",
   "005",
   "006",
-  "中章",
+  "觉醒",
   "007",
   "008",
   "009",
@@ -135,7 +137,7 @@ function httpStub(request: ExternalHttpRequest): ExternalHttpResponse {
     }
     if (url.includes("/tv/91234/season/0")) {
       return jsonResponse(url, {
-        episodes: ["中章", "终章上", "终章下", "特别篇"].map((name, i) => ({
+        episodes: ["觉醒", "终章上", "终章下", "特别篇"].map((name, i) => ({
           episode_number: i + 1,
           name,
           air_date: "2019-09-01",
@@ -170,6 +172,28 @@ function httpStub(request: ExternalHttpRequest): ExternalHttpResponse {
         publish: { pub_time: "2019-07-13 11:00:00" },
         episodes: LINGLONG_TITLES.map((title, i) => ({
           id: 300000 + i,
+          title,
+          long_title: "",
+          badge: "",
+          badge_type: 0,
+          section_type: 0,
+          duration: 1500000,
+        })),
+      },
+    });
+  }
+  if (request.namespace === "bilibili" && url.includes("season_id=28891")) {
+    // 灵笼 as Bilibili lists it, the extras named: 中章, 终章上下, 特别篇.
+    return jsonResponse(url, {
+      code: 0,
+      message: "success",
+      result: {
+        season_id: 28891,
+        title: "灵笼",
+        type: 4,
+        publish: { pub_time: "2019-07-13 11:00:00" },
+        episodes: LINGLONG_TITLES.with(6, "中章").map((title, i) => ({
+          id: 330000 + i,
           title,
           long_title: "",
           badge: "",
@@ -2180,6 +2204,21 @@ describe("review agent: reject with correction (#76)", () => {
     expect((await ctx.changeRequest(id)).status).toBe("approved");
   });
 
+  test("灵笼 with its 中章 named: the split resubmitted passes the Evidence Gate with no model", async () => {
+    const ctx = track(
+      await setup(() => {
+        throw new Error("the review agent must not run");
+      }),
+    );
+    const id = await ctx.submit("ss28891");
+
+    await ctx.drain();
+
+    const cr = await ctx.changeRequest(id);
+    expect(cr.status).toBe("approved");
+    expect((cr.evidence as Record<string, any>).gate.conflicts).toEqual([]);
+  });
+
   test.each([
     {
       name: "overlapping positions",
@@ -2233,6 +2272,62 @@ describe("review agent: reject with correction (#76)", () => {
       ),
     });
     expect(await leads(ctx)).toEqual([]);
+  });
+
+  test.each([
+    ["restates the submission", linglongCorrection],
+    [
+      "adds a season 0 special to it",
+      [...linglongCorrection, { season: 0, episodeStart: 1, episodeEnd: 1, targetEpisodeStart: 7 }],
+    ],
+  ])(
+    "灵笼: a correction that %s confirms the submitted split, so the request is approved",
+    async (_, segments) => {
+      const ctx = track(await setup(correctsLinglong(segments)));
+      const id = await ctx.submit("ss28888", { segments: LINGLONG_SEGMENTS });
+
+      await ctx.drain();
+
+      const cr = await ctx.changeRequest(id);
+      expect(cr.status).toBe("approved");
+      expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({
+        verdict: "approve",
+        concluded: "reject_with_correction",
+        endorsed: true,
+        fallback: null,
+      });
+      expect(await leads(ctx)).toEqual([]);
+      expect(
+        await ctx.testDb.readDb.selectFrom("review_corrections").selectAll().execute(),
+      ).toEqual([]);
+    },
+  );
+
+  test("a correction restating the submission still needs the collection fetched before it", async () => {
+    const ctx = track(
+      await setup((request) => {
+        const turn = turnOf(request);
+        return turn === 0
+          ? reply(turn, [["get_catalog_season", { season: 1 }]])
+          : reply(turn, [
+              [
+                "reject_with_correction",
+                { opinion: "照原样", season: 1, segments: linglongCorrection },
+              ],
+            ]);
+      }),
+    );
+    const id = await ctx.submit("ss28888", { segments: LINGLONG_SEGMENTS });
+
+    await ctx.drain();
+
+    const cr = await ctx.changeRequest(id);
+    expect(cr.status).toBe("rejected");
+    expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({
+      verdict: "reject",
+      endorsed: true,
+      fallback: "collection_not_fetched",
+    });
   });
 
   test("灵笼 split in two: a segment-only correction reaches exploration, whose fast path resubmits with the corrected segments", async () => {

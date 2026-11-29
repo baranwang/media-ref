@@ -1710,3 +1710,171 @@ describe("Evidence Gate: episode count is a parameter of the mapping", () => {
     expect(gate.decision).toBe("pass");
   });
 });
+
+describe("Evidence Gate Step 2: extras between feature episodes", () => {
+  const pad = (n: number) => String(n).padStart(3, "0");
+  // 灵笼 第一季 on Bilibili: 中章 between 006 and 007, then 终章上下 and 特别篇 (TMDB season 0).
+  const linglongTitles = [
+    ...[1, 2, 3, 4, 5, 6].map(pad),
+    "中章",
+    ...[7, 8, 9, 10, 11, 12].map(pad),
+    "终章上",
+    "终章下",
+    "特别篇",
+  ];
+  const entries = (titles: readonly string[], durationSeconds = 1500) =>
+    titles.map((title, i) => ({ index: i + 1, title, durationSeconds }));
+  const seg = (episodeStart: number, episodeEnd: number | null, targetEpisodeStart: number) => ({
+    season: 1,
+    episodeStart,
+    episodeEnd,
+    targetEpisodeStart,
+    baseline: "tmdb" as const,
+    nonLinear: false,
+    needsReview: false,
+  });
+  const catalogOf = (title: string, year: number, counts: Record<number, number>) =>
+    makeTvCatalog({
+      title,
+      originalTitle: title,
+      aliases: [],
+      year,
+      seasons: Object.entries(counts).map(([season, episodeCount]) => ({
+        season: Number(season),
+        episodeCount,
+        airYear: year,
+      })),
+      externalIds: {},
+    });
+  const collectionOf = (
+    title: string,
+    year: number,
+    featureEpisodes: CollectionInfo["featureEpisodes"],
+  ) =>
+    makeBilibiliCollection({
+      title,
+      originalTitle: null,
+      year,
+      featureEpisodeCount: featureEpisodes.length,
+      featureEpisodes,
+    });
+  const linglong = (segments: ReturnType<typeof seg>[], titles = linglongTitles) =>
+    evaluateEvidenceGate({
+      catalog: catalogOf("灵笼", 2019, { 0: 4, 1: 12 }),
+      collection: collectionOf("灵笼", 2019, entries(titles)),
+      segments,
+    });
+  const codes = (gate: ReturnType<typeof evaluateEvidenceGate>) =>
+    gate.conflicts.map((c) => c.code);
+
+  test("灵笼: episodes 7–12 after 中章 at positions 8–13, finite or open-ended, pass", () => {
+    expect(codes(linglong([seg(1, 6, 1), seg(7, 12, 8)]))).toEqual([]);
+    expect(linglong([seg(1, 6, 1), seg(7, null, 8)]).decision).toBe("pass");
+  });
+
+  test("灵笼: the whole season from position 1 or a split off by one position is still held", () => {
+    expect(codes(linglong([seg(1, 12, 1)]))).toEqual(["segment_episode_count_mismatch"]);
+    expect(codes(linglong([seg(1, 6, 1), seg(7, 12, 9)]))).toEqual([
+      "target_episode_start_mismatch",
+      "segment_episode_count_mismatch",
+    ]);
+    expect(linglong([seg(1, 7, 1), seg(8, 12, 9)]).decision).toBe("needs_review");
+  });
+
+  test("an unmapped entry that names no extra, at the usual length, is still held", () => {
+    const titles = linglongTitles.map((t) => (t === "中章" ? "觉醒" : t));
+    expect(codes(linglong([seg(1, 6, 1), seg(7, 12, 8)], titles))).toEqual([
+      "target_episode_start_mismatch",
+      "segment_episode_count_mismatch",
+    ]);
+  });
+
+  test("an unmapped short clip counts as an extra", () => {
+    const featureEpisodes = entries(linglongTitles.map((t) => (t === "中章" ? "觉醒" : t))).map(
+      (e) => (e.title === "觉醒" ? { ...e, durationSeconds: 210 } : e),
+    );
+    const gate = evaluateEvidenceGate({
+      catalog: catalogOf("灵笼", 2019, { 0: 4, 1: 12 }),
+      collection: collectionOf("灵笼", 2019, featureEpisodes),
+      segments: [seg(1, 6, 1), seg(7, 12, 8)],
+    });
+    expect(codes(gate)).toEqual([]);
+  });
+
+  // 银魂 on Bilibili: 「01-02」 in one entry, and the list runs on into season 2 (200 entries).
+  const ginTamaTitles = [
+    "01-02",
+    ...Array.from({ length: 199 }, (_, i) => String(i + 3).padStart(2, "0")),
+  ];
+  const ginTama = (segments: ReturnType<typeof seg>[]) =>
+    evaluateEvidenceGate({
+      catalog: catalogOf("银魂", 2006, { 0: 11, 1: 49, 2: 50 }),
+      collection: collectionOf("银魂", 2006, entries(ginTamaTitles)),
+      segments,
+    });
+
+  test("银魂: episode 2 inside 「01-02」 and season 2 after the season's last episode pass", () => {
+    expect(codes(ginTama([seg(1, 1, 1), seg(3, 49, 2)]))).toEqual([]);
+  });
+
+  test("银魂: stopping before the season's last episode leaves season 1 entries unmapped, so it is held", () => {
+    expect(codes(ginTama([seg(1, 1, 1), seg(3, 48, 2)]))).toEqual([
+      "segment_episode_count_mismatch",
+    ]);
+    expect(ginTama([seg(1, 1, 1), seg(3, 49, 3)]).decision).toBe("needs_review");
+  });
+
+  test("entries numbered past the season's last episode are held when the catalog has no next season", () => {
+    const gate = evaluateEvidenceGate({
+      catalog: catalogOf("银魂", 2006, { 0: 11, 1: 49 }),
+      collection: collectionOf("银魂", 2006, entries(ginTamaTitles)),
+      segments: [seg(1, 1, 1), seg(3, 49, 2)],
+    });
+    expect(codes(gate)).toEqual(["segment_episode_count_mismatch"]);
+  });
+
+  // 黑色五叶草 on Bilibili: 171 entries, an 特别篇 at position 64.
+  const cloverTitles = [
+    ...Array.from({ length: 63 }, (_, i) => `第${i + 1}话`),
+    "特别篇 Jump Festa 2018",
+    ...Array.from({ length: 107 }, (_, i) => `第${i + 64}话`),
+  ];
+  const clover = (segments: ReturnType<typeof seg>[]) =>
+    evaluateEvidenceGate({
+      catalog: catalogOf("黑色五叶草", 2017, { 0: 2, 1: 170 }),
+      collection: collectionOf("黑色五叶草", 2017, entries(cloverTitles)),
+      segments,
+    });
+
+  test("黑色五叶草: skipping the 特别篇 at position 64 passes; skipping position 70 instead is held", () => {
+    expect(codes(clover([seg(1, 63, 1), seg(64, 170, 65)]))).toEqual([]);
+    expect(clover([seg(1, 69, 1), seg(70, 170, 71)]).decision).toBe("needs_review");
+    expect(codes(clover([seg(1, 170, 1)]))).toEqual(["segment_episode_count_mismatch"]);
+  });
+
+  test("entries named only by title match the catalog's unique episode titles", () => {
+    // 时光代理人: 番外篇 at position 6, then episode 6 at position 7.
+    const names = Array.from(
+      { length: 11 },
+      (_, i) => `委托之${"一二三四五六七八九十"[i] ?? "终"}号案件`,
+    );
+    const catalog = {
+      ...catalogOf("时光代理人", 2021, { 1: 11 }),
+      seasonEpisodes: {
+        1: names.map((title, i) => ({ episode: i + 1, title, airDate: "2021-04-30" })),
+      },
+    };
+    const gate = (titles: string[]) =>
+      evaluateEvidenceGate({
+        catalog,
+        collection: collectionOf("时光代理人", 2021, entries(titles)),
+        segments: [seg(1, 5, 1), seg(6, 11, 7)],
+      });
+    expect(codes(gate(names.toSpliced(5, 0, "番外篇 比武招亲")))).toEqual([]);
+    expect(gate(names.toSpliced(5, 0, "比武招亲大会上")).decision).toBe("needs_review");
+    // Off by one: position 7 holds episode 7's title, not episode 6's.
+    expect(gate(names.toSpliced(5, 0, "番外篇 比武招亲").toSpliced(6, 1)).decision).toBe(
+      "needs_review",
+    );
+  });
+});

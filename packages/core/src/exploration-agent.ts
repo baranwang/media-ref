@@ -551,6 +551,25 @@ export function checkSegmentsFitCollection(
   return null;
 }
 
+/**
+ * A season still airing is mapped open-ended so the mapping grows with it. The model sometimes
+ * stops its last segment at the aired count anyway (a split season); open that end here.
+ */
+export function openAiringEnd(
+  segments: SegmentInput[],
+  airing: { season: number; aired: number } | null,
+): SegmentInput[] {
+  if (!airing || airing.aired < 1) return segments;
+  const last = segments
+    .filter((s) => s.season === airing.season && !s.nonLinear)
+    .reduce<SegmentInput | null>(
+      (max, s) => (!max || (s.episodeStart ?? 1) > (max.episodeStart ?? 1) ? s : max),
+      null,
+    );
+  if (!last || last.episodeEnd == null || last.episodeEnd < airing.aired) return segments;
+  return segments.map((s) => (s === last ? { ...s, episodeEnd: null } : s));
+}
+
 /** Platform positions [first, last] a segment covers; last is Infinity when its season's length is unknown. */
 function platformPositions(
   seg: SegmentInput,
@@ -1419,7 +1438,10 @@ async function runAgentSession(
         message: "Fetch the collection with get_collection before submitting it.",
       };
     }
-    const segments = parseModelSegments(args.segments, ctx.media, run.baseSegments);
+    const segments = openAiringEnd(
+      parseModelSegments(args.segments, ctx.media, run.baseSegments),
+      run.airing,
+    );
     const misfit = run.segmentMisfit(candidate.info, segments);
     if (misfit) {
       return { ok: false, error: "SEGMENTS_OUTSIDE_COLLECTION", message: misfit };
