@@ -547,7 +547,7 @@ function MediaDetailPage() {
                             <CoverageTrack
                               total={totalEpisodesForAxis}
                               segments={segments}
-                              mode={isAllSeasons ? "season" : "episode"}
+                              mode={isMovie ? "movie" : isAllSeasons ? "season" : "episode"}
                             />
                           </div>
 
@@ -755,7 +755,7 @@ function MediaDetailPage() {
                               <CoverageTrack
                                 total={totalEpisodesForAxis}
                                 segments={seasonSegments}
-                                mode={isAllSeasons ? "season" : "episode"}
+                                mode={isMovie ? "movie" : isAllSeasons ? "season" : "episode"}
                               />
                             )}
                           </div>
