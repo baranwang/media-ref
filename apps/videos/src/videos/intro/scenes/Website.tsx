@@ -1,15 +1,18 @@
 import { NAMESPACE_LABELS, NamespaceLogo } from "@media-ref/ui/components/brand-logos";
-import { AbsoluteFill, Easing, interpolate, staticFile, useCurrentFrame } from "remotion";
+import { AbsoluteFill, Easing, interpolate, useCurrentFrame } from "remotion";
 
 import { PageCam } from "../../../lib/PageCam";
+import { MEDIA_PATH, SNAPSHOT } from "../../../site/pages";
+import { SitePage } from "../../../site/SitePage";
 import { Caption } from "../Caption";
 import { AOT } from "../data";
 import { clamp, lerp, ramp } from "../motion";
 
 // Textures are 2x screenshots of the live site (public/website, captured 2026-11-29);
-// every coordinate below is CSS px on that 1920-wide page, read from public/website/layout.json.
+// every coordinate below is CSS px on that 1920-wide page, re-measured against the live DOM.
 const HOME_H = 1200;
 const MEDIA_H = 900;
+const PASTE_URL = "https://www.bilibili.com/bangumi/play/ss40713";
 const INPUT = { x: 631, y: 273, w: 688, h: 42 };
 const SEASON_TAB = { x: 458, y: 512, w: 88, h: 32 };
 const GO_WATCH = { x: 1640, y: 678, w: 62, h: 28 };
@@ -109,13 +112,8 @@ const HomeShot = ({ f }: { f: number }) => {
   ];
   return (
     <AbsoluteFill style={{ opacity: 1 - out }}>
-      <PageCam
-        src={f >= T.paste ? "website/home-pasted.jpg" : "website/home.jpg"}
-        pageH={HOME_H}
-        keys={keys}
-        blur={out * 18}
-        frame={f}
-      >
+      <PageCam pageH={HOME_H} keys={keys} blur={out * 18} frame={f}>
+        <SitePage path="/" snapshot={SNAPSHOT.home} paste={f >= T.paste ? PASTE_URL : undefined} />
         {/* lime focus ring when the query is submitted */}
         <div
           className="absolute rounded-lg"
@@ -140,19 +138,21 @@ const HomeShot = ({ f }: { f: number }) => {
 // The same row's empty cells 5–16, shifted over the bar: the row as if nothing were confirmed.
 const EmptyCells = ({ opacity, revealFrom }: { opacity: number; revealFrom: number }) => (
   <div
-    className="absolute"
+    className="absolute overflow-hidden"
     style={{
       left: BAR.x,
       top: TRACK.y - 1,
       width: BAR.w,
       height: TRACK.h + 2,
       opacity,
-      backgroundImage: `url(${staticFile("website/media.jpg")})`,
-      backgroundSize: `1920px ${MEDIA_H}px`,
-      backgroundPosition: `${-(BAR.x - 12 * TRACK.pitch)}px ${-(TRACK.y - 1)}px`,
       clipPath: `inset(0 0 0 ${revealFrom * 100}%)`,
     }}
-  />
+  >
+    {/* the page's own page origin sits 12 cells right, so its empty cells 5–16 land over the bar */}
+    <div className="absolute" style={{ left: 12 * TRACK.pitch - BAR.x, top: -(TRACK.y - 1) }}>
+      <SitePage path={MEDIA_PATH} snapshot={SNAPSHOT.mediaEmpty} />
+    </div>
+  </div>
 );
 
 export const Glow = ({ r, a, radius = 8 }: { r: Rect; a: number; radius?: number }) => (
@@ -338,7 +338,8 @@ const MediaShot = ({ f }: { f: number }) => {
   ];
   return (
     <AbsoluteFill style={{ opacity: fadeIn }}>
-      <PageCam src="website/media.jpg" pageH={MEDIA_H} keys={keys} blur={toSearch * 16} frame={f}>
+      <PageCam pageH={MEDIA_H} keys={keys} blur={toSearch * 16} frame={f}>
+        <SitePage path={MEDIA_PATH} snapshot={SNAPSHOT.media} />
         <Glow r={SEASON_TAB} a={tab} />
         <Sweep f={f} from={T.grow - 14} to={T.grow + 6} x={TRACK.x} w={BAR.x - TRACK.x} />
         <EmptyCells opacity={cover} revealFrom={reveal} />

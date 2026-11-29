@@ -2,9 +2,11 @@ import { NamespaceLogo } from "@media-ref/ui/components/brand-logos";
 import { AbsoluteFill, useCurrentFrame } from "remotion";
 
 import { PageCam } from "../../../lib/PageCam";
+import { SNAPSHOT } from "../../../site/pages";
+import { SitePage } from "../../../site/SitePage";
 import { pop, ramp } from "../motion";
 
-// wall.jpg: the live home page down to the third poster row (2400 CSS px tall).
+// The live home page down to the third poster row (2400 CSS px tall).
 const POSTER = { w: 234, h: 351, xs: [208, 462, 716, 970, 1224, 1478], ys: [452, 1005, 1558] };
 // Which poster gets which "where is it?" bubble, and when it pops.
 const BUBBLES = [
@@ -22,7 +24,6 @@ export const Hook = () => {
   return (
     <AbsoluteFill className="dark bg-[#0a0a0a]">
       <PageCam
-        src="website/wall.jpg"
         pageH={2400}
         keys={[
           { frame: 0, cx: 960, cy: 820, zoom: 1.15, rotX: 18, persp: 1600 },
@@ -31,12 +32,13 @@ export const Hook = () => {
         ease={(t) => t}
         saturate={1 - ramp(f, 30, 50) * 0.5}
       >
+        <SitePage path="/" snapshot={SNAPSHOT.home} />
         {BUBBLES.map((b) => {
           const s = pop(f, b.at, 10);
           return (
             <div
               key={`${b.col}-${b.row}`}
-              className="absolute flex items-center gap-3 rounded-full border border-white/15 bg-neutral-900/90 px-5 py-3 shadow-2xl"
+              className="absolute z-50 flex items-center gap-3 rounded-full border border-white/15 bg-neutral-900/90 px-5 py-3 shadow-2xl"
               style={{
                 left: POSTER.xs[b.col] + POSTER.w / 2 - 64,
                 top: POSTER.ys[b.row] + 120,

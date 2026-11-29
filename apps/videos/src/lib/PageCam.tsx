@@ -27,7 +27,7 @@ const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
  * near `focusY` (blurring the far/top part of a tilted page).
  */
 export const PageCam: React.FC<{
-  src: string; // staticFile path under textures/live/
+  src?: string; // staticFile screenshot texture; omit it and the children are the page
   pageH: number; // CSS page height
   keys: CamKey[];
   children?: React.ReactNode; // page-space overlays (positioned in CSS px)
@@ -97,7 +97,12 @@ export const PageCam: React.FC<{
             filter: filters.length ? filters.join(" ") : undefined,
           }}
         >
-          <Img src={staticFile(src)} style={{ position: "absolute", width: 1920, height: pageH }} />
+          {src ? (
+            <Img
+              src={staticFile(src)}
+              style={{ position: "absolute", width: 1920, height: pageH }}
+            />
+          ) : null}
           {children}
         </div>
       </AbsoluteFill>
@@ -151,7 +156,12 @@ export const PageCam: React.FC<{
             filter: filters.length ? filters.join(" ") : undefined,
           }}
         >
-          <Img src={staticFile(src)} style={{ position: "absolute", width: 1920, height: pageH }} />
+          {src ? (
+            <Img
+              src={staticFile(src)}
+              style={{ position: "absolute", width: 1920, height: pageH }}
+            />
+          ) : null}
           {children}
         </div>
       </div>

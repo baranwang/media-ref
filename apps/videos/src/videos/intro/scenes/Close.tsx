@@ -2,6 +2,8 @@ import { BrandMark } from "@media-ref/ui/components/brand-logos";
 import { AbsoluteFill, useCurrentFrame } from "remotion";
 
 import { PageCam } from "../../../lib/PageCam";
+import { SNAPSHOT } from "../../../site/pages";
+import { SitePage } from "../../../site/SitePage";
 import { pop, ramp } from "../motion";
 
 export const Close = () => {
@@ -12,7 +14,6 @@ export const Close = () => {
   return (
     <AbsoluteFill className="dark bg-[#0a0a0a]">
       <PageCam
-        src="website/wall.jpg"
         pageH={2400}
         keys={[
           { frame: 0, cx: 960, cy: 1300, zoom: 1.1, rotX: 14, persp: 1600 },
@@ -21,7 +22,9 @@ export const Close = () => {
         ease={(t) => t}
         blur={6}
         saturate={0.6}
-      />
+      >
+        <SitePage path="/" snapshot={SNAPSHOT.home} />
+      </PageCam>
       <AbsoluteFill style={{ background: "rgba(10,10,10,0.78)" }} />
       <AbsoluteFill className="items-center justify-center gap-12">
         <div

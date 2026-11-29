@@ -1,0 +1,192 @@
+{
+  "_source": "https://mediaref.org/media/a462ce92-9e1d-4c5a-8c31-5ad99fe42c22 (bilibili segment removed: pre-confirmation state)",
+  "mutations": [],
+  "queries": [
+    {
+      "queryKey": ["media", "a462ce92-9e1d-4c5a-8c31-5ad99fe42c22"],
+      "queryHash": "[\"media\",\"a462ce92-9e1d-4c5a-8c31-5ad99fe42c22\"]",
+      "state": {
+        "data": {
+          "id": "a462ce92-9e1d-4c5a-8c31-5ad99fe42c22",
+          "mediaId": "a462ce92-9e1d-4c5a-8c31-5ad99fe42c22",
+          "catalogKey": "tmdb:tv:1429",
+          "type": "tv",
+          "category": "anime",
+          "title": "进击的巨人",
+          "originalTitle": "進撃の巨人",
+          "yearRange": "2013–2022",
+          "year": 2013,
+          "region": "日本",
+          "statusLabel": "已完结",
+          "genres": ["动画", "Sci-Fi & Fantasy", "动作冒险"],
+          "synopsis": "曾几何时，世界上突然出现无数身形庞大的巨人，普通人类的生命受到前所未有的威胁。为了保护自身安全，最后的人类筑起三座高墙：玛莉亚、露丝和希娜。人类迎来了长达一个世纪的和平岁月，却也让自己成为圈养在笼中的鸟儿，屈辱地失去自由。845 年，高达 60 米的超大型巨人和铠之巨人登场， 摧毁了最外层的玛莉亚之壁，也惊醒了人类似乎永远不会苏醒的长梦。在此事件中，不愿蜷缩在墙内的少年艾伦·耶格尔亲眼目睹母亲遇害，由此更坚定了他加入调查兵团的决心。在此之后，艾伦和青梅竹马三笠·阿克曼、好友阿尔敏·亚鲁雷特加入第 104 期训练兵团，发誓成为足以消灭所有巨人的英勇战士。百年的和平结束，人类和巨人的战争再度拉开序幕。",
+          "credits": [
+            {
+              "role": "动画制作",
+              "name": "Production I.G / MAPPA"
+            }
+          ],
+          "posterUrl": "https://image.tmdb.org/t/p/w500/1j3s19nko8OtGhCRwRMDGmr0m5O.jpg",
+          "backdropUrl": "https://image.tmdb.org/t/p/w1280/rqbCbjB19amtOtFQbb3K2lgm2zv.jpg",
+          "baseline": "tmdb",
+          "seasons": [
+            {
+              "season": 1,
+              "episodeCount": 25
+            },
+            {
+              "season": 2,
+              "episodeCount": 12
+            },
+            {
+              "season": 3,
+              "episodeCount": 22
+            },
+            {
+              "season": 4,
+              "episodeCount": 28
+            }
+          ],
+          "totalEpisodes": 87,
+          "defaultSeason": 4,
+          "platformRows": [
+            {
+              "id": "bilibili:d9d43858-ee62-4dd2-a9bf-34dccb1fa579",
+              "namespace": "bilibili",
+              "variantId": "d9d43858-ee62-4dd2-a9bf-34dccb1fa579",
+              "label": "原声",
+              "isDefault": true,
+              "segmentsBySeason": {},
+              "allSeasonSegments": []
+            },
+            {
+              "id": "iqiyi:31ff92a5-f60d-4d84-aa52-732fde34da84",
+              "namespace": "iqiyi",
+              "variantId": "31ff92a5-f60d-4d84-aa52-732fde34da84",
+              "label": "原声",
+              "isDefault": true,
+              "segmentsBySeason": {
+                "1": [
+                  {
+                    "id": "f8731296-e568-45e0-a3e2-83dcd30e27c2-0",
+                    "title": "進擊的巨人",
+                    "nativeId": "203208001",
+                    "status": "confirmed",
+                    "associationId": "f8731296-e568-45e0-a3e2-83dcd30e27c2",
+                    "start": 1,
+                    "end": 25,
+                    "targetStart": 1
+                  }
+                ],
+                "2": [
+                  {
+                    "id": "d3360a83-ba4a-48ba-9ba7-59ef35ad5435-0",
+                    "title": "進擊的巨人 第二季",
+                    "nativeId": "206126001",
+                    "status": "confirmed",
+                    "associationId": "d3360a83-ba4a-48ba-9ba7-59ef35ad5435",
+                    "start": 1,
+                    "end": 11,
+                    "targetStart": 1
+                  }
+                ]
+              },
+              "allSeasonSegments": [
+                {
+                  "id": "f8731296-e568-45e0-a3e2-83dcd30e27c2-s1",
+                  "title": "第 1 季",
+                  "nativeId": "203208001",
+                  "start": 1,
+                  "end": 1,
+                  "status": "confirmed",
+                  "associationId": "f8731296-e568-45e0-a3e2-83dcd30e27c2"
+                },
+                {
+                  "id": "d3360a83-ba4a-48ba-9ba7-59ef35ad5435-s2",
+                  "title": "第 2 季",
+                  "nativeId": "206126001",
+                  "start": 2,
+                  "end": 2,
+                  "status": "confirmed",
+                  "associationId": "d3360a83-ba4a-48ba-9ba7-59ef35ad5435"
+                }
+              ]
+            }
+          ],
+          "catalogRows": [
+            {
+              "id": "catalog:tmdb",
+              "namespace": "tmdb",
+              "isBaseline": true,
+              "roleLabel": "基准",
+              "wholeMediaEntries": [
+                {
+                  "id": "external-id:tmdb:tv:1429",
+                  "nativeId": "tv:1429",
+                  "title": "tv:1429",
+                  "status": "confirmed",
+                  "isExternalId": true
+                }
+              ],
+              "wholeMediaNativeId": "tv:1429",
+              "wholeMediaLabel": "整部 · tv:1429"
+            },
+            {
+              "id": "catalog:tvdb",
+              "namespace": "tvdb",
+              "isBaseline": false,
+              "roleLabel": "1 个条目",
+              "wholeMediaEntries": [
+                {
+                  "id": "external-id:tvdb:267440",
+                  "nativeId": "267440",
+                  "title": "267440",
+                  "status": "confirmed",
+                  "isExternalId": true
+                }
+              ],
+              "wholeMediaNativeId": "267440",
+              "wholeMediaLabel": "整部 · 267440"
+            },
+            {
+              "id": "catalog:imdb",
+              "namespace": "imdb",
+              "isBaseline": false,
+              "roleLabel": "1 个条目",
+              "wholeMediaEntries": [
+                {
+                  "id": "external-id:imdb:tt2560140",
+                  "nativeId": "tt2560140",
+                  "title": "tt2560140",
+                  "status": "confirmed",
+                  "isExternalId": true
+                }
+              ],
+              "wholeMediaNativeId": "tt2560140",
+              "wholeMediaLabel": "整部 · tt2560140"
+            },
+            {
+              "id": "catalog:trakt",
+              "namespace": "trakt",
+              "isBaseline": false,
+              "roleLabel": "1 个条目",
+              "wholeMediaEntries": [
+                {
+                  "id": "external-id:trakt:show:1420",
+                  "nativeId": "show:1420",
+                  "title": "show:1420",
+                  "status": "confirmed",
+                  "isExternalId": true
+                }
+              ],
+              "wholeMediaNativeId": "show:1420",
+              "wholeMediaLabel": "整部 · show:1420"
+            }
+          ]
+        },
+        "status": "success",
+        "dataUpdatedAt": 1795991873535
+      }
+    }
+  ]
+}
