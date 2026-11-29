@@ -815,7 +815,7 @@ describe("Background Worker pipeline", () => {
           event: "job_dispatch_failed",
           jobId: job.id,
           jobType: "record_marker",
-          error: "Upstream HTTP 503",
+          error: "job_dispatch_failed (record_marker): Upstream HTTP 503",
         },
       ],
     ]);

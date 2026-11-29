@@ -9,6 +9,7 @@ export class WorkerEntrypoint {
     this.env = env;
   }
 }
+export const tracing = { getActiveSpan: () => undefined };
 `;
 
 const gen = ["@media-ref/client#gen"];

@@ -3,6 +3,7 @@ import type {
   MessageBatch,
   ScheduledController,
 } from "@cloudflare/workers-types";
+import { tracing } from "cloudflare:workers";
 import {
   claimDueJobs,
   startLeasedJob,
@@ -181,7 +182,11 @@ function logJobError(event: string, jobId: string | null, jobType: string, error
     : status
       ? `Upstream HTTP ${status}`
       : "Operation failed";
-  console.error({ event, jobId, jobType, error: message });
+  // Issues alerts carry only the message, so name the step and job type there; the span gets the jobId.
+  tracing
+    .getActiveSpan()
+    ?.setAttributes({ "job.event": event, "job.type": jobType, "job.id": jobId ?? undefined });
+  console.error({ event, jobId, jobType, error: `${event} (${jobType}): ${message}` });
 }
 
 export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWorker {
