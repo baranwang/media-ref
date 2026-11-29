@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
 import type { CollectionInfo } from "../src/adapters/index.ts";
-import { checkSegmentsFitCollection } from "../src/exploration-agent.ts";
+import { checkSegmentsFitCollection, openAiringEnd } from "../src/exploration-agent.ts";
 import { positionMisfit } from "../src/review-agent.ts";
 import { runQueryTool, type ToolContext } from "../src/exploration-tools.ts";
 import {
@@ -20,6 +20,25 @@ const collection = (episodes: number): CollectionInfo => ({
   featureEpisodes: Array.from({ length: episodes }, (_, i) => ({ index: i + 1 })),
 });
 const seasonOf24 = (season: number) => (season === 1 ? 24 : null);
+
+describe("openAiringEnd", () => {
+  // 罗小黑战记 on Bilibili: three extras split season 1, which has aired episode 45 so far.
+  const split = (end: number | null): SegmentInput[] => [
+    { season: 1, episodeStart: 1, episodeEnd: 10, targetEpisodeStart: 1, baseline: "tmdb" },
+    { season: 1, episodeStart: 29, episodeEnd: end, targetEpisodeStart: 32, baseline: "tmdb" },
+    { season: 1, episodeStart: 11, episodeEnd: 24, targetEpisodeStart: 12, baseline: "tmdb" },
+  ];
+
+  test("opens the last segment of a season still airing when it stops at the aired count", () => {
+    expect(openAiringEnd(split(45), { season: 1, aired: 45 })).toEqual(split(null));
+  });
+
+  test("keeps a segment that stops before the aired count, another season and a finished one", () => {
+    expect(openAiringEnd(split(40), { season: 1, aired: 45 })).toEqual(split(40));
+    expect(openAiringEnd(split(45), { season: 2, aired: 45 })).toEqual(split(45));
+    expect(openAiringEnd(split(45), null)).toEqual(split(45));
+  });
+});
 
 describe("checkSegmentsFitCollection", () => {
   const seg = (episodeEnd: number | null, targetEpisodeStart = 1) => ({

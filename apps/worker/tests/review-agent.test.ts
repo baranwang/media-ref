@@ -2235,6 +2235,62 @@ describe("review agent: reject with correction (#76)", () => {
     expect(await leads(ctx)).toEqual([]);
   });
 
+  test.each([
+    ["restates the submission", linglongCorrection],
+    [
+      "adds a season 0 special to it",
+      [...linglongCorrection, { season: 0, episodeStart: 1, episodeEnd: 1, targetEpisodeStart: 7 }],
+    ],
+  ])(
+    "灵笼: a correction that %s confirms the submitted split, so the request is approved",
+    async (_, segments) => {
+      const ctx = track(await setup(correctsLinglong(segments)));
+      const id = await ctx.submit("ss28888", { segments: LINGLONG_SEGMENTS });
+
+      await ctx.drain();
+
+      const cr = await ctx.changeRequest(id);
+      expect(cr.status).toBe("approved");
+      expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({
+        verdict: "approve",
+        concluded: "reject_with_correction",
+        endorsed: true,
+        fallback: null,
+      });
+      expect(await leads(ctx)).toEqual([]);
+      expect(
+        await ctx.testDb.readDb.selectFrom("review_corrections").selectAll().execute(),
+      ).toEqual([]);
+    },
+  );
+
+  test("a correction restating the submission still needs the collection fetched before it", async () => {
+    const ctx = track(
+      await setup((request) => {
+        const turn = turnOf(request);
+        return turn === 0
+          ? reply(turn, [["get_catalog_season", { season: 1 }]])
+          : reply(turn, [
+              [
+                "reject_with_correction",
+                { opinion: "照原样", season: 1, segments: linglongCorrection },
+              ],
+            ]);
+      }),
+    );
+    const id = await ctx.submit("ss28888", { segments: LINGLONG_SEGMENTS });
+
+    await ctx.drain();
+
+    const cr = await ctx.changeRequest(id);
+    expect(cr.status).toBe("rejected");
+    expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({
+      verdict: "reject",
+      endorsed: true,
+      fallback: "collection_not_fetched",
+    });
+  });
+
   test("灵笼 split in two: a segment-only correction reaches exploration, whose fast path resubmits with the corrected segments", async () => {
     // ss28889 holds only TMDB season 1 episodes 7–12; the submission mapped the whole season.
     const wholeSeason: SegmentInput[] = [
