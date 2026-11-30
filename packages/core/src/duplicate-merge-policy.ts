@@ -26,7 +26,7 @@ type DbExecutor = Transaction<Database>;
 
 const TITLE_YEAR_SUFFIX_REGEX = /(?:\s*[([（【](?:19|20)\d{2}[)\]）】])+\s*$/u;
 const TITLE_SEASON_SUFFIX_REGEX =
-  /(?:\s*(?:第[一二三四五六七八九十\d]+[季部]|Season\s+\d+|Series\s+\d+|Part\s+\d+|S0?\d{1,2}))+\s*$/iu;
+  /(?:\s*(?:第[一二三四五六七八九十\d]+[季部]|年番\s*[一二三四五六七八九十\d]+|Season\s+\d+|Series\s+\d+|Part\s+\d+|S0?\d{1,2}))+\s*$/iu;
 
 export interface MergeCandidateAssociation {
   id: string;
@@ -155,6 +155,40 @@ function toDate(value: unknown): Date {
   }
   const parsed = new Date(String(value));
   return Number.isNaN(parsed.getTime()) ? new Date(0) : parsed;
+}
+
+/**
+ * A Douban/Bangumi entry calls itself season 1. When media built from one such entry merges into a
+ * show with exactly one regular season of the same air year and episode count, its season-1
+ * positions are that season's (「权力的游戏 第三季」 → S3). Season 0 never matches.
+ */
+export function catalogEntrySeasonInTarget(
+  source: { baseline: BaselineSource | null; seasons: readonly SeasonSnapshot[] },
+  target: { baseline: BaselineSource | null; seasons: readonly SeasonSnapshot[] },
+): number | null {
+  if ((source.baseline !== "douban" && source.baseline !== "bangumi") || !target.baseline)
+    return null;
+  const own = source.seasons.filter((s) => s.season > 0);
+  const only = own.length === 1 && own[0]!.season === 1 ? own[0]! : null;
+  if (!only || only.episodeCount <= 0 || only.airYear == null) return null;
+  const matches = target.seasons.filter(
+    (s) => s.season > 0 && s.airYear === only.airYear && s.episodeCount === only.episodeCount,
+  );
+  return matches.length === 1 ? matches[0]!.season : null;
+}
+
+/** Moves the source's own-baseline season-1 segments onto `season` of the target's baseline. */
+export function rebaseCatalogEntrySegments(
+  segments: readonly NormalizedSegment[],
+  sourceBaseline: BaselineSource,
+  season: number,
+  targetBaseline: BaselineSource,
+): NormalizedSegment[] {
+  return segments.map((s) =>
+    s.season === 1 && s.baseline === sourceBaseline
+      ? { ...s, season, baseline: targetBaseline }
+      : s,
+  );
 }
 
 export function parseMediaSeasonsJson(raw: unknown): SeasonSnapshot[] {
@@ -616,7 +650,25 @@ export async function verifyAutoMergeEligibilityInTx(
     };
   }
 
-  const { source, target } = selectCanonicalMergeTarget(snapA, snapB);
+  const picked = selectCanonicalMergeTarget(snapA, snapB);
+  const target = picked.target;
+  // mergeMediaInTx applies the same rebase, so the checks below see the positions it will write.
+  const season = catalogEntrySeasonInTarget(picked.source, target);
+  const source =
+    season === null
+      ? picked.source
+      : {
+          ...picked.source,
+          associations: picked.source.associations.map((a) => ({
+            ...a,
+            segments: rebaseCatalogEntrySegments(
+              a.segments,
+              picked.source.baseline!,
+              season,
+              target.baseline!,
+            ),
+          })),
+        };
 
   if (source.type !== target.type) {
     return {
