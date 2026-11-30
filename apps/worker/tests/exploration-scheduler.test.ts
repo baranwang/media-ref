@@ -10,7 +10,6 @@ import {
   createExplorationJobHandler,
   ensureExplorationAgentUser,
   scheduleExplorationJobs,
-  createFakeOutboundClient,
   createTier1Adapter,
   EVIDENCE_CHECK_JOB_TYPE,
   EXPLORATION_AGENT_USER_ID,
@@ -31,6 +30,7 @@ import {
   type Tier2Adapter,
   type Tier3Adapter,
 } from "@media-ref/core";
+import { createFakeOutboundClient, premieredOn } from "./bilibili-premiere.ts";
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
 import { afterEach, describe, expect, test } from "vite-plus/test";
 import {
@@ -969,7 +969,7 @@ describe("Exploration scheduler (#28)", () => {
                 season_id: 34430,
                 title: "Show E Lowest",
                 type: 1,
-                publish: { pub_time: "2020-01-01 00:00:00" },
+                ...premieredOn("2020-01-01 00:00:00"),
                 episodes: Array.from({ length: 24 }, (_, idx) => ({
                   id: 1000 + idx,
                   title: String(idx + 1),

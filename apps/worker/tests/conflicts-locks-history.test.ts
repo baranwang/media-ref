@@ -5,13 +5,13 @@ import * as internalProto from "@media-ref/client/internal";
 import {
   bilibiliAdapter,
   createAdapterRegistry,
-  createFakeOutboundClient,
   createTier1Adapter,
   EVIDENCE_CHECK_JOB_TYPE,
   type ExternalHttpRequest,
   type ExternalHttpResponse,
   type JobQueueMessage,
 } from "@media-ref/core";
+import { createFakeOutboundClient, premieredOn } from "./bilibili-premiere.ts";
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
 import { afterEach, describe, expect, test } from "vite-plus/test";
 import { createBackgroundWorker } from "../src/index.ts";
@@ -181,7 +181,7 @@ function createConflictTestStub(
             title: "咒术回战",
             jp_title: "呪術廻戦",
             type: 1,
-            publish: { pub_time: "2020-10-03 01:25:00" },
+            ...premieredOn("2020-10-03 01:25:00"),
             episodes: makeBilibiliEpisodes(24).map((ep, i) =>
               finaleTitle && i === 23 ? { ...ep, long_title: finaleTitle } : ep,
             ),
@@ -199,7 +199,7 @@ function createConflictTestStub(
             title: "咒术回战",
             jp_title: "呪術廻戦",
             type: 1,
-            publish: { pub_time: "2024-07-01 00:00:00" },
+            ...premieredOn("2024-07-01 00:00:00"),
             episodes: makeBilibiliEpisodes(24),
           },
         });

@@ -2,11 +2,11 @@ import type { Message, MessageBatch, ScheduledController } from "@cloudflare/wor
 import { createApiApp } from "@media-ref/api/app";
 import { resolveEpisode, type SegmentInput } from "@media-ref/client";
 import {
-  createFakeOutboundClient,
   type ExternalHttpRequest,
   type ExternalHttpResponse,
   type JobQueueMessage,
 } from "@media-ref/core";
+import { createFakeOutboundClient, premieredOn } from "./bilibili-premiere.ts";
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
 import { afterEach, describe, expect, test } from "vite-plus/test";
 import { createBackgroundWorker } from "../src/index.ts";
@@ -193,7 +193,7 @@ function createDefaultTmdbAndBilibiliHandler(
             title: "咒术回战",
             jp_title: "呪術廻戦",
             type: 1,
-            publish: { pub_time: "2020-10-03 01:25:00" },
+            ...premieredOn("2020-10-03 01:25:00"),
             episodes: makeBilibiliEpisodes(24),
           },
         });
@@ -208,7 +208,7 @@ function createDefaultTmdbAndBilibiliHandler(
             title: "咒术回战（中配）",
             jp_title: "呪術廻戦",
             type: 1,
-            publish: { pub_time: "2020-10-03 01:25:00" },
+            ...premieredOn("2020-10-03 01:25:00"),
             episodes: makeBilibiliEpisodes(24),
           },
         });
@@ -987,7 +987,7 @@ describe("Invalidation reports, re-check, and confirmed delisting (#20)", () => 
                 title: "咒术回战",
                 jp_title: "呪術廻戦",
                 type: 1,
-                publish: { pub_time: "2020-10-03 01:25:00" },
+                ...premieredOn("2020-10-03 01:25:00"),
                 episodes: makeBilibiliEpisodes(6),
               },
             });
@@ -1001,7 +1001,7 @@ describe("Invalidation reports, re-check, and confirmed delisting (#20)", () => 
                 title: "完全不同的另一部番剧",
                 jp_title: "別の作品",
                 type: 1,
-                publish: { pub_time: "2025-04-01 00:00:00" },
+                ...premieredOn("2025-04-01 00:00:00"),
                 episodes: makeBilibiliEpisodes(12),
               },
             });
@@ -1482,7 +1482,7 @@ describe("Invalidation reports, re-check, and confirmed delisting (#20)", () => 
                 title: "咒术回战",
                 jp_title: "呪術廻戦",
                 type: 1,
-                publish: { pub_time: "2020-10-03 01:25:00" },
+                ...premieredOn("2020-10-03 01:25:00"),
                 episodes: makeBilibiliEpisodes(24),
               },
             });
@@ -1497,7 +1497,7 @@ describe("Invalidation reports, re-check, and confirmed delisting (#20)", () => 
                 title: "咒术回战",
                 jp_title: "呪術廻戦",
                 type: 1,
-                publish: { pub_time: "2020-10-03 01:25:00" },
+                ...premieredOn("2020-10-03 01:25:00"),
                 episodes: makeBilibiliEpisodes(12),
               },
             });
@@ -1512,7 +1512,7 @@ describe("Invalidation reports, re-check, and confirmed delisting (#20)", () => 
                 title: "咒术回战",
                 jp_title: "呪術廻戦",
                 type: 1,
-                publish: { pub_time: "2020-10-03 01:25:00" },
+                ...premieredOn("2020-10-03 01:25:00"),
                 episodes: makeBilibiliEpisodes(10).map((ep, i) =>
                   i === 9 ? { ...ep, long_title: "重逢之约" } : ep,
                 ),

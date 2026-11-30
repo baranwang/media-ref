@@ -6,7 +6,6 @@ import {
   createAdapterRegistry,
   createChangeRequest,
   ensureExplorationAgentUser,
-  createFakeOutboundClient,
   createTier1Adapter,
   rejectChangeRequest,
   type ExternalHttpRequest,
@@ -14,6 +13,7 @@ import {
   type JobQueueMessage,
   type Tier2Adapter,
 } from "@media-ref/core";
+import { createFakeOutboundClient, premieredOn } from "./bilibili-premiere.ts";
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
 import { sql } from "kysely";
 import { afterEach, describe, expect, test } from "vite-plus/test";
@@ -220,7 +220,7 @@ function createDefaultBilibiliAndTmdbStub() {
             title: "咒术回战",
             jp_title: "呪術廻戦",
             type: 1,
-            publish: { pub_time: "2020-10-03 01:25:00" },
+            ...premieredOn("2020-10-03 01:25:00"),
             episodes: makeBilibiliEpisodes(24, true),
             section: [{ title: "PV", episodes: [{ id: 880001, title: "PV1", section_type: 0 }] }],
           },
@@ -236,7 +236,7 @@ function createDefaultBilibiliAndTmdbStub() {
             title: "咒术回战",
             jp_title: "呪術廻戦",
             type: 1,
-            publish: { pub_time: "2024-07-01 00:00:00" },
+            ...premieredOn("2024-07-01 00:00:00"),
             episodes: makeBilibiliEpisodes(24, false),
           },
         });
@@ -252,7 +252,7 @@ function createDefaultBilibiliAndTmdbStub() {
             season_id: 43123,
             title: "三体",
             type: 5,
-            publish: { pub_time: "2023-01-15 21:30:00" },
+            ...premieredOn("2023-01-15 21:30:00"),
             episodes: makeBilibiliEpisodes(30, true),
           },
         });
@@ -1054,7 +1054,7 @@ describe("Bilibili adapter & Evidence Gate Step 1 end-to-end (#10)", () => {
               title: "咒术回战",
               jp_title: "呪術廻戦",
               type: 1,
-              publish: { pub_time: "2020-10-03 01:25:00" },
+              ...premieredOn("2020-10-03 01:25:00"),
               episodes: makeBilibiliEpisodes(24, false),
             },
           });
@@ -1270,7 +1270,7 @@ describe("Evidence Gate Step 2 end-to-end (#11)", () => {
               title: "咒术回战 第二季",
               jp_title: "呪術廻戦",
               type: 1,
-              publish: { pub_time: "2023-07-06 23:00:00" },
+              ...premieredOn("2023-07-06 23:00:00"),
               episodes: makeBilibiliEpisodes(23, true),
             },
           });
@@ -1286,7 +1286,7 @@ describe("Evidence Gate Step 2 end-to-end (#11)", () => {
               title: "咒术回战 Part 2",
               jp_title: "呪術廻戦",
               type: 1,
-              publish: { pub_time: "2020-10-03 01:25:00" },
+              ...premieredOn("2020-10-03 01:25:00"),
               episodes: makeBilibiliEpisodes(23, true),
             },
           });
@@ -1301,7 +1301,7 @@ describe("Evidence Gate Step 2 end-to-end (#11)", () => {
               title: "咒术回战（中配）",
               jp_title: "呪術廻戦",
               type: 1,
-              publish: { pub_time: "2020-10-03 01:25:00" },
+              ...premieredOn("2020-10-03 01:25:00"),
               episodes: makeBilibiliEpisodes(24, false),
             },
           });
@@ -1316,7 +1316,7 @@ describe("Evidence Gate Step 2 end-to-end (#11)", () => {
               title: "连载新番",
               jp_title: "連載アニメ",
               type: 1,
-              publish: { pub_time: "2026-04-01 20:00:00" },
+              ...premieredOn("2026-04-01 20:00:00"),
               episodes: makeBilibiliEpisodes(10, true),
             },
           });
@@ -1331,7 +1331,7 @@ describe("Evidence Gate Step 2 end-to-end (#11)", () => {
               title: "连载新番",
               jp_title: "連載アニメ",
               type: 1,
-              publish: { pub_time: "2026-04-01 20:00:00" },
+              ...premieredOn("2026-04-01 20:00:00"),
               episodes: makeBilibiliEpisodes(26, false),
             },
           });
@@ -1345,7 +1345,7 @@ describe("Evidence Gate Step 2 end-to-end (#11)", () => {
               season_id: 80200,
               title: "双季合集剧",
               type: 5,
-              publish: { pub_time: "2022-01-10 20:00:00" },
+              ...premieredOn("2022-01-10 20:00:00"),
               episodes: makeBilibiliEpisodes(24, true),
             },
           });
@@ -1359,7 +1359,7 @@ describe("Evidence Gate Step 2 end-to-end (#11)", () => {
               season_id: 80201,
               title: "双季合集剧",
               type: 5,
-              publish: { pub_time: "2024-01-10 20:00:00" },
+              ...premieredOn("2024-01-10 20:00:00"),
               episodes: makeBilibiliEpisodes(24, false),
             },
           });
@@ -1373,7 +1373,7 @@ describe("Evidence Gate Step 2 end-to-end (#11)", () => {
               season_id: 80202,
               title: "双季合集剧",
               type: 5,
-              publish: { pub_time: "2022-01-10 20:00:00" },
+              ...premieredOn("2022-01-10 20:00:00"),
               episodes: makeBilibiliEpisodes(24, false),
             },
           });
@@ -1388,7 +1388,7 @@ describe("Evidence Gate Step 2 end-to-end (#11)", () => {
               title: "搏击俱乐部",
               alias: "Fight Club",
               type: 2,
-              publish: { pub_time: "1999-10-15 00:00:00" },
+              ...premieredOn("1999-10-15 00:00:00"),
               episodes: makeBilibiliEpisodes(1, true),
             },
           });
@@ -1403,7 +1403,7 @@ describe("Evidence Gate Step 2 end-to-end (#11)", () => {
               season_id: complete ? 80300 : 80302,
               title: "推理综艺",
               type: 7,
-              publish: { pub_time: "2023-03-01 12:00:00" },
+              ...premieredOn("2023-03-01 12:00:00"),
               episodes: makeBilibiliEpisodes(30, true).map((ep) =>
                 complete && ep.title === "30" ? { ...ep, long_title: "雪地收官狂欢夜" } : ep,
               ),
@@ -1419,7 +1419,7 @@ describe("Evidence Gate Step 2 end-to-end (#11)", () => {
               season_id: 80301,
               title: "推理综艺",
               type: 7,
-              publish: { pub_time: "2024-03-01 12:00:00" },
+              ...premieredOn("2024-03-01 12:00:00"),
               episodes: makeBilibiliEpisodes(30, false),
             },
           });

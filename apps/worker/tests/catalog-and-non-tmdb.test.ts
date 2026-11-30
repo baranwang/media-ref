@@ -2,11 +2,11 @@ import type { Message, MessageBatch, ScheduledController } from "@cloudflare/wor
 import { createApiApp } from "@media-ref/api/app";
 import { resolveEpisode, type BaselineSource } from "@media-ref/client";
 import {
-  createFakeOutboundClient,
   type ExternalHttpRequest,
   type ExternalHttpResponse,
   type JobQueueMessage,
 } from "@media-ref/core";
+import { createFakeOutboundClient, premieredOn } from "./bilibili-premiere.ts";
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
 import { afterEach, describe, expect, test } from "vite-plus/test";
 import { createBackgroundWorker } from "../src/index.ts";
@@ -306,7 +306,7 @@ function createCatalogAndPlatformStub() {
             season_id: 600002,
             title: "豆瓣独有短剧",
             type: 5,
-            publish: { pub_time: "2024-06-01 00:00:00" },
+            ...premieredOn("2024-06-01 00:00:00"),
             episodes: makeBilibiliEpisodes(8),
           },
         });
@@ -320,7 +320,7 @@ function createCatalogAndPlatformStub() {
             title: "Bangumi原创动画",
             jp_title: "オリジナルOVA",
             type: 1,
-            publish: { pub_time: "2024-03-10 00:00:00" },
+            ...premieredOn("2024-03-10 00:00:00"),
             episodes: makeBilibiliEpisodes(6),
           },
         });
@@ -334,7 +334,7 @@ function createCatalogAndPlatformStub() {
             title: "跨目录动画",
             jp_title: "Cross Catalog Anime",
             type: 1,
-            publish: { pub_time: "2023-10-01 00:00:00" },
+            ...premieredOn("2023-10-01 00:00:00"),
             episodes: makeBilibiliEpisodes(12),
           },
         });
@@ -347,7 +347,7 @@ function createCatalogAndPlatformStub() {
             season_id: 800001,
             title: "IMDb Only Indie Film",
             type: 2,
-            publish: { pub_time: "2021-08-01 00:00:00" },
+            ...premieredOn("2021-08-01 00:00:00"),
             episodes: makeBilibiliEpisodes(1),
           },
         });
@@ -360,7 +360,7 @@ function createCatalogAndPlatformStub() {
             season_id: 700001,
             title: "TVDB Exclusive Show",
             type: 5,
-            publish: { pub_time: "2022-05-01 00:00:00" },
+            ...premieredOn("2022-05-01 00:00:00"),
             episodes: makeBilibiliEpisodes(10),
           },
         });
@@ -373,7 +373,7 @@ function createCatalogAndPlatformStub() {
             season_id: 12345,
             title: "Trakt Indie Drama",
             type: 5,
-            publish: { pub_time: "2024-02-01 00:00:00" },
+            ...premieredOn("2024-02-01 00:00:00"),
             episodes: makeBilibiliEpisodes(10),
           },
         });

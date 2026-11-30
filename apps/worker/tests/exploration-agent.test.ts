@@ -1,7 +1,6 @@
 import type { Message, MessageBatch, ScheduledController } from "@cloudflare/workers-types";
 import {
   createChangeRequest,
-  createFakeOutboundClient,
   deriveExplorationTaskId,
   EVIDENCE_CHECK_JOB_TYPE,
   EXPLORATION_AGENT_USER_ID,
@@ -19,6 +18,7 @@ import {
   type ModelInvocationResponse,
   type ModelToolCall,
 } from "@media-ref/core";
+import { createFakeOutboundClient, premieredOn } from "./bilibili-premiere.ts";
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
 import { sql } from "kysely";
 import { afterEach, describe, expect, test } from "vite-plus/test";
@@ -67,7 +67,7 @@ const BILIBILI_SEASONS: Record<string, Record<string, unknown>> = {
     jp_title: "呪術廻戦",
     type: 1,
     total: 24,
-    publish: { pub_time: "2020-10-03 01:25:00" },
+    ...premieredOn("2020-10-03 01:25:00"),
     episodes: bilibiliEpisodes(24, 341200),
   },
   // A dubbed copy of season 1: passes the same automatic check, so only the judge can choose.
@@ -77,7 +77,7 @@ const BILIBILI_SEASONS: Record<string, Record<string, unknown>> = {
     jp_title: "呪術廻戦",
     type: 1,
     total: 24,
-    publish: { pub_time: "2020-10-03 01:25:00" },
+    ...premieredOn("2020-10-03 01:25:00"),
     episodes: bilibiliEpisodes(24, 343200),
   },
   "45574": {
@@ -87,7 +87,7 @@ const BILIBILI_SEASONS: Record<string, Record<string, unknown>> = {
     jp_title: "呪術廻戦",
     type: 1,
     total: 23,
-    publish: { pub_time: "2023-07-06 23:56:00" },
+    ...premieredOn("2023-07-06 23:56:00"),
     episodes: bilibiliEpisodes(23, 750100),
   },
   // A long collection: get_collection lists it in windows of 80.
@@ -97,7 +97,7 @@ const BILIBILI_SEASONS: Record<string, Record<string, unknown>> = {
     jp_title: "呪術廻戦",
     type: 1,
     total: 100,
-    publish: { pub_time: "2020-10-03 01:25:00" },
+    ...premieredOn("2020-10-03 01:25:00"),
     episodes: bilibiliEpisodes(100, 345000),
   },
 };
@@ -689,7 +689,7 @@ describe("Exploration agent: discover → judge → gate", () => {
 
       const bilibiliFetches = outbound.httpRequests
         .map((r) => new URL(r.url))
-        .filter((u) => u.hostname === "api.bilibili.com")
+        .filter((u) => u.hostname === "api.bilibili.com" && u.searchParams.has("season_id"))
         .map((u) => u.searchParams.get("season_id"));
       expect(bilibiliFetches).toEqual(fetched);
       expect(openNamespaces(outbound.modelRequests[0]!)).not.toContain("bilibili");

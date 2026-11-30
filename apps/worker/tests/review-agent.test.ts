@@ -10,7 +10,6 @@ import {
   completeJobWithFencing,
   getJobById,
   createDefaultAdapterRegistry,
-  createFakeOutboundClient,
   createExplorationJobHandler,
   scheduleExplorationJobs,
   rejectChangeRequest,
@@ -26,6 +25,7 @@ import {
   type ModelInvocationResponse,
   type ModelToolCall,
 } from "@media-ref/core";
+import { createFakeOutboundClient, premieredOn } from "./bilibili-premiere.ts";
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
 import { afterEach, describe, expect, test } from "vite-plus/test";
 import {
@@ -169,7 +169,7 @@ function httpStub(request: ExternalHttpRequest): ExternalHttpResponse {
         season_id: 28888,
         title: "灵笼",
         type: 4,
-        publish: { pub_time: "2019-07-13 11:00:00" },
+        ...premieredOn("2019-07-13 11:00:00"),
         episodes: LINGLONG_TITLES.map((title, i) => ({
           id: 300000 + i,
           title,
@@ -191,7 +191,7 @@ function httpStub(request: ExternalHttpRequest): ExternalHttpResponse {
         season_id: 28891,
         title: "灵笼",
         type: 4,
-        publish: { pub_time: "2019-07-13 11:00:00" },
+        ...premieredOn("2019-07-13 11:00:00"),
         episodes: LINGLONG_TITLES.with(6, "中章").map((title, i) => ({
           id: 330000 + i,
           title,
@@ -213,7 +213,7 @@ function httpStub(request: ExternalHttpRequest): ExternalHttpResponse {
         season_id: 28889,
         title: "灵笼",
         type: 4,
-        publish: { pub_time: "2019-09-01 11:00:00" },
+        ...premieredOn("2019-09-01 11:00:00"),
         episodes: LINGLONG_TITLES.slice(7, 13).map((title, i) => ({
           id: 310000 + i,
           title,
@@ -235,7 +235,7 @@ function httpStub(request: ExternalHttpRequest): ExternalHttpResponse {
         season_id: 28890,
         title: "灵笼",
         type: 4,
-        publish: { pub_time: "2019-07-13 11:00:00" },
+        ...premieredOn("2019-07-13 11:00:00"),
         episodes: ["001-002", ...LINGLONG_TITLES.slice(2, 6), ...LINGLONG_TITLES.slice(7, 13)].map(
           (title, i) => ({
             id: 320000 + i,
@@ -259,7 +259,7 @@ function httpStub(request: ExternalHttpRequest): ExternalHttpResponse {
         season_id: 77777,
         title: "妻子的浪漫旅行2026",
         type: 7,
-        publish: { pub_time: "2026-03-01 12:00:00" },
+        ...premieredOn("2026-03-01 12:00:00"),
         episodes: Array.from({ length: 10 }, (_, i) => ({
           id: 400000 + i,
           title: String(i + 1),
@@ -273,7 +273,7 @@ function httpStub(request: ExternalHttpRequest): ExternalHttpResponse {
     });
   }
   if (request.namespace === "bilibili" && url.includes("season_id=46072")) {
-    // 死侍2, listed on Bilibili in 2023: without its media's premiere date, the year is 2023.
+    // 死侍2, listed on Bilibili in 2023: without its media's premiere date, the year is unknown.
     return jsonResponse(url, {
       code: 0,
       message: "success",
@@ -295,7 +295,7 @@ function httpStub(request: ExternalHttpRequest): ExternalHttpResponse {
         season_id: 46073,
         title: "死侍2",
         type: 2,
-        publish: { pub_time: "2018-05-10 00:00:00" },
+        ...premieredOn("2018-05-10 00:00:00"),
         episodes: [],
       },
     });
@@ -724,7 +724,10 @@ describe("review agent (#75)", () => {
           "approve",
           {
             reasons: [
-              { code: "year_mismatch", reason: "2023 是平台上架年份，正片是 2018 年的电影" },
+              {
+                code: "year_missing",
+                reason: "平台没给首映年份，标题和类型都是 2018 年的这部电影",
+              },
             ],
           },
         ],
@@ -736,7 +739,7 @@ describe("review agent (#75)", () => {
     await drain();
 
     const first = outbound.modelRequests[0]!;
-    expect(conflictCodes(first)).toEqual(["year_mismatch"]);
+    expect(conflictCodes(first)).toEqual(["year_missing"]);
     const toolNames = first.tools!.map((t) => t.name);
     expect(toolNames).toEqual(expect.arrayContaining(["approve", "reject"]));
     expect(toolNames).not.toContain("reject_with_correction");
@@ -1589,7 +1592,7 @@ describe("review agent: reject with correction (#76)", () => {
   });
 
   /** Bilibili, with the collection's title or year changed as the platform shows it. */
-  const relabelled = (info: { title?: string; year?: number }) =>
+  const relabelled = (info: { title?: string; year?: number | null }) =>
     createAdapterRegistry([
       {
         ...bilibiliAdapter,
@@ -1608,6 +1611,12 @@ describe("review agent: reject with correction (#76)", () => {
       info: { year: 2031, title: "妻子的浪漫旅行" },
       code: "year_mismatch",
       reason: "2031 是平台上架年份，不是播出年份",
+    },
+    {
+      name: "a collection whose platform gives no premiere year (#196)",
+      info: { year: null, title: "妻子的浪漫旅行" },
+      code: "year_missing",
+      reason: "平台没给首映年份，标题和集数都对得上这一季",
     },
     {
       name: "a platform title suffix (斗破苍穹年番)",

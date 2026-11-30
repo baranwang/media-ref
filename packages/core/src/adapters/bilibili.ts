@@ -453,7 +453,7 @@ async function resolveSeasonIdFromMedia(
 /**
  * The premiere year from the media detail (`publish.pub_date`, e.g. 死侍2 2018-05-18), or null.
  * The season's own `publish.pub_time` is when Bilibili listed it, years later for licensed titles.
- * Best effort: any failure leaves the season's year in place.
+ * Best effort: any failure leaves the year unknown.
  */
 async function fetchPremiereYear(
   mediaId: unknown,
@@ -611,14 +611,9 @@ export const bilibiliAdapter: Tier3Adapter<"bilibili"> = {
       };
     }
 
-    const publish =
-      result.publish && typeof result.publish === "object" && !Array.isArray(result.publish)
-        ? (result.publish as Record<string, unknown>)
-        : null;
-    const year =
-      (await fetchPremiereYear(result.media_id, outbound)) ??
-      parseFourDigitYear(publish?.pub_time) ??
-      parseFourDigitYear(publish?.pub_time_show);
+    // No fallback to the season's `publish.pub_time`: that is the listing date (肖申克的救赎 2019,
+    // 功夫 2020), and a wrong year rejects the right work where a missing one only asks to verify.
+    const year = await fetchPremiereYear(result.media_id, outbound);
 
     // `type` is the channel (番剧 also lists theatrical films); `show_season_type` is the display type.
     const mediaType = mapBilibiliMediaType(result.show_season_type ?? result.type);
