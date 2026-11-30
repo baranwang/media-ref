@@ -151,7 +151,7 @@ function ApiKeysPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
-  const [usageView, setUsageView] = useState<"result" | "key">("result");
+  const [usageViewChoice, setUsageView] = useState<"result" | "key">("result");
   const [usageKeyId, setUsageKeyId] = useState(ALL_KEYS);
   const [resendCooldown, setResendCooldown] = useState(0);
   const [resendError, setResendError] = useState<string | null>(null);
@@ -201,6 +201,8 @@ function ApiKeysPage() {
   const keyNames = new Map(apiKeys.map((key) => [key.id, key.name]));
   // A revoked key drops out of the list; fall back to all keys rather than an empty chart.
   const filterKeyId = keyNames.has(usageKeyId) ? usageKeyId : ALL_KEYS;
+  // The view toggle is hidden below two keys (e.g. after a revoke), so fall back to the result view.
+  const usageView = apiKeys.length > 1 ? usageViewChoice : "result";
   const allKeyDays = usageQuery.data?.keyDays ?? [];
   const keyDays =
     filterKeyId === ALL_KEYS ? allKeyDays : allKeyDays.filter((d) => d.keyId === filterKeyId);
