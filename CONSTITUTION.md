@@ -26,7 +26,7 @@
 截至 2026-11-27，变更单已由证据门和审核 agent 判定（ADR 0003 修订）。以下缺口仍在，拟议的处理方式见 [ADR 0004](docs/adr/0004-no-waiting-states.md)。
 
 - **重复媒体**：探索发现外部编号已归另一部媒体时只记告警；只有审核员 RPC 会调用 `mergeMedia` 写入媒体重定向（`packages/core/src/exploration-agent.ts`、`packages/core/src/tmdb-sync.ts`、`apps/api/src/reviewer.ts`）。
-- **审核员直接写入**：仍可锁定关联、覆盖或锁定外部编号、合并媒体、切换基准和关闭告警，前三项均不写修订记录（`apps/api/src/reviewer.ts`、`packages/core/src/conflict-resolution.ts`）。
+- **审核员直接写入**：仍可锁定关联、覆盖或锁定外部编号、合并媒体（可指定目标季，把源媒体的段和未决变更单放到该季）、切换基准和关闭告警，前三项均不写修订记录（`apps/api/src/reviewer.ts`、`packages/core/src/conflict-resolution.ts`、`packages/core/src/tmdb-sync.ts`）。
 - **锁没有期限**：关联和外部编号由审核员上锁、解锁；挑战锁定关联的变更单可以自动驳回，但锁和挑战告警没有自动收尾（`packages/core/src/conflict-resolution.ts`、`packages/core/src/media-service.ts`、`packages/core/src/evidence-job.ts`）。
 - **锁定关联已下架**：平台明确找不到合集时，失效复查只记告警，关联仍是 `confirmed`（`packages/core/src/invalidation.ts` 的 `handleConfirmedNotFoundInTx`）。
 - **TMDB 编号失效**：同步遇到 404 就记告警、跳过该媒体的本次刷新，没有自动查找替代编号（`packages/core/src/tmdb-sync.ts` 的 `tmdb_missing_or_merged` 分支）。
