@@ -68,6 +68,20 @@ const MGTV_API_HEADERS: Record<string, string> = {
 
 const MGTV_TV_CATEGORIES = new Set(["电视剧", "动漫", "综艺", "纪录片"]);
 const MGTV_TV_CATEGORY_IDS = new Set(["1", "2", "50", "51"]);
+/** 动漫 (50) and 纪录片 (51) hold films as well as series: their tv names the channel, not the form. */
+const MGTV_GENRE_CATEGORIES: ReadonlySet<string> = new Set(["动漫", "纪录片", "50", "51"]);
+
+function isMgtvGenreCategory(rawType: unknown, rawTypeId: unknown): boolean {
+  const label = nonEmptyString(rawType);
+  if (label === "电影" || (label !== null && MGTV_TV_CATEGORIES.has(label))) {
+    return MGTV_GENRE_CATEGORIES.has(label);
+  }
+  const typeId =
+    typeof rawTypeId === "number" && Number.isInteger(rawTypeId)
+      ? String(rawTypeId)
+      : nonEmptyString(rawTypeId);
+  return typeId !== null && MGTV_GENRE_CATEGORIES.has(typeId);
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -339,6 +353,7 @@ async function fetchEpisodeListPage(
 interface VideoInfoExtract {
   clipName: string | null;
   mediaType: MediaType | null;
+  mediaTypeFromGenre: boolean;
   year: number | null;
 }
 
@@ -382,6 +397,7 @@ async function fetchVideoInfo(
     info: {
       clipName: nonEmptyString(info?.clipName),
       mediaType: mapMgtvMediaType(info?.fstlvlType, info?.fstlvlId),
+      mediaTypeFromGenre: isMgtvGenreCategory(info?.fstlvlType, info?.fstlvlId),
       year: parseFourDigitYear(detail?.releaseTime),
     },
   };
@@ -523,6 +539,11 @@ export const mgtvAdapter: Tier2Adapter<"mgtv"> = {
     }
 
     const mediaType = videoInfo?.mediaType ?? mapMgtvMediaType(listInfoType, null);
+    const fromGenre =
+      mediaType === "tv" &&
+      (videoInfo?.mediaType
+        ? videoInfo.mediaTypeFromGenre
+        : isMgtvGenreCategory(listInfoType, null));
     const year = videoInfo?.year ?? null;
     const broadcast = selectBroadcastEpisodes(featureEpisodes);
     const featureEpisodeCount = broadcast.length > 0 ? broadcast.length : null;
@@ -536,6 +557,7 @@ export const mgtvAdapter: Tier2Adapter<"mgtv"> = {
         ...(aliases.length > 0 ? { aliases } : {}),
         year,
         mediaType,
+        ...(fromGenre ? { mediaTypeFromGenre: true } : {}),
         featureEpisodeCount,
         featureEpisodes: broadcast,
       },

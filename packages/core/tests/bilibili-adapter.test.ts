@@ -435,6 +435,38 @@ describe("Bilibili Tier 1 & Tier 2 adapter", () => {
     expect(result).toMatchObject({ status: "found", info: { mediaType: "movie" } });
   });
 
+  test("a tv read from a genre channel (纪录片, 国创, 番剧) says so; 电视剧 and 综艺 do not (#227)", async () => {
+    const outbound = createFakeOutboundClient({
+      fetchExternal(request) {
+        const type = Number(request.url.match(/season_id=(\d)$/)?.[1]);
+        return jsonResponse(request.url, {
+          code: 0,
+          message: "success",
+          result: {
+            season_id: type,
+            title: "徒手攀岩",
+            type,
+            show_season_type: type,
+            episodes: [{ id: 831099, title: "1", section_type: 0, duration: 6005000 }],
+          },
+        });
+      },
+    });
+    const read = async (type: number) => {
+      const result = await bilibiliAdapter.fetchCollection(`ss${type}`, outbound);
+      return result.status === "found" ? result.info : null;
+    };
+    for (const type of [1, 3, 4]) {
+      expect(await read(type), `type ${type}`).toMatchObject({
+        mediaType: "tv",
+        mediaTypeFromGenre: true,
+      });
+    }
+    for (const type of [2, 5, 7]) {
+      expect(await read(type), `type ${type}`).not.toHaveProperty("mediaTypeFromGenre");
+    }
+  });
+
   test("reads 港澳台 episodes from the section API when the season lists none, else leaves the count unknown", async () => {
     const SEASON = "https://api.bilibili.com/pgc/view/web/season?season_id=";
     const SECTION = "https://api.bilibili.com/pgc/web/season/section?season_id=";

@@ -58,6 +58,11 @@ export interface CollectionInfo {
   aliases?: readonly string[];
   year: number | null;
   mediaType: MediaType | null;
+  /**
+   * `mediaType` comes from a genre channel (动漫, 纪录片, 少儿, 国创), not from the platform calling
+   * the collection a film or a series: those channels file films as well as series under tv.
+   */
+  mediaTypeFromGenre?: boolean;
   featureEpisodeCount: number | null;
   featureEpisodes: readonly FeatureEpisode[];
   /**

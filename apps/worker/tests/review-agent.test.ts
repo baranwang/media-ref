@@ -4095,3 +4095,113 @@ describe("review agent: a baseline catalog that lists no episodes (#226)", () =>
     });
   });
 });
+
+// 徒手攀岩 (#227): TMDB movie 515042 (Free Solo, 2018). Bilibili files it under 纪录片 (type 3), as
+// one 100-minute entry, so its type reads tv; ss48253 is a three-part documentary series instead.
+function freeSoloStub(request: ExternalHttpRequest): ExternalHttpResponse {
+  const url = request.url;
+  if (request.namespace === "tmdb" && url.includes("/movie/515042")) {
+    return jsonResponse(url, {
+      id: 515042,
+      title: "徒手攀岩",
+      original_title: "Free Solo",
+      release_date: "2018-08-31",
+      external_ids: { imdb_id: "tt7775622" },
+    });
+  }
+  const parts = url.includes("season_id=48252") ? 1 : url.includes("season_id=48253") ? 3 : 0;
+  if (request.namespace === "bilibili" && parts > 0) {
+    return jsonResponse(url, {
+      code: 0,
+      message: "success",
+      result: {
+        season_id: parts === 1 ? 48252 : 48253,
+        title: "徒手攀岩",
+        type: 3,
+        show_season_type: 3,
+        ...premieredOn("2018-08-31 00:00:00"),
+        episodes: Array.from({ length: parts }, (_, i) => ({
+          id: 831099 + i,
+          title: String(i + 1),
+          long_title: "",
+          badge: "",
+          badge_type: 0,
+          section_type: 0,
+          duration: parts === 1 ? 6005000 : 3000000,
+        })),
+      },
+    });
+  }
+  return httpStub(request);
+}
+
+describe("review agent: a film the platform files under a genre channel (#227)", () => {
+  const handles: TestDbHandle[] = [];
+  const track = <T extends { testDb: TestDbHandle }>(ctx: T) => {
+    handles.push(ctx.testDb);
+    return ctx;
+  };
+
+  afterEach(async () => {
+    while (handles.length > 0) {
+      await handles.pop()!.cleanup();
+    }
+  });
+
+  const approvesTheFilm =
+    (nativeId: string): ScriptedModel =>
+    (request) => {
+      const turn = turnOf(request);
+      if (turn === 0) {
+        return reply(turn, [["get_collection", { namespace: "bilibili", id: nativeId }]]);
+      }
+      return reply(turn, [
+        [
+          "approve",
+          {
+            reasons: conflictCodes(request).map((code) => ({
+              code,
+              reason: "纪录片频道只说明题材；唯一正片 6005 秒，就是 2018 年的整部电影",
+            })),
+          },
+        ],
+      ]);
+    };
+
+  const run = async (nativeId: string) => {
+    const ctx = track(
+      await setup(approvesTheFilm(nativeId), {}, createDefaultAdapterRegistry(), {}, freeSoloStub),
+    );
+    const id = await ctx.submit(nativeId, {
+      targetExternalKey: "tmdb:movie:515042",
+      segments: [],
+    });
+    await ctx.drain();
+    return { ctx, cr: await ctx.changeRequest(id) };
+  };
+
+  test("徒手攀岩: one feature-length entry in 纪录片 is a conflict the model may explain, so its approval holds", async () => {
+    const { ctx, cr } = await run("ss48252");
+    expect(conflictCodes(ctx.outbound.modelRequests[0]!)).toEqual(["media_type_genre_channel"]);
+    expect(cr.status).toBe("approved");
+    expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({
+      verdict: "approve",
+      fallback: null,
+    });
+  });
+
+  test("a documentary series of three episodes against the film stays a media_type_mismatch no approval overrides", async () => {
+    const { ctx, cr } = await run("ss48253");
+    expect(conflictCodes(ctx.outbound.modelRequests[0]!)).toContain("media_type_mismatch");
+    expect(cr).toMatchObject({
+      status: "rejected",
+      evidence: {
+        reviewAgent: {
+          verdict: "reject",
+          concluded: "approve",
+          fallback: expect.stringContaining("non_overridable_conflict: media_type_mismatch"),
+        },
+      },
+    });
+  });
+});
