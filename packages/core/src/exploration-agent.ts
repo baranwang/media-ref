@@ -439,7 +439,9 @@ function defaultSegments(
       season,
       episodeStart: 1,
       episodeEnd:
-        airing?.season !== season && snap && snap.episodeCount > 0 ? snap.episodeCount : null,
+        (airing?.season !== season || airing.aired === null) && snap && snap.episodeCount > 0
+          ? snap.episodeCount
+          : null,
       targetEpisodeStart: 1,
       baseline: media.baseline,
     },
@@ -557,9 +559,9 @@ export function checkSegmentsFitCollection(
  */
 export function openAiringEnd(
   segments: SegmentInput[],
-  airing: { season: number; aired: number } | null,
+  airing: AiringSeason | null,
 ): SegmentInput[] {
-  if (!airing || airing.aired < 1) return segments;
+  if (!airing || airing.aired === null || airing.aired < 1) return segments;
   const last = segments
     .filter((s) => s.season === airing.season && !s.nonLinear)
     .reduce<SegmentInput | null>(
@@ -707,6 +709,7 @@ function buildAgentSystemPrompt(namespaces: readonly Namespace[]): string {
     `You find the target media's collection on each of these namespaces: ${namespaces.join(", ")}.`,
     "Rules:",
     "1. Each namespace needs exactly one conclusion: submit_mapping or mark_not_found.",
+    "   Conclude target.requestedSeason only. The other entries of target.seasons are context: a collection of the requested season is the answer even when a newer season exists. NEVER reject it for not being another season.",
     "2. Only collections fetched with get_collection (or already listed as candidates) can be submitted.",
     "   Search results, web pages and links are leads: resolve and fetch them before submitting.",
     "3. Leads: Douban's platform links, 360kan's play links, platform search, web search.",
@@ -720,11 +723,14 @@ function buildAgentSystemPrompt(namespaces: readonly Namespace[]): string {
     "   Match a substantive finale subtitle or final broadcast installment before claiming the whole season. Platform publication dates can be delayed. Map only the verified finite range for Part 1, using nonLinear when its episodes are grouped differently.",
     "   target.airingSeason is a season still airing: a collection holding the episodes aired so far is the whole season, so submit { season, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1 }. NEVER cut it to the aired count.",
     "   lastAiredEpisode 0 means the season has not premiered: a collection of the right title, year and type with no episodes yet is that season; submit it the same way.",
+    "   lastAiredEpisode null means the catalog cannot tell whether the season is still airing: a collection of the same work (title, year, type) still releasing fewer episodes than the season length is that season; submit it the same way.",
+    "   Holding fewer episodes than the season length, or none yet, is never by itself a reason for mark_not_found while the season airs or has not premiered.",
     "6. passesAutomaticCheckWithDefaultMapping is a hint from a deterministic check, not a decision.",
     "   alreadyMappedToSeasons lists seasons of this media the collection already holds, with their platform positions:",
     "   it is not this season's unless it really holds both; then map this season onto positions those seasons do not use.",
     "   suggestedMapping comes from a review that rejected an earlier submission of that collection: submit its segments unless the evidence says otherwise.",
     "7. mark_not_found only after you looked: the platform may simply not carry it, which is common.",
+    "   It needs rejectedCandidates for every fetched collection that fits the requested season (passesAutomaticCheckWithDefaultMapping, or a matching open-ended collection while airing), naming what makes it another work: still reject a recut, a short version, a dub, another season presented as this one, or animation for live action.",
     "8. Steps and tokens are limited; stop searching a namespace once the evidence is clear.",
   ].join("\n");
 }
@@ -757,6 +763,29 @@ function buildAgentUserPrompt(
 }
 
 const CONCLUSION_TOOLS: ReadonlySet<string> = new Set(["submit_mapping", "mark_not_found"]);
+
+/** What may still make a collection that fits the requested season another work. */
+const REJECTION_MISMATCHES: readonly string[] = [
+  "different_work",
+  "other_season",
+  "recut_or_short",
+  "dub_or_variant",
+  "media_type",
+];
+
+/** Fetched collections the gate accepts as the requested season, by the default or open mapping. */
+function fittingCandidates(run: JobRun, target: OpenTarget): string[] {
+  return [...target.fetched.values()]
+    .filter(({ info }) =>
+      [run.baseSegments, run.openSegments].some(
+        (segments) =>
+          segments !== null &&
+          lostSeasons(target, run.ctx.media, info.canonicalId, segments).length === 0 &&
+          run.passesGate(info, segments),
+      ),
+    )
+    .map(({ info }) => info.canonicalId);
+}
 
 class PlatformTransient extends Error {
   constructor(
@@ -900,13 +929,18 @@ interface JobRun {
   passesGate(info: CollectionInfo, segments: readonly SegmentInput[]): boolean;
   segmentMisfit(info: CollectionInfo, segments: readonly SegmentInput[]): string | null;
   baseSegments: SegmentInput[];
+  /** The requested season mapped open-ended while its airing state is unknown, else null. */
+  openSegments: SegmentInput[] | null;
   airing: AiringSeason | null;
 }
 
-/** The media's last season while it is still airing, and the last of its episodes that aired. */
+/**
+ * The media's last season while it is still airing, and the last of its episodes that aired;
+ * `aired` null when the catalog cannot tell whether that recent season is still airing.
+ */
 interface AiringSeason {
   season: number;
-  aired: number;
+  aired: number | null;
 }
 
 /**
@@ -938,7 +972,16 @@ async function loadAiringSeason(
 ): Promise<(AiringSeason & { episodes: readonly SeasonEpisode[] }) | null> {
   const tmdbTvId = catalog.namespace === "tmdb" && catalog.canonicalId.match(/^tv:(\d+)$/)?.[1];
   const season = Math.max(0, ...catalog.seasons.map((s) => s.season));
-  if (!tmdbTvId || season < 1 || (ctx.season !== null && ctx.season !== season)) return null;
+  if (ctx.media.type === "movie" || season < 1 || (ctx.season !== null && ctx.season !== season))
+    return null;
+  // A season from this year or last that no catalog dates may still be airing (#198); an older one
+  // keeps the finished-season rules.
+  const airYear = catalog.seasons.find((s) => s.season === season)?.airYear ?? null;
+  const unknown =
+    airYear === null || airYear >= ctx.now.getUTCFullYear() - 1
+      ? { season, aired: null, episodes: [] }
+      : null;
+  if (!tmdbTvId) return unknown;
   try {
     const episodes =
       catalog.seasonEpisodes?.[season] ??
@@ -949,10 +992,12 @@ async function loadAiringSeason(
       )) ??
       [];
     const aired = lastAiredEpisode(episodes, ctx.now);
-    return aired === null ? null : { season, aired, episodes };
+    if (aired !== null) return { season, aired, episodes };
+    // null with a dated past broadcast is a finished season; with none, TMDB cannot tell.
+    const today = ctx.now.toISOString().slice(0, 10);
+    return episodes.some((ep) => ep.airDate !== null && ep.airDate < today) ? null : unknown;
   } catch {
-    // An unknown airing state keeps the finished-season rules.
-    return null;
+    return unknown;
   }
 }
 
@@ -963,7 +1008,7 @@ function createJobRun(
   airing: (AiringSeason & { episodes: readonly SeasonEpisode[] }) | null,
 ): JobRun {
   const seasonEpisodes: Record<number, readonly SeasonEpisode[]> = { ...catalog.seasonEpisodes };
-  if (airing) seasonEpisodes[airing.season] = airing.episodes;
+  if (airing && airing.aired !== null) seasonEpisodes[airing.season] = airing.episodes;
   const evidence = { ...catalog, seasonEpisodes };
   // As the evidence job marks it: only an empty collection needs the not-yet-premiered allowance.
   const gateEvidence = (info: CollectionInfo) =>
@@ -976,8 +1021,14 @@ function createJobRun(
       segments,
       info,
       (season) => seasonLength(ctx.media, season),
-      (season) => (season === airing?.season ? airing.aired : null),
+      // Airing state unknown: an open end covers the episodes released so far, at least one.
+      (season) =>
+        season !== airing?.season
+          ? null
+          : (airing.aired ??
+            (info.featureEpisodes.length > 0 ? info.featureEpisodes.length : null)),
     );
+  const baseSegments = defaultSegments(ctx.media, ctx.season, airing);
   return {
     ctx,
     budget,
@@ -1006,7 +1057,11 @@ function createJobRun(
         collection: info,
         segments: normalizeSegments(segments),
       }).decision === "pass",
-    baseSegments: defaultSegments(ctx.media, ctx.season, airing),
+    baseSegments,
+    openSegments:
+      airing?.aired === null
+        ? defaultSegments(ctx.media, ctx.season, { season: airing.season, aired: 0 })
+        : null,
     airing: airing && { season: airing.season, aired: airing.aired },
   };
 }
@@ -1382,10 +1437,26 @@ async function runAgentSession(
     },
     {
       name: "mark_not_found",
-      description: "Conclude that the namespace does not carry the target media.",
+      description:
+        "Conclude that the namespace does not carry the target media's requested season. Every fetched collection that fits the requested season must be listed in rejectedCandidates with what makes it another work.",
       parameters: {
         type: "object",
-        properties: { namespace: namespaceParam, reason: { type: "string" } },
+        properties: {
+          namespace: namespaceParam,
+          reason: { type: "string" },
+          rejectedCandidates: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                canonicalId: { type: "string" },
+                mismatch: { type: "string", enum: [...REJECTION_MISMATCHES] },
+                detail: { type: "string", description: "The evidence, e.g. the differing title." },
+              },
+              required: ["canonicalId", "mismatch", "detail"],
+            },
+          },
+        },
         required: ["namespace"],
       },
     },
@@ -1419,10 +1490,35 @@ async function runAgentSession(
     }
 
     if (call.name === "mark_not_found") {
-      const reason =
+      const rejected = new Map(
+        (Array.isArray(args.rejectedCandidates) ? args.rejectedCandidates : []).flatMap((r) => {
+          const { canonicalId, mismatch, detail } = (r ?? {}) as Record<string, unknown>;
+          return typeof canonicalId === "string" &&
+            typeof mismatch === "string" &&
+            REJECTION_MISMATCHES.includes(mismatch) &&
+            typeof detail === "string" &&
+            detail.trim()
+            ? [[canonicalId.trim(), `${mismatch}: ${detail.trim()}`] as const]
+            : [];
+        }),
+      );
+      // A collection that already fits the requested season is not "not found" (#198, #199).
+      const unexplained = fittingCandidates(run, target).filter((id) => !rejected.has(id));
+      if (unexplained.length > 0) {
+        return {
+          ok: false,
+          error: "REQUESTED_SEASON_CANDIDATE_FITS",
+          candidates: unexplained,
+          message: `${unexplained.join(", ")} fits requested season ${ctx.season ?? "(whole media)"}: title, year, type and episodes pass the automatic check. Submit it (episodeEnd: null while the season airs or has not premiered). Fewer episodes than the season length, or a newer season existing, is no reason to reject it. Only if it is another work, list it in rejectedCandidates with the mismatch.`,
+        };
+      }
+      const base =
         typeof args.reason === "string" && args.reason.trim()
           ? args.reason.trim()
           : "no_matching_candidate";
+      const reason = rejected.size
+        ? `${base} (rejected ${[...rejected].map(([id, why]) => `${id}: ${why}`).join("; ")})`
+        : base;
       outcomes.set(target.namespace, notFoundOutcome(run, target, reason));
       return { ok: true, open: open().map((t) => t.namespace) };
     }
