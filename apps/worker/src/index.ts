@@ -38,9 +38,11 @@ import {
 export {
   createBackgroundWorker,
   DEFAULT_CATALOG_TIMEOUT_MS,
+  DEFAULT_ERROR_WRITE_RETRY_DELAY_MS,
   DEFAULT_JOB_BATCH_SIZE,
   DEFAULT_LEASE_DURATION_MS,
   DEFAULT_RETRY_DELAY_MS,
+  WRITE_BACK_DELAY_SECONDS,
   type BackgroundWorker,
   type BackgroundWorkerConfig,
   type BackgroundWorkerDeps,
@@ -250,6 +252,8 @@ const worker = {
     const db = createDb(env.HYPERDRIVE_WRITE.connectionString, { max: 5 });
     const instance = createBackgroundWorker({
       db,
+      // A failed run is recorded once more on its own connection when the pooled one failed (#222).
+      openDb: () => createDb(env.HYPERDRIVE_WRITE.connectionString, { max: 1 }),
       outbound: createWorkerOutboundClient(env),
       queue: env.JOBS_QUEUE,
       config: parseWorkerConfig(env),

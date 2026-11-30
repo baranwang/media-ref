@@ -25,7 +25,7 @@ import {
   type EvidenceGateStep2Evaluator,
 } from "./evidence-gate.ts";
 import { fetchSegmentEpisodeEvidence, withUnairedSeasons } from "./season-coverage.ts";
-import { enqueueJob, type JobExecutionOutcome, type JobHandler } from "./jobs.ts";
+import { enqueueJob, inJobPhase, type JobExecutionOutcome, type JobHandler } from "./jobs.ts";
 import {
   approveChangeRequestInTransaction,
   changeRequestUnchangedInTx,
@@ -44,6 +44,8 @@ export interface EvidenceCheckJobOptions {
   tmdbConfig?: TmdbGatewayConfig;
   tmdbGateway?: TmdbGateway;
   evaluateStep2?: EvidenceGateStep2Evaluator;
+  /** Longest the decision waits for a lock; defaults to `EVIDENCE_DECISION_LOCK_TIMEOUT_MS`. */
+  decisionLockTimeoutMs?: number;
 }
 
 // Association keys a concurrent approval can write first, e.g. the external-ID backfill (#182).
@@ -116,6 +118,8 @@ async function markChangeRequestNeedsReviewInTx(
 }
 
 const MAX_PENDING_EVIDENCE_AGE_MS = 24 * 60 * 60_000;
+// Longest a decision waits for a row or advisory lock before it fails and is rescheduled.
+export const EVIDENCE_DECISION_LOCK_TIMEOUT_MS = 10_000;
 // Allow the initial evidence_check job plus one cron replacement before routing to review.
 const MAX_FAILED_EVIDENCE_JOBS = 2;
 
@@ -267,18 +271,28 @@ async function resolveAuthoritativeCatalogKey(
  */
 export function createEvidenceCheckJobHandler(options: EvidenceCheckJobOptions = {}): JobHandler {
   const check = createUnguardedEvidenceCheck(options);
+  const lockTimeoutMs = options.decisionLockTimeoutMs ?? EVIDENCE_DECISION_LOCK_TIMEOUT_MS;
   return async (ctx) => {
     const id = ctx.job.payload.changeRequestId;
     const read =
-      typeof id === "string" && isUuid(id) ? await getChangeRequestById(ctx.db, id) : null;
+      typeof id === "string" && isUuid(id)
+        ? await inJobPhase("read_change_request", () => getChangeRequestById(ctx.db, id))
+        : null;
     const outcome = await check(ctx);
     if (outcome.status !== "completed" || !outcome.onCommit || !read) return outcome;
     const decide = outcome.onCommit;
     return {
       ...outcome,
       async onCommit(trx, job) {
-        if (await changeRequestUnchangedInTx(trx, read)) {
-          await decide(trx, job);
+        // A decision that waits this long on another writer's locks gives up and is retried; the
+        // server's statement_timeout would otherwise cancel it at 30 s while it holds the job row,
+        // the request row and a pooled connection (#224).
+        await sql`select set_config('lock_timeout', ${`${lockTimeoutMs}ms`}, true)`.execute(trx);
+        const unchanged = await inJobPhase("lock_change_request", () =>
+          changeRequestUnchangedInTx(trx, read),
+        );
+        if (unchanged) {
+          await inJobPhase("decide", () => decide(trx, job));
           return;
         }
         await trx
@@ -303,7 +317,9 @@ function createUnguardedEvidenceCheck(options: EvidenceCheckJobOptions): JobHand
       };
     }
 
-    const changeRequest = await getChangeRequestById(ctx.db, rawChangeRequestId);
+    const changeRequest = await inJobPhase("read_change_request", () =>
+      getChangeRequestById(ctx.db, rawChangeRequestId),
+    );
     if (!changeRequest) {
       return {
         status: "completed",
@@ -367,10 +383,12 @@ function createUnguardedEvidenceCheck(options: EvidenceCheckJobOptions): JobHand
     }
 
     // 1. Fetch fresh catalog evidence (TMDB, TVDB, IMDb, Bangumi, Douban, or Trakt) outside DB transaction locks
-    const catalogKey = await resolveAuthoritativeCatalogKey(
-      ctx.db,
-      changeRequest.mediaId,
-      changeRequest.targetExternalKey,
+    const catalogKey = await inJobPhase("resolve_catalog_key", () =>
+      resolveAuthoritativeCatalogKey(
+        ctx.db,
+        changeRequest.mediaId,
+        changeRequest.targetExternalKey,
+      ),
     );
 
     let catalogEvidence: CatalogEvidence | null = null;
@@ -401,11 +419,13 @@ function createUnguardedEvidenceCheck(options: EvidenceCheckJobOptions): JobHand
       };
     }
 
-    const catalogResult = await resolveCatalogTargetSnapshot(catalogKey, ctx.outbound, {
-      ...options.catalogConfig,
-      tmdb: options.catalogConfig?.tmdb ?? options.tmdbConfig,
-      tmdbGateway: options.catalogConfig?.tmdbGateway ?? options.tmdbGateway,
-    });
+    const catalogResult = await inJobPhase("fetch_catalog", () =>
+      resolveCatalogTargetSnapshot(catalogKey, ctx.outbound, {
+        ...options.catalogConfig,
+        tmdb: options.catalogConfig?.tmdb ?? options.tmdbConfig,
+        tmdbGateway: options.catalogConfig?.tmdbGateway ?? options.tmdbGateway,
+      }),
+    );
 
     if (catalogResult.status === "transient_error") {
       return {
@@ -447,7 +467,9 @@ function createUnguardedEvidenceCheck(options: EvidenceCheckJobOptions): JobHand
 
     prefetchedCatalog = catalogResult.target;
     // 2. Fetch fresh platform/collection evidence via Tier 2+ adapter outside DB locks
-    const collectionResult = await adapter.fetchCollection(changeRequest.nativeId, ctx.outbound);
+    const collectionResult = await inJobPhase("fetch_collection", () =>
+      adapter.fetchCollection(changeRequest.nativeId, ctx.outbound),
+    );
 
     if (collectionResult.status === "transient_error") {
       return {
@@ -462,24 +484,29 @@ function createUnguardedEvidenceCheck(options: EvidenceCheckJobOptions): JobHand
     // 2b. Resolve variant description fallback when referenced only by variantId
     let resolvedVariantDescription = changeRequest.variantDescription;
     if (resolvedVariantDescription === null && changeRequest.variantId !== null) {
-      const variantRow = await ctx.db
-        .selectFrom("variants")
-        .select("description")
-        .where("id", "=", changeRequest.variantId)
-        .executeTakeFirst();
+      const variantId = changeRequest.variantId;
+      const variantRow = await inJobPhase("read_variant", () =>
+        ctx.db
+          .selectFrom("variants")
+          .select("description")
+          .where("id", "=", variantId)
+          .executeTakeFirst(),
+      );
       if (variantRow) {
         resolvedVariantDescription = variantRow.description;
       }
     }
 
     // 2c. Check whether this submission contradicts an existing confirmed or locked association
-    const conflictingAssociations = await findConflictingAssociations(ctx.db, {
-      mediaId: changeRequest.mediaId,
-      targetExternalKey: changeRequest.targetExternalKey,
-      namespace: changeRequest.namespace,
-      nativeId: changeRequest.nativeId,
-      replacesAssociationId,
-    });
+    const conflictingAssociations = await inJobPhase("find_conflicts", () =>
+      findConflictingAssociations(ctx.db, {
+        mediaId: changeRequest.mediaId,
+        targetExternalKey: changeRequest.targetExternalKey,
+        namespace: changeRequest.namespace,
+        nativeId: changeRequest.nativeId,
+        replacesAssociationId,
+      }),
+    );
 
     const tmdbGateway =
       options.catalogConfig?.tmdbGateway ??
@@ -507,7 +534,7 @@ function createUnguardedEvidenceCheck(options: EvidenceCheckJobOptions): JobHand
     }
 
     if (conflictingAssociations.length > 0) {
-      const conflictResolution = await evaluateEvidenceCheckConflict({
+      const conflictInput = {
         changeRequest,
         variantDescription: resolvedVariantDescription,
         replacesAssociationId,
@@ -518,7 +545,10 @@ function createUnguardedEvidenceCheck(options: EvidenceCheckJobOptions): JobHand
         outbound: ctx.outbound,
         evaluateStep2: options.evaluateStep2,
         checkedAt,
-      });
+      };
+      const conflictResolution = await inJobPhase("evaluate_conflict", () =>
+        evaluateEvidenceCheckConflict(conflictInput),
+      );
 
       if (conflictResolution.kind === "retry") {
         return {
@@ -594,18 +624,20 @@ function createUnguardedEvidenceCheck(options: EvidenceCheckJobOptions): JobHand
         async onCommit(trx) {
           await sql`savepoint sp_evidence_conflict_replace`.execute(trx);
           try {
-            await approveChangeRequestInTransaction(trx, {
-              changeRequestId: changeRequest.id,
-              reviewerUserId: null,
-              reason: conflictResolution.decisionReason,
-              evidence: mergedConflictEvidence,
-              conflictReason: null,
-              prefetchedCatalog,
-              allowedStatuses: ["pending_evidence"],
-              replacesAssociationId,
-              enforceUnlockedCheck: true,
-              now: ctx.now,
-            });
+            await inJobPhase("approve", () =>
+              approveChangeRequestInTransaction(trx, {
+                changeRequestId: changeRequest.id,
+                reviewerUserId: null,
+                reason: conflictResolution.decisionReason,
+                evidence: mergedConflictEvidence,
+                conflictReason: null,
+                prefetchedCatalog,
+                allowedStatuses: ["pending_evidence"],
+                replacesAssociationId,
+                enforceUnlockedCheck: true,
+                now: ctx.now,
+              }),
+            );
             await sql`release savepoint sp_evidence_conflict_replace`.execute(trx);
           } catch (error) {
             await sql`rollback to savepoint sp_evidence_conflict_replace`.execute(trx);
@@ -764,18 +796,20 @@ function createUnguardedEvidenceCheck(options: EvidenceCheckJobOptions): JobHand
         async onCommit(trx) {
           await sql`savepoint sp_evidence_auto_approve`.execute(trx);
           try {
-            await approveChangeRequestInTransaction(trx, {
-              changeRequestId: changeRequest.id,
-              reviewerUserId: null,
-              reason: "evidence_gate_passed",
-              evidence: evidenceRecord,
-              conflictReason: null,
-              prefetchedCatalog,
-              allowedStatuses: ["pending_evidence"],
-              replacesAssociationId,
-              enforceUnlockedCheck: true,
-              now: ctx.now,
-            });
+            await inJobPhase("approve", () =>
+              approveChangeRequestInTransaction(trx, {
+                changeRequestId: changeRequest.id,
+                reviewerUserId: null,
+                reason: "evidence_gate_passed",
+                evidence: evidenceRecord,
+                conflictReason: null,
+                prefetchedCatalog,
+                allowedStatuses: ["pending_evidence"],
+                replacesAssociationId,
+                enforceUnlockedCheck: true,
+                now: ctx.now,
+              }),
+            );
             await sql`release savepoint sp_evidence_auto_approve`.execute(trx);
           } catch (error) {
             await sql`rollback to savepoint sp_evidence_auto_approve`.execute(trx);

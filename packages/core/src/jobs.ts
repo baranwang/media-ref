@@ -24,6 +24,14 @@ export interface BackgroundJob {
   updatedAt: Date;
 }
 
+/**
+ * The fenced write that records a failed run, carried by a queue message when the worker could not
+ * write it to the database itself. Delivering it only applies this write; it never runs the handler.
+ */
+export type JobWriteBack =
+  | { action: "reschedule"; runAfter: string; errorMessage: string }
+  | { action: "fail"; errorMessage: string };
+
 export interface JobQueueMessage {
   /** Initial deadline used to take the execution lease once per exploration delivery. */
   dispatchLeaseExpiresAt?: string;
@@ -31,10 +39,38 @@ export interface JobQueueMessage {
   jobType: string;
   leaseGeneration: number;
   payload: Record<string, unknown>;
+  writeBack?: JobWriteBack;
 }
 
 export interface JobQueueSender {
-  send(message: JobQueueMessage): Promise<unknown>;
+  send(message: JobQueueMessage, options?: { delaySeconds?: number }): Promise<unknown>;
+}
+
+const jobPhases = new WeakMap<object, string>();
+const JOB_PHASE_PATTERN = /^[a-z][a-z0-9_]*$/;
+
+/**
+ * Runs one step of a job and names it on whatever that step throws, so the worker's log says where
+ * a bare SQLSTATE came from. Nested steps read outer to inner, e.g. `commit.decide.approve`.
+ */
+export async function inJobPhase<T>(phase: string, step: () => Promise<T>): Promise<T> {
+  if (!JOB_PHASE_PATTERN.test(phase)) {
+    throw new Error(`Invalid job phase "${phase}"`);
+  }
+  try {
+    return await step();
+  } catch (error) {
+    if (typeof error === "object" && error !== null) {
+      const inner = jobPhases.get(error);
+      jobPhases.set(error, inner ? `${phase}.${inner}` : phase);
+    }
+    throw error;
+  }
+}
+
+/** The step a job error was thrown from, as named by `inJobPhase`. */
+export function jobPhaseOf(error: unknown): string | undefined {
+  return typeof error === "object" && error !== null ? jobPhases.get(error) : undefined;
 }
 
 export interface EnqueueJobInput {

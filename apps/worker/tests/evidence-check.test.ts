@@ -5,6 +5,7 @@ import {
   bilibiliAdapter,
   createAdapterRegistry,
   createChangeRequest,
+  createEvidenceCheckJobHandler,
   ensureExplorationAgentUser,
   createTier1Adapter,
   rejectChangeRequest,
@@ -16,7 +17,7 @@ import {
 import { createFakeOutboundClient, premieredOn } from "./bilibili-premiere.ts";
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
 import { sql } from "kysely";
-import { afterEach, describe, expect, test } from "vite-plus/test";
+import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import { createBackgroundWorker } from "../src/index.ts";
 import {
   createRpcClients,
@@ -1942,6 +1943,110 @@ describe("Evidence Gate Step 2 end-to-end (#11)", () => {
     expect(mediaBody.document.media.type).toBe("movie");
     expect(mediaBody.document.associations).toHaveLength(1);
     expect(mediaBody.document.associations[0]?.nativeId).toBe("ss28281");
+  });
+
+  test("a decision blocked on the request's row lock gives up within its lock timeout and is retried (#224)", async () => {
+    const testDb = await createTestDb();
+    handles.push(testDb);
+
+    const t0 = new Date("2026-11-24T05:00:00.000Z");
+    const outbound = createFakeOutboundClient({ fetchExternal: createStep2Stub() });
+    const app = createApiApp({
+      dbRead: testDb.readDb,
+      dbWrite: testDb.writeDb,
+      outbound,
+      config: {
+        baseUrl: TEST_BASE_URL,
+        authSecret: TEST_AUTH_SECRET,
+        now: () => t0,
+        tmdb: { accessToken: "test-tmdb-token" },
+      },
+    });
+    const user = await setupVerifiedUserAndKeys(app, outbound, "lock-timeout@example.com");
+    const submitRpc = createRpcClients(app, { apiKey: user.submitKey });
+    const changeRequest = (
+      await submitRpc.changeRequest.createChangeRequest({
+        target: mediaRef("tmdb:movie:550"),
+        namespace: "bilibili",
+        nativeId: "ss28281",
+        variantDescription: "原声",
+        segments: [],
+      })
+    ).changeRequest!;
+
+    const emitted: JobQueueMessage[] = [];
+    const worker = createBackgroundWorker({
+      db: testDb.writeDb,
+      outbound,
+      queue: {
+        async send(message) {
+          emitted.push(message);
+        },
+      },
+      handlers: {
+        evidence_check: createEvidenceCheckJobHandler({
+          tmdbConfig: { accessToken: "test-tmdb-token" },
+          decisionLockTimeoutMs: 200,
+        }),
+      },
+      config: {
+        tmdb: { accessToken: "test-tmdb-token" },
+        enableDailyTmdbSync: false,
+        enableExplorationScheduling: false,
+      },
+      now: () => t0,
+    });
+
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    // Another writer holds the request row, as a long merge transaction would.
+    let release!: () => void;
+    let locked!: () => void;
+    const isLocked = new Promise<void>((resolve) => {
+      locked = resolve;
+    });
+    const holder = testDb.writeDb.transaction().execute(async (trx) => {
+      await trx
+        .selectFrom("change_requests")
+        .select("id")
+        .where("id", "=", changeRequest.id)
+        .forUpdate()
+        .execute();
+      locked();
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    });
+    await isLocked;
+    try {
+      const startedAt = Date.now();
+      expect(await drainEvidenceJobs(worker, emitted, t0)).toBe(1);
+      expect(Date.now() - startedAt).toBeLessThan(10_000);
+    } finally {
+      release();
+      await holder;
+    }
+
+    const job = await testDb.readDb
+      .selectFrom("background_jobs")
+      .select(["status", "error_message"])
+      .where("job_type", "=", "evidence_check")
+      .executeTakeFirstOrThrow();
+    expect(job.status).toBe("pending");
+    expect(job.error_message).toMatch(/lock/i);
+    const errors = logged.mock.calls.map(([entry]) => (entry as { error: string }).error);
+    logged.mockRestore();
+    expect(errors).toEqual([
+      "job_execution_failed (evidence_check @ commit.lock_change_request): Operation failed (55P03)",
+    ]);
+    expect(
+      (
+        await testDb.readDb
+          .selectFrom("change_requests")
+          .select("status")
+          .where("id", "=", changeRequest.id)
+          .executeTakeFirstOrThrow()
+      ).status,
+    ).toBe("pending_evidence");
   });
 
   test("backfills an existing media's external IDs only under its media-namespace lock (#192)", async () => {
