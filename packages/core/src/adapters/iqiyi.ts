@@ -36,8 +36,11 @@ import {
  *   `http://iqiyi.com/v_<hash>.html`, or bare `v_<hash>`):
  *   - Desktop `www.iqiyi.com/v_<hash>.html` returns a 48 KB SPA shell without IDs, so rewrite host
  *     to mobile SSR `https://m.iqiyi.com/v_<hash>.html` with a mobile User-Agent.
- *   - Extract `"albumId"` directly when present; otherwise extract `"qipuId"` / `"tvId"` and
- *     normalize via `GET https://pcw-api.iqiyi.com/video/video/baseinfo/<qipuId>` -> `data.albumId`.
+ *   - Extract the page's own `"qipuId"` (from its `loadInfo` / `videoInfo` record, else the first
+ *     `"qipuId"` / `"tvId"`) and normalize via
+ *     `GET https://pcw-api.iqiyi.com/video/video/baseinfo/<qipuId>` -> `data.albumId`. A bare
+ *     `"albumId"` is used only when no qipuId exists: the page's first `"albumId"` usually belongs
+ *     to a recommended title, not the page's video.
  * - Unrecognized hosts/paths, non-album/video URLs, HTTP 404/410, or pages lacking a valid
  *   `albumId` / `qipuId` throw `InvalidNativeIdError`.
  *
@@ -614,15 +617,20 @@ async function resolveVideoPageToCanonicalId(
     throw new AdapterTransientError("iqiyi", `http_${response.status}`);
   }
 
-  const albumId = extractNamedIdFromHtml(response.body, "albumId");
-  if (albumId) {
-    return albumId;
-  }
-
+  // The page also embeds recommended titles with their own `albumId`s (功夫 and X战警2 both list
+  // 三生三世十里桃花 `732669800` first), so resolve the page's own video: its `loadInfo` /
+  // `videoInfo` qipuId, normalized through video/baseinfo. A bare `albumId` is a last resort.
+  const ownRecordAt = response.body.search(/["\\]*(?:loadInfo|videoInfo)["\\]*\s*:\s*\{/);
+  const ownRecord = ownRecordAt >= 0 ? response.body.slice(ownRecordAt) : "";
   const qipuId =
+    extractNamedIdFromHtml(ownRecord, "qipuId") ??
     extractNamedIdFromHtml(response.body, "qipuId") ??
     extractNamedIdFromHtml(response.body, "tvId");
   if (!qipuId) {
+    const albumId = extractNamedIdFromHtml(response.body, "albumId");
+    if (albumId) {
+      return albumId;
+    }
     throw new InvalidNativeIdError(
       "iqiyi",
       rawInput,

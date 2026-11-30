@@ -10,6 +10,8 @@ import {
   parseIqiyiInput,
   type ExternalHttpResponse,
 } from "../src/index.ts";
+import videoPageGongfu from "./fixtures/iqiyi/video-page-gongfu.json" with { type: "json" };
+import videoPageXmen2 from "./fixtures/iqiyi/video-page-xmen2.json" with { type: "json" };
 
 function jsonResponse(url: string, payload: unknown, status = 200): ExternalHttpResponse {
   return {
@@ -250,6 +252,45 @@ describe("iQIYI Tier 1 & Tier 2 adapter (#14)", () => {
     // Ensure desktop www.iqiyi.com/v_ was NEVER requested directly
     expect(outbound.httpRequests.some((r) => r.url.includes("www.iqiyi.com/v_"))).toBe(false);
   });
+
+  // #200: these play pages list 三生三世十里桃花 (732669800) as their first "albumId", so the page's
+  // own loadInfo qipuId must win.
+  test.each([
+    { fixture: videoPageGongfu, id: "101621300", title: "功夫", year: 2004 },
+    { fixture: videoPageXmen2, id: "103893700", title: "x战警2", year: 2003 },
+  ])(
+    "resolves the recorded $title play page to its own movie, not a recommended one",
+    async ({ fixture, id, title, year }) => {
+      const outbound = createFakeOutboundClient({
+        fetchExternal(request) {
+          if (request.url === fixture.pageUrl) {
+            return htmlResponse(request.url, fixture.html);
+          }
+          const baseinfo = request.url.match(
+            /^https:\/\/pcw-api\.iqiyi\.com\/video\/video\/baseinfo\/(\d+)$/,
+          );
+          const recorded = baseinfo && (fixture.baseinfo as Record<string, unknown>)[baseinfo[1]!];
+          if (recorded) {
+            return jsonResponse(request.url, recorded);
+          }
+          throw new Error(`Unexpected request: ${request.url}`);
+        },
+      });
+
+      expect(fixture.html.indexOf('"albumId":732669800')).toBeGreaterThan(-1);
+      const canonicalId = await iqiyiAdapter.canonicalize(
+        fixture.pageUrl.replace("//m.", "//www."),
+        outbound,
+      );
+      expect(canonicalId).toBe(id);
+
+      const collection = await iqiyiAdapter.fetchCollection(canonicalId, outbound);
+      expect(collection).toMatchObject({
+        status: "found",
+        info: { canonicalId: id, title, year, mediaType: "movie", featureEpisodeCount: 1 },
+      });
+    },
+  );
 
   test("rejects unparseable URLs, SPA shells missing albumId/qipuId, 404s, and propagates transient errors", async () => {
     const outbound = createFakeOutboundClient({
