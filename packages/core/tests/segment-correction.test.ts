@@ -48,6 +48,7 @@ async function setup() {
       seasons: JSON.stringify([
         { season: 1, episodeCount: 10, airYear: 2020 },
         { season: 2, episodeCount: 10, airYear: 2021 },
+        { season: 7, episodeCount: 10, airYear: 2026 },
       ]),
     })
     .returning("id")
@@ -210,5 +211,105 @@ describe("segment corrections keep approval provenance (#212)", () => {
     // The first approval is still revocable through the restore that points at it.
     await revoke(db, first.changeRequestId);
     expect((await state(db, associationId)).status).toBe("delisted");
+  });
+});
+
+describe("moving segments rechecks demand coverage (#228)", () => {
+  const now = new Date("2026-12-01T00:00:00Z");
+
+  async function catalogDemand(
+    db: Db,
+    mediaId: string,
+    season: number,
+    status: "fulfilled" | "open",
+  ) {
+    return db
+      .insertInto("demands")
+      .values({
+        media_id: mediaId,
+        season,
+        namespace_group: "catalog",
+        status,
+        not_found_count: 2,
+        next_eligible_at: new Date("2030-01-01T00:00:00Z"),
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+  }
+
+  async function demand(db: Db, id: string) {
+    return db
+      .selectFrom("demands")
+      .select(["status", "not_found_count", "next_eligible_at"])
+      .where("id", "=", id)
+      .executeTakeFirstOrThrow();
+  }
+
+  /** Douban 1001 is the only confirmed catalog association on season 1, whose demand is fulfilled. */
+  async function setupCoverage() {
+    const ctx = await setup();
+    await ctx.db
+      .insertInto("associations")
+      .values({
+        media_id: ctx.mediaId,
+        namespace: "tmdb",
+        native_id: "tv:228",
+        status: "confirmed",
+        is_external_id: true,
+      })
+      .execute();
+    await approve(ctx.db, ctx, { season: 1, episodeStart: 1, episodeEnd: 8 });
+    const season1 = await catalogDemand(ctx.db, ctx.mediaId, 1, "fulfilled");
+    const season7 = await catalogDemand(ctx.db, ctx.mediaId, 7, "open");
+    return { ...ctx, season1: season1.id, season7: season7.id };
+  }
+
+  function moveToSeason7(db: Db, associationId: string) {
+    return moveAssociationSegments(db, {
+      associationId,
+      fromSeason: 1,
+      toSeason: 7,
+      actorUserId: "reviewer",
+      reason: "season 7, not season 1",
+      now,
+    });
+  }
+
+  test("the season its only covering association left is explorable again", async () => {
+    const { db, associationId, season1, season7 } = await setupCoverage();
+
+    await moveToSeason7(db, associationId);
+
+    // Nothing was looked for and missed: open now, without another not-found round.
+    expect(await demand(db, season1)).toEqual({
+      status: "open",
+      not_found_count: 2,
+      next_eligible_at: now,
+    });
+    expect((await demand(db, season7)).status).toBe("fulfilled");
+  });
+
+  test("the season stays fulfilled while another association still covers it", async () => {
+    const { db, mediaId, associationId, season1 } = await setupCoverage();
+    const other = await db
+      .insertInto("associations")
+      .values({ media_id: mediaId, namespace: "douban", native_id: "2002", status: "confirmed" })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await db
+      .insertInto("segments")
+      .values({
+        association_id: other.id,
+        season: 1,
+        episode_start: 9,
+        episode_end: 10,
+        target_episode_start: 1,
+        baseline: "tmdb",
+      })
+      .execute();
+
+    await moveToSeason7(db, associationId);
+
+    expect((await demand(db, season1)).status).toBe("fulfilled");
   });
 });
