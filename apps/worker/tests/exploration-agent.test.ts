@@ -20,6 +20,7 @@ import {
   type ModelToolCall,
 } from "@media-ref/core";
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
+import { sql } from "kysely";
 import { afterEach, describe, expect, test } from "vite-plus/test";
 import { createBackgroundWorker } from "../src/index.ts";
 import { DOUBAN_API } from "@media-ref/core";
@@ -2320,5 +2321,325 @@ describe("Exploration agent: discover → judge → gate", () => {
         non_linear: false,
       },
     ]);
+  });
+
+  /**
+   * A TV media (TMDB-based when `tmdbSeason` is given, else Douban-based without a subject) with an
+   * open platform demand, a Tencent cover discovery does not find, and a model that plays `script`
+   * one call per turn, then marks every open namespace not found.
+   */
+  async function tencentCase(opts: {
+    title: string;
+    seasons: Array<{ season: number; episodeCount: number; airYear: number }>;
+    demandSeason: number;
+    tmdbSeason?: Array<{ episode_number: number; air_date: string | null }>;
+    cover: { cid: string; year: number; features: number };
+    script: Array<[string, ModelToolCall["arguments"]]>;
+  }) {
+    const testDb = await createTestDb();
+    handles.push(testDb);
+    const media = await testDb.writeDb
+      .insertInto("media")
+      .values({
+        type: "tv",
+        baseline: opts.tmdbSeason ? "tmdb" : "douban",
+        title: opts.title,
+        original_title: opts.title,
+        year: opts.seasons[0]!.airYear,
+        seasons: JSON.stringify(opts.seasons),
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    if (opts.tmdbSeason) {
+      await testDb.writeDb
+        .insertInto("associations")
+        .values({
+          status: "confirmed",
+          is_external_id: true,
+          media_id: media.id,
+          namespace: "tmdb",
+          native_id: "tv:991980",
+        })
+        .execute();
+    }
+    await testDb.writeDb
+      .insertInto("demands")
+      .values({
+        media_id: media.id,
+        season: opts.demandSeason,
+        namespace_group: "platform",
+        status: "open",
+        next_eligible_at: T0,
+        last_demanded_at: T0,
+      })
+      .execute();
+
+    const items =
+      opts.cover.features > 0
+        ? Array.from({ length: opts.cover.features }, (_, i) => ({
+            vid: `v_${opts.cover.cid}_${i + 1}`,
+            title: String(i + 1),
+            c_title_output: String(i + 1),
+            play_title: `第${i + 1}集`,
+            is_trailer: "0",
+          }))
+        : [{ vid: `v_${opts.cover.cid}_pv`, title: "预告", play_title: "预告片", is_trailer: "1" }];
+    const tencentPage = (item_datas: unknown[]) => ({
+      ret: 0,
+      msg: "",
+      data: { module_list_datas: [{ module_datas: [{ item_data_lists: { item_datas } }] }] },
+    });
+    const invokeModel = (request: ModelInvocationRequest): ModelInvocationResponse => {
+      const turn = request.messages.filter((m) => m.role === "assistant").length;
+      const step = opts.script[turn];
+      if (!step) return markAllNotFound(request);
+      return {
+        content: null,
+        toolCalls: [{ id: `call_${turn}`, name: step[0], arguments: step[1] }],
+        model: "test-model",
+      };
+    };
+    const outbound = createFakeOutboundClient({
+      fetchExternal(request) {
+        const url = new URL(request.url);
+        if (request.namespace === "tmdb" && url.pathname.endsWith("/tv/991980/season/1")) {
+          return jsonResponse(request.url, { season_number: 1, episodes: opts.tmdbSeason });
+        }
+        if (request.namespace === "tmdb" && url.pathname.endsWith("/tv/991980")) {
+          return jsonResponse(request.url, {
+            id: 991980,
+            name: opts.title,
+            original_name: opts.title,
+            seasons: opts.seasons.map((s) => ({
+              season_number: s.season,
+              episode_count: s.episodeCount,
+            })),
+            external_ids: {},
+          });
+        }
+        if (request.namespace === "trakt") return jsonResponse(request.url, []);
+        if (url.hostname === "api.so.360kan.com") {
+          return jsonResponse(request.url, { code: 0, data: { longData: { rows: [] } } });
+        }
+        if (url.hostname === "api.douban.com") {
+          return jsonResponse(request.url, { msg: "not_found", code: 5000 });
+        }
+        if (url.hostname === "search.youku.com") {
+          return jsonResponse(request.url, { message: "success", pageComponentList: [] });
+        }
+        if (url.hostname === "search.video.iqiyi.com") {
+          return jsonResponse(request.url, { code: "A00000", data: { code: 0, docinfos: [] } });
+        }
+        if (url.hostname === "pbaccess.video.qq.com") {
+          const body = JSON.parse(request.body ?? "{}") as { page_params?: { page_id?: string } };
+          return jsonResponse(
+            request.url,
+            body.page_params?.page_id === "detail_page_introduction"
+              ? tencentPage([
+                  {
+                    item_params: {
+                      title: opts.title,
+                      year: String(opts.cover.year),
+                      type: "2",
+                      type_name: "电视剧",
+                    },
+                  },
+                ])
+              : tencentPage(items.map((item_params) => ({ item_params }))),
+          );
+        }
+        throw new Error(`Unexpected outbound request: ${request.namespace} ${request.url}`);
+      },
+      invokeModel,
+    });
+    const emitted: JobQueueMessage[] = [];
+    const worker = createBackgroundWorker({
+      db: testDb.writeDb,
+      outbound,
+      queue: {
+        async send(message) {
+          emitted.push(message);
+        },
+      },
+      config: {
+        tmdb: { accessToken: "test-tmdb-token" },
+        enableDailyTmdbSync: false,
+        exploration: { dailyBudget: 10 },
+      },
+      now: () => T0,
+    });
+    await worker.scheduled(createScheduledController(T0));
+    // A Douban-based media without a subject also gets a catalog job: run the platform one.
+    const platformJob = await testDb.readDb
+      .selectFrom("background_jobs")
+      .select("id")
+      .where("job_type", "=", EXPLORATION_JOB_TYPE)
+      .where(sql<string>`payload->>'namespaceGroup'`, "=", "platform")
+      .executeTakeFirstOrThrow();
+    const exploreMsg = emitted.find((m) => m.jobId === platformJob.id)!;
+    await worker.queue(createQueueBatch([exploreMsg]));
+
+    /** What the conclusion tool answered at script turn `turn`. */
+    const toolResult = (turn: number) =>
+      JSON.parse(
+        outbound.modelRequests[turn + 1]!.messages.filter((m) => m.role === "tool").at(-1)!.content,
+      ) as Record<string, unknown>;
+    const changeRequests = await testDb.readDb
+      .selectFrom("change_requests")
+      .select(["native_id", "segments"])
+      .where("namespace", "=", "tencent")
+      .execute();
+    const job = await testDb.readDb
+      .selectFrom("background_jobs")
+      .select("result")
+      .where("id", "=", exploreMsg.jobId)
+      .executeTakeFirstOrThrow();
+    const tencentOutcome = (
+      job.result as { platformOutcomes: Array<{ namespace: string; status: string }> }
+    ).platformOutcomes.find((o) => o.namespace === "tencent");
+    return { outbound, toolResult, changeRequests, tencentOutcome };
+  }
+
+  const coverUrl = (cid: string) => `https://v.qq.com/x/cover/${cid}.html`;
+
+  test("an airing collection with fewer episodes than the season is submitted open-ended, not marked not found (#198 庶女)", async () => {
+    const cid = "mzc00200a8uyri7";
+    const { outbound, toolResult, changeRequests } = await tencentCase({
+      title: "庶女",
+      // Douban-based, no TMDB yet: whether season 1 still airs is unknown.
+      seasons: [{ season: 1, episodeCount: 24, airYear: 2026 }],
+      demandSeason: 1,
+      cover: { cid, year: 2026, features: 15 },
+      script: [
+        ["get_collection", { namespace: "tencent", id: coverUrl(cid) }],
+        [
+          "mark_not_found",
+          {
+            namespace: "tencent",
+            reason: "only 15 feature episodes, fewer than the 24 of the season",
+          },
+        ],
+        [
+          "submit_mapping",
+          {
+            namespace: "tencent",
+            canonicalId: cid,
+            segments: [{ season: 1, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1 }],
+          },
+        ],
+      ],
+    });
+    expect(outbound.modelRequests[0]!.messages[1]!.content).toContain('"lastAiredEpisode": null');
+    expect(toolResult(1)).toMatchObject({
+      ok: false,
+      error: "REQUESTED_SEASON_CANDIDATE_FITS",
+      candidates: [cid],
+    });
+    expect(toolResult(2)).toMatchObject({ ok: true });
+    expect(changeRequests).toEqual([
+      {
+        native_id: cid,
+        segments: [expect.objectContaining({ season: 1, episodeStart: 1, episodeEnd: null })],
+      },
+    ]);
+  });
+
+  test("a collection with no episodes before the premiere is submitted as the season, not marked not found (#198 古乐风华录)", async () => {
+    const cid = "mzc002001plkc0p";
+    const { toolResult, changeRequests } = await tencentCase({
+      title: "古乐风华录",
+      seasons: [{ season: 1, episodeCount: 40, airYear: 2026 }],
+      demandSeason: 1,
+      // Premieres after T0 (2026-11-24): lastAiredEpisode 0.
+      tmdbSeason: Array.from({ length: 40 }, (_, i) => ({
+        episode_number: i + 1,
+        air_date: i < 2 ? "2026-11-29" : null,
+      })),
+      cover: { cid, year: 2026, features: 0 },
+      script: [
+        ["get_collection", { namespace: "tencent", id: coverUrl(cid) }],
+        [
+          "mark_not_found",
+          { namespace: "tencent", reason: "zero feature episodes; scheduled to begin on 11-29" },
+        ],
+        ["submit_mapping", { namespace: "tencent", canonicalId: cid }],
+      ],
+    });
+    expect(toolResult(1)).toMatchObject({ ok: false, error: "REQUESTED_SEASON_CANDIDATE_FITS" });
+    expect(toolResult(2)).toMatchObject({ ok: true });
+    expect(changeRequests).toEqual([
+      {
+        native_id: cid,
+        segments: [expect.objectContaining({ season: 1, episodeStart: 1, episodeEnd: null })],
+      },
+    ]);
+  });
+
+  test("season 1 is submitted when a newer season exists, and season 2 does not take season 1's collection (#199 青之芦苇)", async () => {
+    const cid = "mzc00200aoashi1";
+    const seasons = [
+      { season: 1, episodeCount: 24, airYear: 2022 },
+      { season: 2, episodeCount: 24, airYear: 2026 },
+    ];
+    const cover = { cid, year: 2022, features: 24 };
+    const notSeason2: [string, ModelToolCall["arguments"]] = [
+      "mark_not_found",
+      { namespace: "tencent", reason: "only the 2022 first season, not the 2026 second season" },
+    ];
+    const first = await tencentCase({
+      title: "青之芦苇",
+      seasons,
+      demandSeason: 1,
+      cover,
+      script: [
+        ["get_collection", { namespace: "tencent", id: coverUrl(cid) }],
+        notSeason2,
+        ["submit_mapping", { namespace: "tencent", canonicalId: cid }],
+      ],
+    });
+    expect(first.toolResult(1)).toMatchObject({ ok: false, candidates: [cid] });
+    expect(first.changeRequests).toEqual([
+      {
+        native_id: cid,
+        segments: [expect.objectContaining({ season: 1, episodeStart: 1, episodeEnd: 24 })],
+      },
+    ]);
+
+    const second = await tencentCase({
+      title: "青之芦苇",
+      seasons,
+      demandSeason: 2,
+      cover,
+      script: [["get_collection", { namespace: "tencent", id: coverUrl(cid) }], notSeason2],
+    });
+    expect(second.toolResult(1)).toMatchObject({ ok: true });
+    expect(second.changeRequests).toEqual([]);
+    expect(second.tencentOutcome?.status).toBe("not_found");
+  });
+
+  test("a finished collection of another work, short of the season's episodes, is still rejected (#198)", async () => {
+    const cid = "mzc00200shortv1";
+    const { toolResult, changeRequests, tencentOutcome } = await tencentCase({
+      title: "庶女",
+      seasons: [{ season: 1, episodeCount: 24, airYear: 2019 }],
+      demandSeason: 1,
+      cover: { cid, year: 2019, features: 12 },
+      script: [
+        ["get_collection", { namespace: "tencent", id: coverUrl(cid) }],
+        [
+          "submit_mapping",
+          {
+            namespace: "tencent",
+            canonicalId: cid,
+            segments: [{ season: 1, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1 }],
+          },
+        ],
+        ["mark_not_found", { namespace: "tencent", reason: "a 12-episode short version" }],
+      ],
+    });
+    expect(toolResult(1)).toMatchObject({ ok: false, error: "SEGMENTS_OUTSIDE_COLLECTION" });
+    expect(toolResult(2)).toMatchObject({ ok: true });
+    expect(changeRequests).toEqual([]);
+    expect(tencentOutcome?.status).toBe("not_found");
   });
 });
