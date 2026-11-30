@@ -70,6 +70,7 @@ import {
 import { Skeleton } from "@media-ref/ui/components/skeleton";
 import { ConnectError } from "@connectrpc/connect";
 import { extractConnectErrorInfo } from "@media-ref/client";
+import { ApiKeyScope } from "@media-ref/client/internal";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table";
@@ -127,6 +128,7 @@ function ApiKeysPage() {
   const queryClient = useQueryClient();
 
   const isEmailVerified = user?.emailVerified ?? false;
+  const isReviewer = user?.role === "reviewer" || user?.role === "owner";
   const keysQuery = useQuery({ ...apiKeysQuery(), enabled: isEmailVerified });
   const usageQuery = useQuery({ ...apiUsageQuery(), enabled: isEmailVerified });
   const lastUsedMap = useMemo(
@@ -143,6 +145,7 @@ function ApiKeysPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState("");
   const [canSubmit, setCanSubmit] = useState(false);
+  const [canReview, setCanReview] = useState(false);
   const [expiresOption, setExpiresOption] = useState("90");
   const [creating, setCreating] = useState(false);
   const [newlyCreatedKey, setNewlyCreatedKey] = useState<{ name: string; secret: string } | null>(
@@ -292,7 +295,11 @@ function ApiKeysPage() {
           header: "权限",
           cell: (info) => (
             <span className="text-xs text-muted-foreground">
-              {info.getValue() ? "查询媒体、提交变更单" : "查询媒体"}
+              {[
+                "查询媒体",
+                ...(info.getValue() ? ["提交变更单"] : []),
+                ...(info.row.original.canReview ? ["审核接口"] : []),
+              ].join("、")}
             </span>
           ),
         }),
@@ -384,6 +391,7 @@ function ApiKeysPage() {
       const res = await browserClients().account.createApiKey({
         name,
         canSubmit,
+        ...(isReviewer && canReview ? { scopes: [ApiKeyScope.REVIEW] } : {}),
         ...(expiresOption === "never" ? {} : { expiresIn: Number(expiresOption) * DAY_SECONDS }),
       });
       setNewlyCreatedKey({ name: res.apiKey?.name ?? name, secret: res.key });
@@ -392,6 +400,7 @@ function ApiKeysPage() {
     if (!ok) return;
     setNewName("");
     setCanSubmit(false);
+    setCanReview(false);
     setExpiresOption("90");
     setCreateOpen(false);
   };
@@ -895,7 +904,12 @@ function ApiKeysPage() {
               />
             </Field>
 
-            <KeyPermissionsField canSubmit={canSubmit} onCanSubmitChange={setCanSubmit} />
+            <KeyPermissionsField
+              canSubmit={canSubmit}
+              onCanSubmitChange={setCanSubmit}
+              canReview={canReview}
+              {...(isReviewer ? { onCanReviewChange: setCanReview } : {})}
+            />
 
             <Field>
               <FieldLabel>有效期</FieldLabel>

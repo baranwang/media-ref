@@ -5,7 +5,8 @@ package mediaref.v1;
 import "mediaref/v1/types.proto";
 
 message ApiKeyPermissions {
-  // What the key may do with media: read, report invalidations, submit change requests.
+  // What the key may do with media: read, report invalidations, submit change requests, and (for
+  // reviewer and owner keys) call the internal reviewer RPCs.
   repeated ApiKeyAction media = 1;
 }
 
