@@ -1583,6 +1583,11 @@ async function runAgentSession(
         "or mark_not_found if you found no match. Only the conclusion tools are left.",
       ].join(" "),
     wrapUpRefusal: "No more searching: conclude with submit_mapping or mark_not_found.",
+    // A text-only turn mid-run used to end the job as transient and re-run it whole (~9% of jobs).
+    noDecisionNudge: () =>
+      `You stopped before concluding every namespace. End now by calling submit_mapping or mark_not_found for each namespace still open: ${open()
+        .map((t) => t.namespace)
+        .join(", ")}.`,
     conclude,
     done: () => open().length === 0,
   });

@@ -25,13 +25,17 @@
   },
   "vars": {
     // Demands explored per UTC day; EXPLORATION_DAILY_TOKEN_BUDGET still bounds model spend.
-    "EXPLORATION_DAILY_BUDGET": "2000",
+    "EXPLORATION_DAILY_BUDGET": "5000",
+    // Model tokens per UTC day across exploration and review, cache reads included. A demand
+    // takes ~66K, so this is a runaway guard (~6000 demands), not the working limit.
+    "EXPLORATION_DAILY_TOKEN_BUDGET": "400000000",
     // Exploration jobs per cron tick. Each queue message gets its own consumer invocation
     // (max_batch_size 1 below), so these run in parallel instead of one after another.
-    "EXPLORATION_BATCH_SIZE": "5",
+    // 3 per minute spreads platform traffic over the day; it caps exploration at ~4300 a day.
+    "EXPLORATION_BATCH_SIZE": "3",
     // Change requests the review agent reviews with a model per UTC day (ADR 0003). Beyond it they
     // wait for the next day; nothing is left for a person (CONSTITUTION.md).
-    "REVIEW_AGENT_DAILY_BUDGET": "200",
+    "REVIEW_AGENT_DAILY_BUDGET": "1000",
     "ENABLE_DAILY_TMDB_EXPORTS_SYNC": "false",
     // Exploration agent model: a magpie routing group, through HK (MAGPIE_GATEWAY_KEY secret).
     // Without that secret the worker falls back to AI Gateway (AI_GATEWAY_ID) over the AI binding.
