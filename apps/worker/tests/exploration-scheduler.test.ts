@@ -2242,6 +2242,70 @@ describe("Exploration scheduler (#28)", () => {
     });
   });
 
+  test("the exploration commit waits on a media merge before its demand, then follows the redirect (#187)", async () => {
+    const f = await reviewFixture();
+    const job = await f.schedule();
+    const handler = createExplorationJobHandler({
+      adapterRegistry: createTier3PlatformRegistry(),
+      executor: async () => ({
+        platformOutcomes: [{ namespace: "bilibili", status: "not_found" }],
+      }),
+    });
+    const outcome = await handler({ db: f.db, outbound: f.outbound, now: f.now, job });
+    if (outcome.status !== "completed" || !outcome.onCommit)
+      throw new Error("missing exploration commit");
+    const mediaId = (await f.read()).mediaId!;
+
+    // mergeMediaInTx's order: the media row FOR UPDATE, then its demands.
+    let releaseMerge!: () => void;
+    const mergeMayFinish = new Promise<void>((resolve) => (releaseMerge = resolve));
+    let mediaLocked!: () => void;
+    const mergeHoldsMedia = new Promise<void>((resolve) => (mediaLocked = resolve));
+    const merge = f.db.transaction().execute(async (trx) => {
+      await trx.selectFrom("media").select("id").where("id", "=", mediaId).forUpdate().execute();
+      mediaLocked();
+      await mergeMayFinish;
+      // NOWAIT: fails at once if the exploration commit already holds the demand.
+      const demands = await trx
+        .selectFrom("demands")
+        .select("id")
+        .where("media_id", "=", mediaId)
+        .forUpdate()
+        .noWait()
+        .execute();
+      // Like coalesceMediaDemandsInTx with no target demand: the demand moves, lease intact.
+      const target = await trx
+        .insertInto("media")
+        .values({ type: "tv", baseline: "tmdb", title: "Merge target" })
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      await trx
+        .updateTable("media")
+        .set({ merged_into_media_id: target.id })
+        .where("id", "=", mediaId)
+        .execute();
+      await trx
+        .updateTable("demands")
+        .set({ media_id: target.id })
+        .where("media_id", "=", mediaId)
+        .execute();
+      return { demands, targetId: target.id };
+    });
+    await mergeHoldsMedia;
+    const commit = f.db.transaction().execute((trx) => outcome.onCommit!(trx, job));
+    // Time for the commit to reach its first lock; the old order took the demand right away.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    releaseMerge();
+
+    const merged = await merge;
+    expect(merged.demands).toEqual([{ id: f.demand.id }]);
+    await commit;
+    // The commit records its platform checks on the media the merge redirected to.
+    const checks = await f.db.selectFrom("platform_checks").select("media_id").execute();
+    expect(checks.length).toBeGreaterThan(0);
+    expect(new Set(checks.map((row) => row.media_id))).toEqual(new Set([merged.targetId]));
+  });
+
   test("a delisted approval no longer keeps a demand waiting after rejection", async () => {
     const f = await reviewFixture();
     const first = await f.submit("ss1001");
