@@ -28,6 +28,7 @@ import { fetchSegmentEpisodeEvidence, withUnairedSeasons } from "./season-covera
 import { enqueueJob, type JobExecutionOutcome, type JobHandler } from "./jobs.ts";
 import {
   approveChangeRequestInTransaction,
+  changeRequestUnchangedInTx,
   EVIDENCE_CHECK_JOB_TYPE,
   getChangeRequestById,
   isUuid,
@@ -118,16 +119,22 @@ const MAX_PENDING_EVIDENCE_AGE_MS = 24 * 60 * 60_000;
 // Allow the initial evidence_check job plus one cron replacement before routing to review.
 const MAX_FAILED_EVIDENCE_JOBS = 2;
 
+/**
+ * When the request's current evidence check was asked for: its creation, or a later requeue (a
+ * media merge moving its segments, `evidence.evidenceRequeuedAt`). The deadline counts from it.
+ */
+const evidenceRequestedAt = sql<Date>`coalesce((change_requests.evidence->>'evidenceRequeuedAt')::timestamptz, change_requests.created_at)`;
+
 export async function enqueuePendingEvidenceChecks(db: Db, { now }: { now: Date }): Promise<void> {
   const cutoff = new Date(now.getTime() - MAX_PENDING_EVIDENCE_AGE_MS);
   await db.transaction().execute(async (trx) => {
     const requests = await trx
       .selectFrom("change_requests")
-      .select(["id", "created_at", "evidence"])
+      .select(["id", "evidence", evidenceRequestedAt.as("requested_at")])
       .where("status", "=", "pending_evidence")
       .where((eb) =>
         eb.or([
-          eb("created_at", "<", cutoff),
+          eb(evidenceRequestedAt, "<", cutoff),
           eb.not(
             eb.exists(
               eb
@@ -149,7 +156,7 @@ export async function enqueuePendingEvidenceChecks(db: Db, { now }: { now: Date 
       .skipLocked()
       .execute();
     for (const request of requests) {
-      if (request.created_at < cutoff) {
+      if (new Date(request.requested_at) < cutoff) {
         await markChangeRequestNeedsReviewInTx(trx, {
           changeRequestId: request.id,
           evidence: { ...request.evidence, evidenceTimedOutAt: now.toISOString() },
@@ -252,7 +259,39 @@ async function resolveAuthoritativeCatalogKey(
   return parsedTarget ? parsedTarget.canonicalKey : null;
 }
 
+/**
+ * Decides a request only if it still has the media and segments the check read. A media merge
+ * fences the checks of the requests it moves (#211, #213); this catches one it could not see, a
+ * check that read the request just before the merge. The request stays `pending_evidence` without an
+ * active check, and `enqueuePendingEvidenceChecks` queues a fresh one.
+ */
 export function createEvidenceCheckJobHandler(options: EvidenceCheckJobOptions = {}): JobHandler {
+  const check = createUnguardedEvidenceCheck(options);
+  return async (ctx) => {
+    const id = ctx.job.payload.changeRequestId;
+    const read =
+      typeof id === "string" && isUuid(id) ? await getChangeRequestById(ctx.db, id) : null;
+    const outcome = await check(ctx);
+    if (outcome.status !== "completed" || !outcome.onCommit || !read) return outcome;
+    const decide = outcome.onCommit;
+    return {
+      ...outcome,
+      async onCommit(trx, job) {
+        if (await changeRequestUnchangedInTx(trx, read)) {
+          await decide(trx, job);
+          return;
+        }
+        await trx
+          .updateTable("background_jobs")
+          .set({ result: JSON.stringify({ ...outcome.result, discarded: "changed_during_check" }) })
+          .where("id", "=", job.id)
+          .execute();
+      },
+    };
+  };
+}
+
+function createUnguardedEvidenceCheck(options: EvidenceCheckJobOptions): JobHandler {
   const adapterRegistry = options.adapterRegistry ?? createDefaultAdapterRegistry();
 
   return async (ctx): Promise<JobExecutionOutcome> => {

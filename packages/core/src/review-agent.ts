@@ -72,6 +72,7 @@ import { MAX_LEAD_NOTES_LENGTH, recordLead } from "./leads.ts";
 import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
 import {
   approveChangeRequestInTransaction,
+  changeRequestUnchangedInTx,
   getChangeRequestById,
   isUuid,
   MediaServiceError,
@@ -632,6 +633,8 @@ function requestPayload(
     catalog: evidence.catalog ?? null,
     collection: evidence.collection ?? null,
     status: cr.status,
+    // Moved here by a media merge: whether its segments were moved off the merged entry's own season 1.
+    ...(evidence.mediaMerge ? { mediaMerge: evidence.mediaMerge } : {}),
     ...(comments.length > 0
       ? {
           comments: comments.map((c) => ({
@@ -1135,8 +1138,28 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
     for (const m of unreviewable) {
       outcomes.set(m.cr.id, { verdict: "reject", fallback: m.reason });
     }
-    const rejectUnreviewable = async (trx: Transaction<Database>) => {
+    // Requests that changed since this session read them (a media merge moved their segments,
+    // #211, #213): locked, and left as they are; `enqueuePendingReviews` queues their next review.
+    const changedSinceRead = async (trx: Transaction<Database>): Promise<Set<string>> => {
+      const changed = new Set<string>();
+      for (const m of group) {
+        if (await changeRequestUnchangedInTx(trx, m.cr)) continue;
+        changed.add(m.cr.id);
+        outcomes.set(m.cr.id, { verdict: null, fallback: "changed_during_review" });
+      }
+      if (changed.size > 0) {
+        // The fenced job row was written before onCommit; record what actually took effect.
+        await trx
+          .updateTable("background_jobs")
+          .set({ result: JSON.stringify(result()) })
+          .where("id", "=", ctx.job.id)
+          .execute();
+      }
+      return changed;
+    };
+    const rejectUnreviewable = async (trx: Transaction<Database>, changed: ReadonlySet<string>) => {
       for (const m of unreviewable) {
+        if (changed.has(m.cr.id)) continue;
         const reviewAgent: JsonObject = {
           verdict: "reject",
           concluded: null,
@@ -1166,7 +1189,13 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
     const reviewable = group.filter((m) => !outcomes.has(m.cr.id)).slice(0, MAX_REVIEW_GROUP);
     if (reviewable.length === 0) {
       await ensureReviewAgentUser(ctx.db);
-      return { status: "completed", result: result(), onCommit: rejectUnreviewable };
+      return {
+        status: "completed",
+        result: result(),
+        async onCommit(trx) {
+          await rejectUnreviewable(trx, await changedSinceRead(trx));
+        },
+      };
     }
 
     const leaseLeftMs = ctx.job.leaseExpiresAt
@@ -1481,6 +1510,7 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
         status: "completed",
         result: result(),
         async onCommit(trx) {
+          if ((await changedSinceRead(trx)).size > 0) return;
           if (verdict === "keep") {
             await keepInTx(trx, cr, { ...evidence, reviewAgent }, ctx.now);
             await reply(trx, member, reviewAgent);
@@ -1600,6 +1630,7 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
     }
 
     const applies = decisions.map(({ member, concluded, correction, fallback, endorsed }) => {
+      const id = member.cr.id;
       const record = recordFor(member);
       const memberCr = member.cr;
       const memberEvidence = memberCr.evidence ?? {};
@@ -1637,7 +1668,7 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
         }
       };
 
-      return async (trx: Transaction<Database>) => {
+      const apply = async (trx: Transaction<Database>) => {
         if (rejected) {
           await sql`savepoint sp_review_agent_correct`.execute(trx);
           if (!(await claimCorrectionInTx(trx, memberCr))) {
@@ -1700,15 +1731,17 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
         }
         await reply(trx, member, reviewAgent);
       };
+      return { id, apply };
     });
 
     return {
       status: "completed",
       result: result(),
       async onCommit(trx) {
-        await rejectUnreviewable(trx);
-        for (const apply of applies) {
-          await apply(trx);
+        const changed = await changedSinceRead(trx);
+        await rejectUnreviewable(trx, changed);
+        for (const { id, apply } of applies) {
+          if (!changed.has(id)) await apply(trx);
         }
       },
     };

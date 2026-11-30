@@ -61,7 +61,7 @@ import {
 } from "./demands.ts";
 import { backfillMissingExternalIdsInTx } from "./external-ids.ts";
 export { backfillMissingExternalIdsInTx } from "./external-ids.ts";
-import { enqueueJob } from "./jobs.ts";
+import { enqueueJob, EVIDENCE_CHECK_JOB_TYPE } from "./jobs.ts";
 import { MAX_LEAD_VARIANT_DESCRIPTION_LENGTH } from "./leads.ts";
 import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
 import type { OutboundClient } from "./outbound.ts";
@@ -70,7 +70,7 @@ import { type TmdbGateway, type TmdbGatewayConfig, type TmdbMediaFetchResult } f
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export const EVIDENCE_CHECK_JOB_TYPE = "evidence_check";
+export { EVIDENCE_CHECK_JOB_TYPE };
 export const TIER1_MANUAL_REVIEW_REASON = "adapter_tier_1_manual_review";
 
 export type AssociationNamespace = AssociationNamespaceRow;
@@ -1298,6 +1298,32 @@ export async function createChangeRequest(
   });
 
   return toChangeRequestRecord(inserted);
+}
+
+/**
+ * Whether a change request still says what a job read before deciding it: the same media and
+ * segments. Status alone can't tell: a media merge moves a request's segments onto another season
+ * and sends it back through evidence (#211, #213), and it can be in the status the job read again
+ * before the job commits. A decision on the old coordinates must not land on the new ones. Locks the
+ * row until the transaction ends; call it in the deciding transaction, after the job row.
+ */
+export async function changeRequestUnchangedInTx(
+  trx: Transaction<Database>,
+  read: Pick<ChangeRequestRecord, "id" | "mediaId" | "segments">,
+): Promise<boolean> {
+  const locked = await trx
+    .selectFrom("change_requests")
+    .select("id")
+    .where("id", "=", read.id)
+    .forUpdate()
+    .executeTakeFirst();
+  if (!locked) return false;
+  const current = await getChangeRequestById(trx, read.id);
+  return (
+    current !== null &&
+    current.mediaId === read.mediaId &&
+    JSON.stringify(current.segments) === JSON.stringify(read.segments)
+  );
 }
 
 export async function getChangeRequestById(

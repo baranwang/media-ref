@@ -27,14 +27,22 @@ import {
 } from "./demands.ts";
 import { backfillMissingExternalIdsInTx } from "./external-ids.ts";
 import {
-  catalogEntrySeasonInTarget,
   parseMediaSeasonsJson,
+  placeCatalogEntrySeason,
   preferSourceAssociation,
+  rebaseCatalogEntrySegments,
+  requestedCatalogEntrySeason,
   retainedTargetVariantSegments,
   resolveCanonicalMediaIdInTx,
   verifyAutoMergeEligibilityInTx,
+  type CatalogEntrySeasonPlacement,
 } from "./duplicate-merge-policy.ts";
-import { enqueueJob, type BackgroundJob, type JobHandler } from "./jobs.ts";
+import {
+  enqueueJob,
+  EVIDENCE_CHECK_JOB_TYPE,
+  type BackgroundJob,
+  type JobHandler,
+} from "./jobs.ts";
 import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
 import type { OutboundClient } from "./outbound.ts";
 import {
@@ -156,7 +164,9 @@ export type MediaSyncErrorCode =
   | "MERGE_SELF_NOT_ALLOWED"
   | "SEGMENT_OVERLAP"
   | "MERGE_CYCLE"
-  | "MEDIA_ALREADY_MERGED";
+  | "MEDIA_ALREADY_MERGED"
+  | "INVALID_TARGET_SEASON"
+  | "TARGET_SEASON_NOT_APPLICABLE";
 
 export class MediaSyncError extends Error {
   readonly code: MediaSyncErrorCode;
@@ -243,6 +253,11 @@ export interface MergeMediaInput {
   targetMediaId: string;
   actorUserId: string | null;
   reason?: string | null;
+  /**
+   * The target season a reviewer confirmed for a Douban/Bangumi entry's own season 1 (#211). It
+   * must already be in the target's season structure; it overrides the automatic placement.
+   */
+  targetSeason?: number | null;
   now?: Date;
 }
 
@@ -255,6 +270,10 @@ export interface MergeMediaResult {
   flaggedSegmentCount: number;
   resolvedAlertCount: number;
   alreadyMerged: boolean;
+  /** The target season the source's own season 1 moved onto, or null when it didn't move. */
+  reassignedSeason: number | null;
+  /** Unresolved change requests moved from the source whose segments are in its own season 1. */
+  migratedChangeRequestCount: number;
 }
 
 export interface SwitchMediaBaselineInput {
@@ -1778,6 +1797,193 @@ async function coalesceMediaDemandsInTx(
   }
 }
 
+/**
+ * Unresolved change requests on the source still speak in the source's own coordinates: a
+ * Douban/Bangumi entry's season 1. When the merge places that season on a target season, their
+ * segments move with it (#213); when it doesn't, they keep the source's coordinates and say so in
+ * `evidence.mediaMerge`, so nobody reads them as the target's season 1. Runs before the requests
+ * are moved, so requests that already belonged to the target are untouched.
+ *
+ * A same-baseline target (two Douban entries) still moves them when the placement is another
+ * season: a shared baseline is not a shared season. A `needs_review` request whose segments moved
+ * goes back to `pending_evidence` with a fresh evidence check: its cached catalog evidence is the
+ * merged entry's (its seasons, its namespace), and the review agent must judge the new segments
+ * against the target's catalog, which the check fetches from the request's media. A check
+ * already running on a moved request read it before the merge: it is fenced off and runs again.
+ */
+/**
+ * Puts the active `evidence_check` jobs of these change requests back in the queue under a new
+ * lease generation. A check already running read the request before the caller rewrote it, and
+ * `completeJobWithFencing` now discards its result; the job runs again on the request as it is.
+ */
+async function supersedeEvidenceChecksInTx(
+  trx: Transaction<Database>,
+  changeRequestIds: readonly string[],
+  now: Date,
+): Promise<void> {
+  if (changeRequestIds.length === 0) return;
+  await trx
+    .updateTable("background_jobs")
+    .set({
+      status: "pending",
+      lease_generation: sql<number>`lease_generation + 1`,
+      // The discarded run is not an attempt: refunded, so a check on its last attempt still runs.
+      attempts: sql<number>`greatest(attempts - 1, 0)`,
+      leased_at: null,
+      lease_expires_at: null,
+      run_after: now,
+      updated_at: now,
+    })
+    .where("job_type", "=", EVIDENCE_CHECK_JOB_TYPE)
+    .where(
+      "dedupe_key",
+      "in",
+      changeRequestIds.map((id) => `${EVIDENCE_CHECK_JOB_TYPE}:${id}`),
+    )
+    .where("status", "=", "leased")
+    .execute();
+}
+
+interface RebaseMigratedChangeRequestsInput {
+  sourceMediaId: string;
+  sourceBaseline: BaselineSource | null;
+  targetMediaId: string;
+  targetBaseline: BaselineSource | null;
+  placement: CatalogEntrySeasonPlacement | null;
+  actorUserId: string | null;
+  now: Date;
+}
+
+/** The source baseline whose season-1 requests the merge rewrites, or null when it rewrites none. */
+function rebasedSourceBaseline(input: RebaseMigratedChangeRequestsInput): BaselineSource | null {
+  const { sourceBaseline, targetBaseline, placement } = input;
+  if (sourceBaseline !== "douban" && sourceBaseline !== "bangumi") return null;
+  if (sourceBaseline === targetBaseline && (placement === null || placement.season === 1)) {
+    // Same baseline and the same season: the requests' coordinates are already the target's.
+    return null;
+  }
+  return sourceBaseline;
+}
+
+const inSeason1Of = (
+  segments: readonly { season: number; baseline: string }[] | null,
+  baseline: BaselineSource,
+) => (segments ?? []).some((s) => s.season === 1 && s.baseline === baseline);
+
+/**
+ * Fences the evidence checks of the requests `rebaseMigratedChangeRequestsInTx` will rewrite. Call
+ * it before the merge writes any change request row (the variant remap included): a job's commit
+ * takes its job row and then the request row, so the merge takes them in that order too.
+ */
+async function fenceMigratedEvidenceChecksInTx(
+  trx: Transaction<Database>,
+  input: RebaseMigratedChangeRequestsInput,
+): Promise<void> {
+  const baseline = rebasedSourceBaseline(input);
+  if (!baseline) return;
+  const requests = await trx
+    .selectFrom("change_requests")
+    .select(["id", "segments"])
+    .where("media_id", "=", input.sourceMediaId)
+    .where("status", "in", ["pending_evidence", "needs_review"])
+    .execute();
+  await supersedeEvidenceChecksInTx(
+    trx,
+    requests.filter((r) => inSeason1Of(r.segments, baseline)).map((r) => r.id),
+    input.now,
+  );
+}
+
+async function rebaseMigratedChangeRequestsInTx(
+  trx: Transaction<Database>,
+  input: RebaseMigratedChangeRequestsInput,
+): Promise<number> {
+  const { targetBaseline, placement } = input;
+  const sourceBaseline = rebasedSourceBaseline(input);
+  if (!sourceBaseline) return 0;
+
+  // Their evidence checks were fenced before the merge wrote any request row. One that turned up
+  // since and runs on the pre-merge request is discarded at commit by the evidence check itself.
+  const requests = (
+    await trx
+      .selectFrom("change_requests")
+      .select(["id", "status", "segments", "evidence"])
+      .where("media_id", "=", input.sourceMediaId)
+      .where("status", "in", ["pending_evidence", "needs_review"])
+      .forUpdate()
+      .execute()
+  ).filter((r) => inSeason1Of(r.segments, sourceBaseline));
+
+  let count = 0;
+  for (const request of requests) {
+    const segments = request.segments ?? [];
+
+    const rebased =
+      placement && targetBaseline
+        ? rebaseCatalogEntrySegments(segments, sourceBaseline, placement.season, targetBaseline)
+        : null;
+    const recheckEvidence = rebased !== null && request.status === "needs_review";
+    const mediaMerge: JsonObject = {
+      sourceMediaId: input.sourceMediaId,
+      targetMediaId: input.targetMediaId,
+      mergedAt: input.now.toISOString(),
+      actorUserId: input.actorUserId,
+      sourceBaseline,
+      targetBaseline,
+      seasonReassigned: rebased !== null,
+      ...(rebased && placement
+        ? {
+            season: placement.season,
+            rule: placement.rule,
+            previousSegments: segments,
+            note:
+              sourceBaseline === targetBaseline
+                ? `Segments moved from the merged ${sourceBaseline} entry's own season 1 onto season ${placement.season} of the target, which uses the same ${targetBaseline} baseline: the shared baseline does not make the entry the target's season 1.`
+                : `Segments moved from the merged ${sourceBaseline} entry's own season 1 onto season ${placement.season} of the target's ${targetBaseline} baseline.`,
+            ...(recheckEvidence
+              ? {
+                  evidenceRechecked: true,
+                  previousStatus: request.status,
+                }
+              : {}),
+          }
+        : {
+            note: `Segments are still in the merged ${sourceBaseline} entry's own coordinates (its season 1), not the target's season 1: the merge could not place that entry on a target season.`,
+          }),
+    };
+
+    // The merged entry's catalog evidence no longer describes the request's coordinates.
+    const { catalog: _staleCatalog, ...keptEvidence } = request.evidence ?? {};
+    const evidence: JsonObject = recheckEvidence
+      ? { ...keptEvidence, mediaMerge, evidenceRequeuedAt: input.now.toISOString() }
+      : { ...request.evidence, mediaMerge };
+
+    await trx
+      .updateTable("change_requests")
+      .set({
+        ...(rebased ? { segments: JSON.stringify(rebased) } : {}),
+        ...(recheckEvidence
+          ? { status: "pending_evidence", conflict_reason: null, decision_reason: null }
+          : {}),
+        evidence: JSON.stringify(evidence),
+        updated_at: input.now,
+      })
+      .where("id", "=", request.id)
+      .execute();
+    // A check that read the request before the merge was fenced above: a fresh one reads it now.
+    if (recheckEvidence || request.status === "pending_evidence") {
+      await enqueueJob(trx, {
+        jobType: EVIDENCE_CHECK_JOB_TYPE,
+        payload: { changeRequestId: request.id },
+        dedupeKey: `${EVIDENCE_CHECK_JOB_TYPE}:${request.id}`,
+        runAfter: input.now,
+      });
+    }
+    count += 1;
+  }
+  return count;
+}
+
 export async function mergeMediaInTx(
   trx: Transaction<Database>,
   input: MergeMediaInput,
@@ -1792,6 +1998,15 @@ export async function mergeMediaInTx(
 
   if (input.sourceMediaId === input.targetMediaId) {
     throw new MediaSyncError("MERGE_SELF_NOT_ALLOWED", 400, "Cannot merge a media into itself");
+  }
+
+  const requestedSeason = input.targetSeason ?? null;
+  if (requestedSeason !== null && (!Number.isInteger(requestedSeason) || requestedSeason < 0)) {
+    throw new MediaSyncError(
+      "INVALID_TARGET_SEASON",
+      400,
+      "targetSeason must be a non-negative integer",
+    );
   }
 
   const now = input.now ?? new Date();
@@ -1847,6 +2062,8 @@ export async function mergeMediaInTx(
         flaggedSegmentCount: 0,
         resolvedAlertCount: 0,
         alreadyMerged: true,
+        reassignedSeason: null,
+        migratedChangeRequestCount: 0,
       };
     }
 
@@ -1856,6 +2073,49 @@ export async function mergeMediaInTx(
       `Source media ${source.id} is already merged into ${source.merged_into_media_id}`,
     );
   }
+
+  // A single-season Douban/Bangumi media's own season 1 is one season of the target (#201, #211).
+  const seasonRows = await trx
+    .selectFrom("media")
+    .select(["id", "seasons"])
+    .where("id", "in", [source.id, canonicalTarget.id])
+    .execute();
+  const seasonsOf = (id: string) =>
+    parseMediaSeasonsJson(seasonRows.find((row) => row.id === id)?.seasons);
+  const sourceSide = { baseline: source.baseline, seasons: seasonsOf(source.id) };
+  const targetSide = { baseline: canonicalTarget.baseline, seasons: seasonsOf(canonicalTarget.id) };
+  let placement: CatalogEntrySeasonPlacement | null;
+  if (requestedSeason !== null) {
+    const requested = requestedCatalogEntrySeason(sourceSide, targetSide, requestedSeason);
+    if (!requested.ok) {
+      throw requested.reason === "season_not_in_target"
+        ? new MediaSyncError(
+            "INVALID_TARGET_SEASON",
+            400,
+            `Target media ${canonicalTarget.id} has no season ${requestedSeason}`,
+          )
+        : new MediaSyncError(
+            "TARGET_SEASON_NOT_APPLICABLE",
+            409,
+            "targetSeason applies only to media built from one Douban/Bangumi entry (its own season 1) merging into media with a baseline",
+          );
+    }
+    placement = requested.placement;
+  } else {
+    placement = placeCatalogEntrySeason(sourceSide, targetSide);
+  }
+
+  // Job rows before request rows, like an evidence check's commit: before any request is written.
+  const rebaseInput: RebaseMigratedChangeRequestsInput = {
+    sourceMediaId: source.id,
+    sourceBaseline: source.baseline,
+    targetMediaId: canonicalTarget.id,
+    targetBaseline: canonicalTarget.baseline,
+    placement,
+    actorUserId: input.actorUserId,
+    now,
+  };
+  await fenceMigratedEvidenceChecksInTx(trx, rebaseInput);
 
   // 1. Mark source redirected to canonicalTarget and flatten any chains pointing to source
   await trx
@@ -1910,18 +2170,7 @@ export async function mergeMediaInTx(
     }
   }
 
-  // A single-season Douban/Bangumi media's own season 1 is one season of the target (#201).
-  const seasonRows = await trx
-    .selectFrom("media")
-    .select(["id", "seasons"])
-    .where("id", "in", [source.id, canonicalTarget.id])
-    .execute();
-  const seasonsOf = (id: string) =>
-    parseMediaSeasonsJson(seasonRows.find((row) => row.id === id)?.seasons);
-  const entrySeason = catalogEntrySeasonInTarget(
-    { baseline: source.baseline, seasons: seasonsOf(source.id) },
-    { baseline: canonicalTarget.baseline, seasons: seasonsOf(canonicalTarget.id) },
-  );
+  const entrySeason = placement?.season ?? null;
   if (entrySeason !== null) {
     await trx
       .updateTable("segments")
@@ -2209,6 +2458,8 @@ export async function mergeMediaInTx(
     }
   }
 
+  const migratedChangeRequestCount = await rebaseMigratedChangeRequestsInTx(trx, rebaseInput);
+
   await trx
     .updateTable("change_requests")
     .set({ media_id: canonicalTarget.id, updated_at: now })
@@ -2394,6 +2645,8 @@ export async function mergeMediaInTx(
     flaggedSegmentCount,
     resolvedAlertCount: resolvedMissingAlerts.length + resolvedPairwiseConflictAlerts.length,
     alreadyMerged: false,
+    reassignedSeason: entrySeason,
+    migratedChangeRequestCount,
   };
 }
 

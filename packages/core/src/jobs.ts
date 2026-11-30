@@ -218,6 +218,7 @@ export async function startLeasedJob(
   return row ? mapJobRow(row) : null;
 }
 
+export const EVIDENCE_CHECK_JOB_TYPE = "evidence_check";
 export const SEED_EVIDENCE_CHECK_JOB_TYPE = "seed_evidence_check";
 
 export async function enqueueJob(

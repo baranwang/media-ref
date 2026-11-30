@@ -36,7 +36,11 @@ afterEach(async () => {
 });
 
 async function setup(
-  options: { season7EpisodeCount?: number; bayAreaEpisodeEnd?: number | null } = {},
+  options: {
+    season7EpisodeCount?: number;
+    season6AirYear?: number;
+    bayAreaEpisodeEnd?: number | null;
+  } = {},
 ) {
   const testDb = await createTestDb();
   handles.push(testDb);
@@ -76,7 +80,9 @@ async function setup(
   const seasons = PARENT_SEASONS.map((s) =>
     s.season === 7 && options.season7EpisodeCount !== undefined
       ? { ...s, episodeCount: options.season7EpisodeCount }
-      : s,
+      : s.season === 6 && options.season6AirYear !== undefined
+        ? { ...s, airYear: options.season6AirYear }
+        : s,
   );
   const parent = await db
     .insertInto("media")
@@ -358,7 +364,12 @@ describe("ReviewerService.MoveAssociationSegments (#212)", () => {
   });
 
   test("keeps the flag when the season lists fewer episodes than the segment covers", async () => {
-    const { db, bayArea, reviewerRpc, parentId } = await setup({ season7EpisodeCount: 6 });
+    // Fewer TMDB episodes alone would let the merge place it (#211): a second 2025 season keeps
+    // it on its own season 1, for the reviewer to move.
+    const { db, bayArea, reviewerRpc, parentId } = await setup({
+      season7EpisodeCount: 6,
+      season6AirYear: 2025,
+    });
 
     const moved = await reviewerRpc.reviewer.moveAssociationSegments({
       associationId: bayArea,

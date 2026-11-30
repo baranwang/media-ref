@@ -7,6 +7,8 @@ import {
   createChangeRequest,
   createChangeRequestComment,
   createReviewAgentJobHandler,
+  createEvidenceCheckJobHandler,
+  claimDueJobs,
   completeJobWithFencing,
   getJobById,
   createDefaultAdapterRegistry,
@@ -711,6 +713,115 @@ describe("review agent (#75)", () => {
       result: { changeRequestId: id, verdict: "approve" },
     });
     expect(requestCount(outbound.modelRequests[0]!)).toBe(1);
+  });
+
+  test("a session whose request a media merge moved to another season meanwhile decides nothing (#211, #213)", async () => {
+    const { testDb, worker, emitted, submit, tick, changeRequest, outbound } = track(
+      await setup(approvesLikeLinglong),
+    );
+    const db = testDb.writeDb;
+    const id = await submit();
+    await tick(); // Evidence: needs_review, its review queued.
+    emitted.length = 0;
+    await worker.scheduled(createScheduledController(T0));
+    const message = emitted.find((m) => m.jobType === "review_agent")!;
+    const job = (await getJobById(db, message.jobId))!;
+    const handler = createReviewAgentJobHandler({
+      dailyBudget: 10,
+      tmdbConfig: { accessToken: "fixture" },
+    });
+    const outcome = await handler({ db, outbound, job, now: T0 });
+    if (outcome.status !== "completed" || !outcome.onCommit)
+      throw new Error("expected a review decision");
+    expect(outcome.result).toMatchObject({ changeRequestId: id, verdict: "approve" });
+
+    // Meanwhile a merge moved the request onto season 2 and its fresh evidence check sent it
+    // back to needs_review: still the status the session read, but not the request it judged.
+    const before = await changeRequest(id);
+    const moved = (before.segments ?? []).map((s) => ({
+      ...s,
+      season: 2,
+    }));
+    await db
+      .updateTable("change_requests")
+      .set({ segments: JSON.stringify(moved), evidence: JSON.stringify({ refreshed: true }) })
+      .where("id", "=", id)
+      .execute();
+
+    const commit = await completeJobWithFencing(db, {
+      jobId: job.id,
+      leaseGeneration: job.leaseGeneration,
+      result: outcome.result,
+      onCommit: outcome.onCommit,
+      now: T0,
+    });
+    expect(commit.applied).toBe(true);
+    const after = await changeRequest(id);
+    expect(after).toMatchObject({
+      status: "needs_review",
+      reviewer_user_id: null,
+      evidence: { refreshed: true },
+    });
+    expect(after.segments).toEqual(moved);
+    expect(after.evidence).not.toHaveProperty("reviewAgent");
+    expect(
+      await db
+        .selectFrom("associations")
+        .select("id")
+        .where("namespace", "=", "bilibili")
+        .execute(),
+    ).toEqual([]);
+    expect((await getJobById(db, job.id))!.result).toMatchObject({
+      changeRequestId: id,
+      verdict: null,
+      fallback: "changed_during_review",
+    });
+    // The cron queues its next review, on the request as it is now.
+    expect(await enqueuePendingReviews(db, { now: T0 })).toBe(1);
+  });
+
+  test("an evidence check whose request a media merge moved while it ran decides nothing (#211, #213)", async () => {
+    const { testDb, submit, changeRequest, outbound } = track(await setup(approvesLikeLinglong));
+    const db = testDb.writeDb;
+    const id = await submit();
+    const [job] = await claimDueJobs(db, {
+      now: T0,
+      batchSize: 1,
+      leaseDurationMs: 5 * 60_000,
+      jobTypes: ["evidence_check"],
+    });
+    const handler = createEvidenceCheckJobHandler({
+      adapterRegistry: createDefaultAdapterRegistry(),
+      tmdbConfig: { accessToken: "test-tmdb-token" },
+    });
+    const outcome = await handler({ db, outbound, job: job!, now: T0 });
+    if (outcome.status !== "completed" || !outcome.onCommit)
+      throw new Error("expected an evidence decision");
+
+    // A merge the check's job fence missed moved the request onto season 2 meanwhile.
+    const before = await changeRequest(id);
+    const moved = (before.segments ?? []).map((s) => ({ ...s, season: 2 }));
+    await db
+      .updateTable("change_requests")
+      .set({ segments: JSON.stringify(moved) })
+      .where("id", "=", id)
+      .execute();
+
+    const commit = await completeJobWithFencing(db, {
+      jobId: job!.id,
+      leaseGeneration: job!.leaseGeneration,
+      result: outcome.result,
+      onCommit: outcome.onCommit,
+      now: T0,
+    });
+    expect(commit.applied).toBe(true);
+    const after = await changeRequest(id);
+    expect(after.status).toBe("pending_evidence");
+    expect(after.segments).toEqual(moved);
+    expect(after.evidence).toEqual(before.evidence);
+    expect((await getJobById(db, job!.id))!.result).toMatchObject({
+      discarded: "changed_during_check",
+    });
   });
 
   test("死侍2: a movie has no season to correct, so the session approves its year conflict with the collection alone", async () => {

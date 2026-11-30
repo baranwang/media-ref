@@ -210,6 +210,7 @@ export const reviewerServiceImpl: ServiceImpl<typeof internalProto.ReviewerServi
         targetMediaId,
         actorUserId: reviewer.userId,
         reason: req.reason ?? null,
+        targetSeason: req.targetSeason ?? null,
         now: runtime.now(),
       });
 
@@ -222,6 +223,8 @@ export const reviewerServiceImpl: ServiceImpl<typeof internalProto.ReviewerServi
         flaggedSegmentCount: result.flaggedSegmentCount,
         resolvedAlertCount: result.resolvedAlertCount,
         alreadyMerged: result.alreadyMerged,
+        ...(result.reassignedSeason !== null ? { reassignedSeason: result.reassignedSeason } : {}),
+        migratedChangeRequestCount: result.migratedChangeRequestCount,
       });
     } catch (error) {
       rethrowDomainError(error);
