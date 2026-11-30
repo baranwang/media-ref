@@ -9,6 +9,13 @@ export const DEFAULT_API_BASE_URL = "https://api.mediaref.org";
 export const DEFAULT_WEBSITE_URL = "https://mediaref.org";
 export const DEFAULT_EMAIL_FROM = "noreply@mediaref.org";
 
+// Better Auth keeps the OAuth state row in `verification` for 10 minutes but signs the
+// `state` cookie with only a 5-minute Max-Age, so a user who lingers on the provider's
+// consent page for 5-10 minutes comes back with the row present and the cookie gone,
+// and the callback fails with "State not persisted correctly". Align the cookie with
+// the row so both checks expire together; the cookie check itself stays on.
+export const OAUTH_STATE_TTL_SECONDS = 10 * 60;
+
 export interface AuthConfig {
   baseUrl?: string;
   authSecret?: string;
@@ -188,6 +195,11 @@ export function createAuth(deps: AuthDeps) {
       ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] },
       database: {
         validateSchema: false,
+      },
+      cookies: {
+        state: {
+          attributes: { maxAge: OAUTH_STATE_TTL_SECONDS },
+        },
       },
       ...(cookieDomain
         ? {
