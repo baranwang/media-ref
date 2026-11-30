@@ -2802,10 +2802,12 @@ export async function revokeChangeRequestInTx(
       "restored_from_revision_id",
       "status",
       "variant_id",
+      "segments",
     ]);
   const current = await revisions.orderBy("revision_number", "desc").limit(1).executeTakeFirst();
 
-  // A restore is owned by the revoked request; its effective approval remains the original row.
+  // A restore is owned by the revoked request, and a segment correction by no request; for both
+  // the effective approval remains the original row their restored_from_revision_id points at.
   const approvalFor = (revision: NonNullable<typeof current>) =>
     trx
       .selectFrom("association_revisions as origin")
@@ -2830,12 +2832,18 @@ export async function revokeChangeRequestInTx(
     (await revisions
       .where("revision_number", "=", original.revision_number - 1)
       .executeTakeFirst());
-  const restore =
+  // Restore what the preceding revision held, so a later segment correction is kept; it still
+  // has to trace back to an approval.
+  const restoreOrigin =
     previous?.status === "confirmed"
       ? await approvalFor(previous)
           .where("owner.id", "!=", cr.id)
-          .select(["origin.id", "origin.variant_id", "origin.segments"])
+          .select("origin.id")
           .executeTakeFirst()
+      : null;
+  const restore =
+    previous && restoreOrigin
+      ? { id: restoreOrigin.id, variant_id: previous.variant_id, segments: previous.segments }
       : null;
   const variantIds = new Set([current?.variant_id, restore?.variant_id].filter((id) => id != null));
   for (const variantId of [...variantIds].sort()) {

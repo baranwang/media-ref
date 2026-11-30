@@ -389,6 +389,13 @@ export {
   type VerifyAndAutoMergeWithCatalogInput,
 } from "./duplicate-merge.ts";
 export {
+  moveAssociationSegments,
+  SegmentCorrectionError,
+  type MoveAssociationSegmentsInput,
+  type MoveAssociationSegmentsResult,
+  type SegmentCorrectionErrorCode,
+} from "./segment-correction.ts";
+export {
   createTmdbSyncJobHandler,
   DEFAULT_TMDB_FULL_REFRESH_BATCH_SIZE,
   DEFAULT_TMDB_SYNC_MAX_DURATION_MS,
