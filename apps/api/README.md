@@ -19,6 +19,8 @@ Public endpoints are defined in [`proto/mediaref/v1/`](../../proto/mediaref/v1/)
 
 `GetMedia` supports HTTP GET and accepts a structured `MediaRef`. `BatchGetMedia` accepts repeated refs. `CreateChangeRequestComment` requires a signed-in session and allows 20 comments per day. `ApproveChangeRequest` and `RejectChangeRequest` return `FailedPrecondition` (`DECIDED_BY_REVIEW_AGENT`). People can comment and the review agent verifies the evidence (ADR 0003, amendment 2).
 
+`ReviewerService` accepts a reviewer or owner session, or an API key with the `review` action (`X-API-Key` or `Authorization: Bearer`). Only reviewers and owners can create such a key (`CreateApiKey` with `scopes: [API_KEY_SCOPE_REVIEW]`), and it gets 403 `FORBIDDEN` once its owner is no longer a reviewer or owner. Other keys get 403 `INSUFFICIENT_PERMISSIONS`. `SetUserRole` stays session-only. MCP access tokens are not accepted.
+
 Supported wire protocols on every RPC path (`/<package>.<Service>/<Method>`):
 
 - **Connect binary Protobuf** (`Content-Type: application/proto`, default in `@media-ref/client`)

@@ -189,7 +189,7 @@ export const reviewerServiceImpl: ServiceImpl<typeof internalProto.ReviewerServi
   },
 
   async mergeMedia(req, ctx) {
-    const session = await requireReviewerAuth(ctx);
+    const reviewer = await requireReviewerAuth(ctx);
     const runtime = getRuntime(ctx);
 
     const sourceMediaId = req.sourceMediaId.trim();
@@ -206,7 +206,7 @@ export const reviewerServiceImpl: ServiceImpl<typeof internalProto.ReviewerServi
       const result = await mergeMedia(runtime.dbWrite, {
         sourceMediaId,
         targetMediaId,
-        actorUserId: session.user.id,
+        actorUserId: reviewer.userId,
         reason: req.reason ?? null,
         targetSeason: req.targetSeason ?? null,
         now: runtime.now(),
@@ -230,7 +230,7 @@ export const reviewerServiceImpl: ServiceImpl<typeof internalProto.ReviewerServi
   },
 
   async switchMediaBaseline(req, ctx) {
-    const session = await requireReviewerAuth(ctx);
+    const reviewer = await requireReviewerAuth(ctx);
     const runtime = getRuntime(ctx);
 
     let newBaseline: BaselineSource | null = null;
@@ -249,7 +249,7 @@ export const reviewerServiceImpl: ServiceImpl<typeof internalProto.ReviewerServi
       const result = await switchMediaBaseline(runtime.dbWrite, {
         mediaId: req.mediaId.trim(),
         newBaseline,
-        actorUserId: session.user.id,
+        actorUserId: reviewer.userId,
         reason: req.reason ?? null,
         now: runtime.now(),
       });
@@ -305,13 +305,13 @@ export const reviewerServiceImpl: ServiceImpl<typeof internalProto.ReviewerServi
   },
 
   async resolveReviewAlert(req, ctx) {
-    const session = await requireReviewerAuth(ctx);
+    const reviewer = await requireReviewerAuth(ctx);
     const runtime = getRuntime(ctx);
 
     try {
       const alert = await resolveReviewAlert(runtime.dbWrite, {
         alertId: req.alertId.trim(),
-        reviewerUserId: session.user.id,
+        reviewerUserId: reviewer.userId,
         now: runtime.now(),
       });
 

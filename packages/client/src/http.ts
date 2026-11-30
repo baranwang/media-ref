@@ -68,6 +68,13 @@ export interface GetMediaResponse {
   document: MediaDocument;
   matchedAssociationId: string | null;
   items: MediaQueryItem[];
+  /** For a media-id lookup: the id sent. Otherwise null. */
+  requestedMediaId: string | null;
+  /**
+   * For a media-id lookup: the id it resolves to, which differs from `requestedMediaId` when that
+   * media was merged into another. Otherwise null.
+   */
+  canonicalMediaId: string | null;
 }
 
 export interface GetMediaBatchOptions {
@@ -270,6 +277,8 @@ export function createMediaRefClient(options: MediaRefClientOptions): MediaRefCl
         document,
         matchedAssociationId: res.matchedAssociationId ?? null,
         items,
+        requestedMediaId: res.requestedMediaId ?? null,
+        canonicalMediaId: res.canonicalMediaId ?? null,
       };
     } catch (error) {
       if (error instanceof ConnectError && error.code === Code.NotFound) {

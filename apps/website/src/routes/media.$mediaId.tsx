@@ -1,3 +1,4 @@
+import { Alert, AlertDescription } from "@media-ref/ui/components/alert";
 import { Badge } from "@media-ref/ui/components/badge";
 import { Button } from "@media-ref/ui/components/button";
 import { ButtonGroup } from "@media-ref/ui/components/button-group";
@@ -31,9 +32,10 @@ import {
   RiArrowLeftSLine,
   RiArrowRightSLine,
   RiArrowRightUpLine,
+  RiGitMergeLine,
 } from "@remixicon/react";
 import { useQueries, useSuspenseQuery } from "@tanstack/react-query";
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, redirect } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { NAMESPACE_LABELS, NamespaceLogo } from "@media-ref/ui/components/brand-logos";
 import { ContributeDrawer } from "#/components/contribute-drawer";
@@ -47,6 +49,7 @@ import { useAppStore } from "#/lib/app-store";
 import { PLATFORM_COUNT } from "#/lib/catalogs";
 import { formatDate, formatSegmentEpisodeLabel } from "#/lib/format";
 import { LONG_SERIES_SEASONS } from "#/lib/mappers";
+import { mergedMediaRedirectTarget, parseMergedFromParam } from "#/lib/merged-media";
 import { associationRevisionsQuery, mediaDetailQuery } from "#/lib/queries";
 import type { CoverageSegment, PlatformVariantRow } from "#/lib/types";
 import { buildExternalUrl, parseExternalInput } from "#/lib/url-parser";
@@ -55,6 +58,8 @@ interface MediaDetailSearch {
   season?: number;
   view?: "season" | "all";
   contribute?: number;
+  /** The merged media id a visitor was redirected from; shows the "merged" notice. */
+  mergedFrom?: string;
 }
 
 export const Route = createFileRoute("/media/$mediaId")({
@@ -67,12 +72,30 @@ export const Route = createFileRoute("/media/$mediaId")({
           : undefined,
     view: search.view === "all" ? "all" : undefined,
     contribute: search.contribute === 1 || search.contribute === "1" ? 1 : undefined,
+    mergedFrom: parseMergedFromParam(search.mergedFrom),
   }),
-  loader: ({ context, params }) =>
-    context.queryClient.ensureQueryData(mediaDetailQuery(params.mediaId)),
-  head: ({ loaderData: media }) =>
+  loader: async ({ context, params }) => {
+    const media = await context.queryClient.ensureQueryData(mediaDetailQuery(params.mediaId));
+    // A media merged into another lives on at the canonical id: send old links there for good.
+    const target = mergedMediaRedirectTarget(params.mediaId, media);
+    if (target) {
+      throw redirect({
+        to: "/media/$mediaId",
+        params: { mediaId: target },
+        search: (prev: MediaDetailSearch) => ({ ...prev, mergedFrom: params.mediaId }),
+        statusCode: 301,
+        replace: true,
+      });
+    }
+    return media;
+  },
+  head: ({ loaderData: media, params, match }) =>
     media
       ? {
+          // The `mergedFrom` notice is a one-off; the page itself is the plain media URL.
+          ...(match.search.mergedFrom
+            ? { links: [{ rel: "canonical", href: `/media/${params.mediaId}` }] }
+            : {}),
           meta: [
             { title: `${media.title}${media.year ? ` (${media.year})` : ""} 在哪儿看 · MediaRef` },
             {
@@ -220,6 +243,19 @@ function MediaDetailPage() {
       </div>
 
       <TopNav transparent />
+
+      {search.mergedFrom && search.mergedFrom !== media.mediaId && (
+        <div className="relative z-10 container pt-6">
+          <Alert className="w-fit max-w-full">
+            <RiGitMergeLine />
+            <AlertDescription>
+              你打开的链接指向的媒体{" "}
+              <span className="font-mono">{search.mergedFrom.slice(0, 8)}</span> 已合并到《
+              {media.title}》，已为你跳转到它的新地址。
+            </AlertDescription>
+          </Alert>
+        </div>
+      )}
 
       {/* Hero Section (02A / 02B / 02E). Below md: poster beside the heading, the rest full width;
           the two wrappers below are display:contents there so their children join this grid. */}

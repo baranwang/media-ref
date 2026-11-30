@@ -184,6 +184,12 @@ export const mediaServiceImpl: ServiceImpl<typeof proto.MediaService> = {
         ? { matchedAssociationId: primary.matchedAssociationId }
         : {}),
       items: result.items.map(toProtoMediaQueryItem),
+      ...(result.requestedMediaId !== undefined && result.canonicalMediaId !== undefined
+        ? {
+            requestedMediaId: result.requestedMediaId,
+            canonicalMediaId: result.canonicalMediaId,
+          }
+        : {}),
     });
   },
 

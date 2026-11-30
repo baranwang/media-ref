@@ -33,12 +33,14 @@ description: 用任意一个外部编号查一部作品：它在各个视频平�
 
 ## 返回内容 [#response]
 
-| 字段                   | 类型             | 说明                                 |
-| ---------------------- | ---------------- | ------------------------------------ |
-| `ref`                  | MediaRef         | 你传进来的编号，原样返回             |
-| `document`             | MediaDocument    | 作品档案：外部编号、各平台的对应关系 |
-| `matchedAssociationId` | string           | 用平台编号查时，命中的是哪一条       |
-| `items`                | MediaQueryItem[] | 一个编号对上多部作品时逐部列出       |
+| 字段                   | 类型             | 说明                                                                                                                |
+| ---------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `ref`                  | MediaRef         | 你传进来的编号，原样返回                                                                                            |
+| `document`             | MediaDocument    | 作品档案：外部编号、各平台的对应关系                                                                                |
+| `matchedAssociationId` | string           | 用平台编号查时，命中的是哪一条                                                                                      |
+| `items`                | MediaQueryItem[] | 一个编号对上多部作品时逐部列出                                                                                      |
+| `requestedMediaId`     | string           | 用 `mediaId` 查时才有：你传进来的媒体 ID                                                                            |
+| `canonicalMediaId`     | string           | 用 `mediaId` 查时才有：它现在对应的媒体 ID。和 `requestedMediaId` 不同，说明那条媒体已合并到这条，以后请改用这个 ID |
 
 ## 错误 [#errors]
 

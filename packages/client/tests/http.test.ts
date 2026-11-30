@@ -194,6 +194,8 @@ describe("createMediaRefClient — getMedia (ConnectRPC Protobuf)", () => {
     expect(response?.key).toBe("tmdb:tv:95479");
     expect(response?.matchedAssociationId).toBeNull();
     expect(response?.items).toHaveLength(1);
+    expect(response?.requestedMediaId).toBeNull();
+    expect(response?.canonicalMediaId).toBeNull();
 
     expect(requests).toHaveLength(1);
     expect(requests[0]?.url).toBe(`${DEFAULT_BASE_URL}/mediaref.v1.MediaService/GetMedia`);
@@ -233,6 +235,28 @@ describe("createMediaRefClient — getMedia (ConnectRPC Protobuf)", () => {
       targetEpisode: 6,
       segment: doc.associations[1]!.segments[0],
     });
+  });
+
+  test("surfaces requestedMediaId and canonicalMediaId for a merged media id (#214)", async () => {
+    const doc = createJujutsuKaisenDoc();
+    const requestedMediaId = "00000000-0000-4000-8000-000000000002";
+    const protoRes = create(proto.GetMediaResponseSchema, {
+      ref: toProtoMediaRef({ mediaId: requestedMediaId }),
+      document: toProtoMediaDocument(doc),
+      items: [toProtoMediaQueryItem({ document: doc, matchedAssociationId: null })],
+      requestedMediaId,
+      canonicalMediaId: doc.media.id,
+    });
+    const client = createMediaRefClient({
+      apiKey: "mref_test_key_123",
+      fetch: async () => protoBinaryResponse(toBinary(proto.GetMediaResponseSchema, protoRes)),
+    });
+
+    const response = await client.getMedia({ mediaId: requestedMediaId });
+    expect(response?.requestedMediaId).toBe(requestedMediaId);
+    expect(response?.canonicalMediaId).toBe(doc.media.id);
+    expect(response?.document.media.id).toBe(doc.media.id);
+    expect(response?.canonicalMediaId).not.toBe(requestedMediaId);
   });
 
   test("supports Connect JSON mode when useBinaryFormat is false", async () => {

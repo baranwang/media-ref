@@ -482,11 +482,25 @@ describe("API Worker extended read API (#18)", () => {
     });
     expect(byOldUuidBody.document?.media?.id).toBe(mediaA.id);
     expect(byOldUuidBody.items).toHaveLength(1);
+    // #214: the response says which id was asked for and which one it resolved to.
+    expect(byOldUuidBody.requestedMediaId).toBe(mergedIntoA.id);
+    expect(byOldUuidBody.canonicalMediaId).toBe(mediaA.id);
+
+    // An unmerged media id resolves to itself.
+    const byCanonicalUuidBody = await readRpc.media.getMedia({
+      ref: mediaRef({ mediaId: mediaA.id }),
+    });
+    expect(byCanonicalUuidBody.document?.media?.id).toBe(mediaA.id);
+    expect(byCanonicalUuidBody.requestedMediaId).toBe(mediaA.id);
+    expect(byCanonicalUuidBody.canonicalMediaId).toBe(mediaA.id);
 
     const byOldImdbBody = await readRpc.media.getMedia({
       ref: mediaRef({ imdb: "tt9991001" }),
     });
     expect(byOldImdbBody.document?.media?.id).toBe(mediaA.id);
+    // Not a media-id lookup: the media-id fields stay unset.
+    expect(byOldImdbBody.requestedMediaId).toBeUndefined();
+    expect(byOldImdbBody.canonicalMediaId).toBeUndefined();
   });
 
   test("omits unconfirmed content by default, includes seed_unconfirmed + pending_evidence + needs_review with includeUnconfirmed=true, and always excludes rejected and delisted", async () => {

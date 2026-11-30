@@ -157,6 +157,7 @@ export function toProtoApiKeySummary(summary: ApiKeySummary): internalProto.ApiK
       media: summary.permissions.media.map(toProtoApiKeyAction),
     }),
     canSubmit: summary.canSubmit,
+    canReview: summary.canReview,
     createdAt: summary.createdAt,
     ...(summary.expiresAt !== null ? { expiresAt: summary.expiresAt } : {}),
   });

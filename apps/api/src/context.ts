@@ -27,6 +27,7 @@ import {
 } from "@connectrpc/connect";
 import {
   extractApiKeyFromHeaders,
+  isReviewerRole,
   verifyApiKey,
   type ApiKeyAction,
   type VerifiedApiKey,
@@ -203,16 +204,34 @@ export async function requireVerifiedUserAuth(ctx: HandlerContext): Promise<Auth
   return session;
 }
 
-export async function requireReviewerAuth(ctx: HandlerContext): Promise<AuthenticatedSession> {
+/** Who is calling a reviewer RPC: a reviewer or owner, by session or by a `review` API key. */
+export interface ReviewerPrincipal {
+  userId: string;
+  role: string;
+  /** The API key that signed the request; null for a browser session. */
+  keyId: string | null;
+}
+
+/**
+ * Auth for ReviewerService. A request carrying an API key needs the key's `review` action and an
+ * owner whose current role is reviewer or owner (403 otherwise); one without a key needs a
+ * reviewer or owner session (401 without a session, 403 for other roles).
+ */
+export async function requireReviewerAuth(ctx: HandlerContext): Promise<ReviewerPrincipal> {
+  if (extractApiKeyFromHeaders(ctx.requestHeader) !== null) {
+    const apiKey = await requireApiKeyAuth(ctx, { db: "write", permission: "review" });
+    return { userId: apiKey.userId, role: apiKey.role, keyId: apiKey.keyId };
+  }
+
   const session = await requireSessionAuth(ctx);
-  if (session.user.role !== "reviewer" && session.user.role !== "owner") {
+  if (!isReviewerRole(session.user.role)) {
     throw createDomainConnectError({
       status: 403,
       code: "FORBIDDEN",
       message: "Reviewer role required",
     });
   }
-  return session;
+  return { userId: session.user.id, role: session.user.role, keyId: null };
 }
 
 export async function requireOwnerAuth(ctx: HandlerContext): Promise<AuthenticatedSession> {

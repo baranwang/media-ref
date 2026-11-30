@@ -18,8 +18,15 @@ export const API_KEY_START_LENGTH = 11;
 export const MAX_API_KEY_NAME_LENGTH = 64;
 export const MAX_API_KEY_EXPIRES_IN_SECONDS = 365 * 86_400;
 
-export type ApiKeyAction = "read" | "report" | "submit";
-export type ApiKeyScope = "read_report" | "submit";
+export type ApiKeyAction = "read" | "report" | "submit" | "review";
+export type ApiKeyScope = "read_report" | "submit" | "review";
+
+/** Account roles that may hold and use a key with the `review` action. */
+const REVIEWER_ROLES = new Set(["reviewer", "owner"]);
+
+export function isReviewerRole(role: string | null | undefined): boolean {
+  return typeof role === "string" && REVIEWER_ROLES.has(role);
+}
 
 export type ApiKeyPermissions = {
   media: ApiKeyAction[];
@@ -33,6 +40,7 @@ export interface ApiKeySummary {
   enabled: boolean;
   permissions: ApiKeyPermissions;
   canSubmit: boolean;
+  canReview: boolean;
   createdAt: string;
   expiresAt: string | null;
 }
@@ -54,10 +62,17 @@ export interface VerifiedApiKey {
   expiresAt: Date | null;
 }
 
-const VALID_ACTIONS = new Set<ApiKeyAction>(["read", "report", "submit"]);
+const VALID_ACTIONS = new Set<ApiKeyAction>(["read", "report", "submit", "review"]);
 
-export function buildApiKeyPermissions(canSubmit: boolean): ApiKeyPermissions {
-  return canSubmit ? { media: ["read", "report", "submit"] } : { media: ["read", "report"] };
+/**
+ * Every key reads and reports; `submit` and `review` are opt-in. Only `createApiKey` grants
+ * `review`, and only to reviewers and owners; `updateApiKey` keeps whatever the key had.
+ */
+export function buildApiKeyPermissions(canSubmit: boolean, canReview = false): ApiKeyPermissions {
+  const media: ApiKeyAction[] = ["read", "report"];
+  if (canSubmit) media.push("submit");
+  if (canReview) media.push("review");
+  return { media };
 }
 
 export function parseApiKeyPermissions(raw: unknown): ApiKeyPermissions {
@@ -122,6 +137,7 @@ function toApiKeySummary(record: {
     enabled: record.enabled !== false,
     permissions,
     canSubmit: permissions.media.includes("submit"),
+    canReview: permissions.media.includes("review"),
     createdAt,
     expiresAt: toIsoDate(record.expiresAt),
   };
@@ -157,7 +173,8 @@ export type VerifyApiKeyFailureCode =
   | "API_KEY_DISABLED"
   | "API_KEY_EXPIRED"
   | "EMAIL_NOT_VERIFIED"
-  | "INSUFFICIENT_PERMISSIONS";
+  | "INSUFFICIENT_PERMISSIONS"
+  | "FORBIDDEN";
 
 export type VerifyApiKeyResult =
   | { ok: true; apiKey: VerifiedApiKey }
@@ -292,6 +309,16 @@ export async function verifyApiKey(input: VerifyApiKeyInput): Promise<VerifyApiK
     };
   }
 
+  // The owner's current role, not the role at creation: a demoted reviewer's keys stop working.
+  if (input.requiredPermission === "review" && !isReviewerRole(role)) {
+    return {
+      ok: false,
+      status: 403,
+      code: "FORBIDDEN",
+      message: "Reviewer role required",
+    };
+  }
+
   return {
     ok: true,
     apiKey: {
@@ -361,21 +388,32 @@ export const accountServiceImpl: ServiceImpl<typeof internalProto.AccountService
       name = trimmed;
     }
 
-    let canSubmitFromScopes: boolean | undefined;
-    if (req.scopes.length > 0) {
-      for (const scope of req.scopes) {
-        if (
-          scope !== internalProto.ApiKeyScope.READ_REPORT &&
-          scope !== internalProto.ApiKeyScope.SUBMIT
-        ) {
-          throw createDomainConnectError({
-            status: 400,
-            code: "INVALID_PERMISSIONS",
-            message: `Unsupported scope: ${String(scope)}`,
-          });
-        }
+    for (const scope of req.scopes) {
+      if (
+        scope !== internalProto.ApiKeyScope.READ_REPORT &&
+        scope !== internalProto.ApiKeyScope.SUBMIT &&
+        scope !== internalProto.ApiKeyScope.REVIEW
+      ) {
+        throw createDomainConnectError({
+          status: 400,
+          code: "INVALID_PERMISSIONS",
+          message: `Unsupported scope: ${String(scope)}`,
+        });
       }
-      canSubmitFromScopes = req.scopes.includes(internalProto.ApiKeyScope.SUBMIT);
+    }
+    // `review` is orthogonal to the read/report vs submit choice, so it alone says nothing about submit.
+    const canReview = req.scopes.includes(internalProto.ApiKeyScope.REVIEW);
+    const canSubmitFromScopes = req.scopes.some(
+      (scope) => scope !== internalProto.ApiKeyScope.REVIEW,
+    )
+      ? req.scopes.includes(internalProto.ApiKeyScope.SUBMIT)
+      : undefined;
+    if (canReview && !isReviewerRole(session.user.role)) {
+      throw createDomainConnectError({
+        status: 403,
+        code: "FORBIDDEN",
+        message: "Reviewer role required",
+      });
     }
 
     if (
@@ -408,7 +446,7 @@ export const accountServiceImpl: ServiceImpl<typeof internalProto.AccountService
       expiresIn = req.expiresIn;
     }
 
-    const permissions = buildApiKeyPermissions(canSubmit);
+    const permissions = buildApiKeyPermissions(canSubmit, canReview);
 
     // Server-side call WITHOUT `headers` so Better Auth permits server-only `permissions`.
     const created = await runtime.getAuth().api.createApiKey({
@@ -475,7 +513,8 @@ export const accountServiceImpl: ServiceImpl<typeof internalProto.AccountService
 
     // Ownership check through the user's own session before the server-side update below.
     const owned = await runtime.getAuth().api.listApiKeys({ headers: ctx.requestHeader });
-    if (!owned.apiKeys.some((item) => item.id === keyId)) {
+    const existing = owned.apiKeys.find((item) => item.id === keyId);
+    if (!existing) {
       throw createDomainConnectError({
         status: 404,
         code: "API_KEY_NOT_FOUND",
@@ -489,8 +528,14 @@ export const accountServiceImpl: ServiceImpl<typeof internalProto.AccountService
         keyId,
         userId: session.user.id,
         ...(name !== undefined ? { name } : {}),
+        // Toggling submit keeps the key's review action; it is only granted at creation.
         ...(req.canSubmit !== undefined
-          ? { permissions: buildApiKeyPermissions(req.canSubmit) }
+          ? {
+              permissions: buildApiKeyPermissions(
+                req.canSubmit,
+                parseApiKeyPermissions(existing.permissions).media.includes("review"),
+              ),
+            }
           : {}),
       },
     });
