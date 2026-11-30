@@ -15,6 +15,7 @@ import {
   type Tier2Adapter,
 } from "@media-ref/core";
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
+import { sql } from "kysely";
 import { afterEach, describe, expect, test } from "vite-plus/test";
 import { createBackgroundWorker } from "../src/index.ts";
 import {
@@ -1941,6 +1942,88 @@ describe("Evidence Gate Step 2 end-to-end (#11)", () => {
     expect(mediaBody.document.media.type).toBe("movie");
     expect(mediaBody.document.associations).toHaveLength(1);
     expect(mediaBody.document.associations[0]?.nativeId).toBe("ss28281");
+  });
+
+  test("routes an external-ID backfill that loses a concurrent insert race to needs_review (#182)", async () => {
+    const testDb = await createTestDb();
+    handles.push(testDb);
+
+    const t0 = new Date("2026-11-24T05:00:00.000Z");
+    const outbound = createFakeOutboundClient({ fetchExternal: createStep2Stub() });
+    const app = createApiApp({
+      dbRead: testDb.readDb,
+      dbWrite: testDb.writeDb,
+      outbound,
+      config: {
+        baseUrl: TEST_BASE_URL,
+        authSecret: TEST_AUTH_SECRET,
+        now: () => t0,
+        tmdb: { accessToken: "test-tmdb-token" },
+      },
+    });
+    const user = await setupVerifiedUserAndKeys(app, outbound, "step2-race@example.com");
+    const submitRpc = createRpcClients(app, { apiKey: user.submitKey });
+    const submitRes = await submitRpc.changeRequest.createChangeRequest({
+      target: mediaRef("tmdb:movie:550"),
+      namespace: "bilibili",
+      nativeId: "ss28281",
+      variantDescription: "原声",
+      segments: [],
+    });
+    const changeRequest = submitRes.changeRequest!;
+
+    // Another approval commits the same key between the backfill's read and its insert.
+    await sql`
+      create function test_lose_backfill_race() returns trigger language plpgsql as $$
+      begin
+        raise unique_violation using
+          message = 'duplicate key value violates unique constraint "associations_media_namespace_native_uidx"',
+          constraint = 'associations_media_namespace_native_uidx';
+      end $$;
+      create trigger test_lose_backfill_race before insert on associations
+        for each row when (new.is_external_id) execute function test_lose_backfill_race();
+    `.execute(testDb.writeDb);
+
+    const emitted: JobQueueMessage[] = [];
+    const worker = createBackgroundWorker({
+      db: testDb.writeDb,
+      outbound,
+      queue: {
+        async send(message) {
+          emitted.push(message);
+        },
+      },
+      config: {
+        tmdb: { accessToken: "test-tmdb-token" },
+        enableDailyTmdbSync: false,
+        enableExplorationScheduling: false,
+      },
+      now: () => t0,
+    });
+
+    expect(await drainEvidenceJobs(worker, emitted, t0)).toBe(1);
+
+    const job = await testDb.writeDb
+      .selectFrom("background_jobs")
+      .select(["status", "attempts", "error_message"])
+      .where("job_type", "=", "evidence_check")
+      .executeTakeFirstOrThrow();
+    expect(job).toMatchObject({ status: "completed", attempts: 1, error_message: null });
+
+    const crBody = await getChangeRequestStateRpc(app, { apiKey: user.readKey }, changeRequest.id);
+    expect(crBody.status).toBe("needs_review");
+    expect(crBody.conflictReason).toBe("concurrent_association_write");
+    // The savepoint rolled back the whole approval, so no half-written media is left behind.
+    expect(
+      (await expectRpcError(getMediaDocumentRpc(app, user.readKey, "tmdb:movie:550"))).status,
+    ).toBe(404);
+    expect(
+      await testDb.writeDb
+        .selectFrom("background_jobs")
+        .select("id")
+        .where("job_type", "=", "review_agent")
+        .execute(),
+    ).toHaveLength(1);
   });
 
   test("approves a nonLinear season only with its year and a verified final broadcast", async () => {

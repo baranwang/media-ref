@@ -45,6 +45,24 @@ export interface EvidenceCheckJobOptions {
   evaluateStep2?: EvidenceGateStep2Evaluator;
 }
 
+// Association keys a concurrent approval can write first, e.g. the external-ID backfill (#182).
+// Revision-number conflicts are not here: they still fail the attempt and retry.
+const ASSOCIATION_KEY_CONSTRAINTS = new Set([
+  "associations_media_namespace_native_uidx",
+  "associations_external_id_namespace_native_uidx",
+  "associations_external_id_media_namespace_uidx",
+]);
+
+function isAssociationKeyRace(error: unknown): error is Error & { constraint: string } {
+  if (!(error instanceof Error)) return false;
+  const { code, constraint } = error as { code?: unknown; constraint?: unknown };
+  return (
+    code === "23505" &&
+    typeof constraint === "string" &&
+    ASSOCIATION_KEY_CONSTRAINTS.has(constraint)
+  );
+}
+
 interface MarkNeedsReviewInput {
   changeRequestId: string;
   evidence: JsonObject | null;
@@ -595,6 +613,16 @@ export function createEvidenceCheckJobHandler(options: EvidenceCheckJobOptions =
               });
               return;
             }
+            if (isAssociationKeyRace(error)) {
+              await markChangeRequestNeedsReviewInTx(trx, {
+                changeRequestId: changeRequest.id,
+                evidence: mergedConflictEvidence,
+                conflictReason: "concurrent_association_write",
+                decisionReason: `Concurrent write on ${error.constraint}: ${error.message}`,
+                now: ctx.now,
+              });
+              return;
+            }
             throw error;
           }
         },
@@ -758,6 +786,16 @@ export function createEvidenceCheckJobHandler(options: EvidenceCheckJobOptions =
                 evidence: evidenceRecord,
                 conflictReason: error.code.toLowerCase(),
                 decisionReason: error.message,
+                now: ctx.now,
+              });
+              return;
+            }
+            if (isAssociationKeyRace(error)) {
+              await markChangeRequestNeedsReviewInTx(trx, {
+                changeRequestId: changeRequest.id,
+                evidence: evidenceRecord,
+                conflictReason: "concurrent_association_write",
+                decisionReason: `Concurrent write on ${error.constraint}: ${error.message}`,
                 now: ctx.now,
               });
               return;

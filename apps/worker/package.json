@@ -17,6 +17,7 @@
     "@media-ref/api": "workspace:*",
     "@media-ref/client": "workspace:*",
     "@types/node": "catalog:",
+    "kysely": "catalog:",
     "typescript": "catalog:",
     "vite-plus": "catalog:",
     "wrangler": "catalog:"
