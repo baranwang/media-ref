@@ -1129,6 +1129,8 @@ describe("Background Worker pipeline", () => {
           rescheduled: 0,
           failed: 0,
           retriedInQueue: 0,
+          writeBackQueued: 0,
+          errorUnrecorded: 0,
         },
       ],
     ]);
