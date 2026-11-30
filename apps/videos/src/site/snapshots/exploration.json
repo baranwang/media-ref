@@ -1,0 +1,1075 @@
+{
+  "_source": "https://mediaref.org/exploration 2026-11-29T22:34:48.500Z",
+  "mutations": [],
+  "queries": [
+    {
+      "queryKey": ["exploration-activity", "all"],
+      "queryHash": "[\"exploration-activity\",\"all\"]",
+      "state": {
+        "data": {
+          "pages": [
+            {
+              "running": [
+                {
+                  "id": "5e0c1f7a-2d3b-4c8e-9a61-7f4b2e6d9c10",
+                  "card": {
+                    "id": "3e1981bd-3368-4923-bac9-598c01f31ce7",
+                    "mediaId": "3e1981bd-3368-4923-bac9-598c01f31ce7",
+                    "key": "douban:35235320",
+                    "title": "两京十五日",
+                    "originalTitle": null,
+                    "year": 2026,
+                    "type": "tv",
+                    "category": "tv",
+                    "posterUrl": "/img/douban?u=https%3A%2F%2Fimg2.doubanio.com%2Fview%2Fphoto%2Fm_ratio_poster%2Fpublic%2Fp2937593221.jpg",
+                    "platforms": ["iqiyi"]
+                  },
+                  "season": 1,
+                  "startedAt": "2026-11-29T22:34:10.000Z",
+                  "finishedAt": null,
+                  "platforms": [
+                    {
+                      "namespace": "bilibili",
+                      "status": "searching",
+                      "reason": null,
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "iqiyi",
+                      "status": "searching",
+                      "reason": null,
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "mgtv",
+                      "status": "searching",
+                      "reason": null,
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "tencent",
+                      "status": "searching",
+                      "reason": null,
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "youku",
+                      "status": "searching",
+                      "reason": null,
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    }
+                  ]
+                }
+              ],
+              "recent": [
+                {
+                  "id": "adfee307-8709-457b-bbcf-e0b85d12c101",
+                  "card": {
+                    "id": "c44664b6-9d08-4210-9480-38c9b8a5fc3c",
+                    "mediaId": "c44664b6-9d08-4210-9480-38c9b8a5fc3c",
+                    "key": "douban:25754848",
+                    "title": "琅琊榜",
+                    "originalTitle": null,
+                    "year": 2015,
+                    "type": "tv",
+                    "category": "tv",
+                    "posterUrl": "/img/douban?u=https%3A%2F%2Fimg3.doubanio.com%2Fview%2Fphoto%2Fm_ratio_poster%2Fpublic%2Fp2271982968.jpg",
+                    "platforms": ["iqiyi"]
+                  },
+                  "season": 1,
+                  "startedAt": "2026-11-29T11:18:33.000Z",
+                  "finishedAt": "2026-11-29T11:20:08.453Z",
+                  "platforms": [
+                    {
+                      "namespace": "iqiyi",
+                      "status": "approved",
+                      "reason": null,
+                      "changeRequestId": "db409464-b81a-4285-8028-a1273d13b45a",
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "bilibili",
+                      "status": "not_found",
+                      "reason": "平台搜索未找到2015年《琅琊榜》正片合集；已有线索仅为其他节目或用户内容。",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "mgtv",
+                      "status": "not_found",
+                      "reason": "未找到芒果TV承载该剧正片的合集。",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "tencent",
+                      "status": "retry",
+                      "reason": "这次没有得出结论，稍后再找",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "youku",
+                      "status": "not_found",
+                      "reason": "优酷搜索与检索线索未能确认存在该剧完整正片合集，仅见相关片段/账号内容。",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    }
+                  ]
+                },
+                {
+                  "id": "8d31054f-73c5-4f23-9d6b-4524d08a51dd",
+                  "card": {
+                    "id": "f7e903d3-2a64-4a41-83e9-0fa3d017008a",
+                    "mediaId": "f7e903d3-2a64-4a41-83e9-0fa3d017008a",
+                    "key": "tmdb:tv:95842",
+                    "title": "庆余年",
+                    "originalTitle": "庆余年",
+                    "year": 2019,
+                    "type": "tv",
+                    "category": "tv",
+                    "posterUrl": "https://image.tmdb.org/t/p/w500/wHJvPo9CLpXwX1ncDg6uD0QJIZo.jpg",
+                    "platforms": ["tencent"]
+                  },
+                  "season": 3,
+                  "startedAt": "2026-11-29T11:18:33.000Z",
+                  "finishedAt": "2026-11-29T11:19:51.465Z",
+                  "platforms": [
+                    {
+                      "namespace": "bilibili",
+                      "status": "not_found",
+                      "reason": "Searched Bilibili for 庆余年 and 庆余年第三季; no matching season 3 collection found.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "iqiyi",
+                      "status": "not_found",
+                      "reason": "Candidate collections were commentary/short-video content, and the apparent third-season upload resolved to a user upload that could not be fetched as a collection; no matching series collection foun…",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "mgtv",
+                      "status": "not_found",
+                      "reason": "No matching candidate found for the unreleased season 3; available 360kan leads were earlier seasons.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "tencent",
+                      "status": "not_found",
+                      "reason": "Fetched all supplied candidates; they correspond to season 1, season 2, and a season 1 special edition. No season 3 collection found.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "youku",
+                      "status": "not_found",
+                      "reason": "Searched Youku for 庆余年 and 庆余年第三季; no matching season 3 collection found.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    }
+                  ]
+                },
+                {
+                  "id": "04bb7d0d-c5ae-4868-b238-bc649c097aba",
+                  "card": {
+                    "id": "f7e903d3-2a64-4a41-83e9-0fa3d017008a",
+                    "mediaId": "f7e903d3-2a64-4a41-83e9-0fa3d017008a",
+                    "key": "tmdb:tv:95842",
+                    "title": "庆余年",
+                    "originalTitle": "庆余年",
+                    "year": 2019,
+                    "type": "tv",
+                    "category": "tv",
+                    "posterUrl": "https://image.tmdb.org/t/p/w500/wHJvPo9CLpXwX1ncDg6uD0QJIZo.jpg",
+                    "platforms": ["tencent"]
+                  },
+                  "season": 2,
+                  "startedAt": "2026-11-29T11:18:33.000Z",
+                  "finishedAt": "2026-11-29T11:19:46.612Z",
+                  "platforms": [
+                    {
+                      "namespace": "tencent",
+                      "status": "approved",
+                      "reason": null,
+                      "changeRequestId": "2cb0513e-a3b1-4fb7-bcd8-ebd36e41ef91",
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "bilibili",
+                      "status": "not_found",
+                      "reason": "未找到哔哩哔哩上的第2季正片合集；站内搜索返回空，网页线索仅为解说/用户视频。",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "iqiyi",
+                      "status": "not_found",
+                      "reason": "已核验候选合集，均非目标剧集：一项是历史解读，另一项是2026年短视频合集。第2季官方播出平台线索指向腾讯视频，未发现爱奇艺正片合集。",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "mgtv",
+                      "status": "not_found",
+                      "reason": "未找到芒果TV第2季正片合集；目录及平台检索线索均未发现该剧在此平台播出。",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "youku",
+                      "status": "not_found",
+                      "reason": "未找到优酷第2季正片合集；检索页面仅提供泛相关内容，没有可核实的正片合集。",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    }
+                  ]
+                },
+                {
+                  "id": "24c57c66-cd33-4cb0-8272-968f2270f87e",
+                  "card": {
+                    "id": "4957e5d7-7715-4fec-8e57-43a30ca48e60",
+                    "mediaId": "4957e5d7-7715-4fec-8e57-43a30ca48e60",
+                    "key": "tmdb:movie:745987",
+                    "title": "挑战",
+                    "originalTitle": "Вызов",
+                    "year": 2023,
+                    "type": "movie",
+                    "category": "movie",
+                    "posterUrl": "https://image.tmdb.org/t/p/w500/fVIFgcGF6RpBio9igtuSDIOpEIp.jpg",
+                    "platforms": []
+                  },
+                  "season": null,
+                  "startedAt": "2026-11-29T11:18:33.000Z",
+                  "finishedAt": "2026-11-29T11:19:42.799Z",
+                  "platforms": [
+                    {
+                      "namespace": "bilibili",
+                      "status": "not_found",
+                      "reason": "The platform search returned no catalog collection for the 2023 film; the web lead was an individual user-uploaded video, and resolving it did not produce a supported collection.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "iqiyi",
+                      "status": "not_found",
+                      "reason": "The supplied candidates are unrelated TV programs; no matching 2023 film collection was found.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "mgtv",
+                      "status": "not_found",
+                      "reason": "No matching 2023 film collection was found in the available leads.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "tencent",
+                      "status": "in_review",
+                      "reason": null,
+                      "changeRequestId": "eaca38fd-2e95-4062-8179-d469255620ab",
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "youku",
+                      "status": "not_found",
+                      "reason": "The supplied candidates are mismatched by year or media type; no matching 2023 film collection was found.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    }
+                  ]
+                },
+                {
+                  "id": "536dc35b-2039-4b57-aab6-3a91680412d7",
+                  "card": {
+                    "id": "c316fbea-0874-4efb-b630-14b7641b4117",
+                    "mediaId": "c316fbea-0874-4efb-b630-14b7641b4117",
+                    "key": "tmdb:tv:90761",
+                    "title": "陈情令",
+                    "originalTitle": "陈情令",
+                    "year": 2019,
+                    "type": "tv",
+                    "category": "tv",
+                    "posterUrl": "https://image.tmdb.org/t/p/w500/1KS9QjE0JlKe7Dk30yPLO42J7Kd.jpg",
+                    "platforms": ["tencent"]
+                  },
+                  "season": 1,
+                  "startedAt": "2026-11-29T11:18:33.000Z",
+                  "finishedAt": "2026-11-29T11:19:40.463Z",
+                  "platforms": [
+                    {
+                      "namespace": "tencent",
+                      "status": "approved",
+                      "reason": null,
+                      "changeRequestId": "6209f48d-bd17-4f3f-ba76-64958dd9c08d",
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "bilibili",
+                      "status": "not_found",
+                      "reason": "Search found only clips and behind-the-scenes videos; no full-series feature collection.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "iqiyi",
+                      "status": "not_found",
+                      "reason": "The supplied candidate is a 2026 five-episode history commentary, not the 2019 drama; no matching episode collection was found.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "mgtv",
+                      "status": "not_found",
+                      "reason": "Search found no matching full-series collection on Mango TV.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "youku",
+                      "status": "not_found",
+                      "reason": "Search found related clips, not the 2019 50-episode drama collection.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    }
+                  ]
+                },
+                {
+                  "id": "a482efb1-1e3b-4086-9b52-14c19076deb4",
+                  "card": {
+                    "id": "d7f23d29-3a59-4b78-8729-f7bd7dcee539",
+                    "mediaId": "d7f23d29-3a59-4b78-8729-f7bd7dcee539",
+                    "key": "tmdb:tv:4308",
+                    "title": "情深深雨濛濛",
+                    "originalTitle": "情深深雨濛濛",
+                    "year": 2001,
+                    "type": "tv",
+                    "category": "tv",
+                    "posterUrl": "https://image.tmdb.org/t/p/w500/vM52TSVNV3GV7Z6iKp8j97ILuPA.jpg",
+                    "platforms": []
+                  },
+                  "season": 1,
+                  "startedAt": "2026-11-29T11:17:33.000Z",
+                  "finishedAt": "2026-11-29T11:18:43.592Z",
+                  "platforms": [
+                    {
+                      "namespace": "bilibili",
+                      "status": "not_found",
+                      "reason": "Platform search returned no matching series collection; results for the title were absent.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "iqiyi",
+                      "status": "not_found",
+                      "reason": "Search returned only unrelated user-uploaded clips; the fetched result was not an episode collection, and no matching series collection was found.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "mgtv",
+                      "status": "not_found",
+                      "reason": "No matching series collection was found in the available catalog and web leads.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "tencent",
+                      "status": "not_found",
+                      "reason": "Platform search returned no matching series collection; available web leads did not identify a matching episode collection.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "youku",
+                      "status": "not_found",
+                      "reason": "The only candidate is a 2021 dance video collection with one feature, not the 2001 television series.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    }
+                  ]
+                },
+                {
+                  "id": "f30f5930-6247-4b1d-9ce2-dec7a7675c31",
+                  "card": {
+                    "id": "7226c8f7-2b6a-44cd-88ee-a0ee78de0a61",
+                    "mediaId": "7226c8f7-2b6a-44cd-88ee-a0ee78de0a61",
+                    "key": "douban:30354606",
+                    "title": "唐人街探案",
+                    "originalTitle": null,
+                    "year": 2020,
+                    "type": "tv",
+                    "category": "tv",
+                    "posterUrl": "/img/douban?u=https%3A%2F%2Fimg9.doubanio.com%2Fview%2Fphoto%2Fm_ratio_poster%2Fpublic%2Fp2579393076.jpg",
+                    "platforms": []
+                  },
+                  "season": 1,
+                  "startedAt": "2026-11-29T11:17:33.000Z",
+                  "finishedAt": "2026-11-29T11:18:24.138Z",
+                  "platforms": [
+                    {
+                      "namespace": "bilibili",
+                      "status": "not_found",
+                      "reason": "平台检索未找到该2020年12集剧集；360kan仅列出相关电影。",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "iqiyi",
+                      "status": "in_review",
+                      "reason": null,
+                      "changeRequestId": "65617798-8dbd-4efb-a283-025badcb11c4",
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "mgtv",
+                      "status": "not_found",
+                      "reason": "360kan与平台线索未发现该剧在芒果TV的剧集合集。",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "tencent",
+                      "status": "not_found",
+                      "reason": "平台检索结果均为相关电影或纪录片，未发现2020年12集剧集。",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "youku",
+                      "status": "not_found",
+                      "reason": "平台检索及现有候选均未发现该2020年12集剧集，候选为电影或无关节目。",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    }
+                  ]
+                },
+                {
+                  "id": "58813896-ed86-4a81-a35d-37978752db6f",
+                  "card": {
+                    "id": "c7acfd63-e5d8-4bcb-911a-b0681ae933da",
+                    "mediaId": "c7acfd63-e5d8-4bcb-911a-b0681ae933da",
+                    "key": "tmdb:tv:228547",
+                    "title": "当我飞奔向你",
+                    "originalTitle": "当我飞奔向你",
+                    "year": 2023,
+                    "type": "tv",
+                    "category": "tv",
+                    "posterUrl": "https://image.tmdb.org/t/p/w500/e7pWkcZSvXZEu4i8UknrwsSF3OV.jpg",
+                    "platforms": ["youku"]
+                  },
+                  "season": 1,
+                  "startedAt": "2026-11-29T11:17:33.000Z",
+                  "finishedAt": "2026-11-29T11:18:21.225Z",
+                  "platforms": [
+                    {
+                      "namespace": "youku",
+                      "status": "approved",
+                      "reason": null,
+                      "changeRequestId": "61aea483-4e5e-4528-a220-32e7056ddf26",
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "bilibili",
+                      "status": "not_found",
+                      "reason": "Platform title search returned no collection; no matching season collection found.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "iqiyi",
+                      "status": "not_found",
+                      "reason": "Platform title search returned only clips and commentary, no season collection.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "mgtv",
+                      "status": "not_found",
+                      "reason": "Catalog and platform leads identify the series on Youku; no Mango TV season collection was found.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "tencent",
+                      "status": "not_found",
+                      "reason": "Platform title search returned no collection; catalog links identify Youku as the platform carrying the series.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    }
+                  ]
+                },
+                {
+                  "id": "4e774cbe-2382-4265-bb75-7fff850b75ed",
+                  "card": {
+                    "id": "13ec4357-f61c-49be-ad4f-ea9e47090902",
+                    "mediaId": "13ec4357-f61c-49be-ad4f-ea9e47090902",
+                    "key": "douban:25750923",
+                    "title": "神探夏洛克 第四季",
+                    "originalTitle": "Sherlock Season 4",
+                    "year": 2017,
+                    "type": "tv",
+                    "category": "tv",
+                    "posterUrl": "/img/douban?u=https%3A%2F%2Fimg3.doubanio.com%2Fview%2Fphoto%2Fm_ratio_poster%2Fpublic%2Fp2412027382.jpg",
+                    "platforms": ["bilibili", "tencent", "youku"]
+                  },
+                  "season": 1,
+                  "startedAt": "2026-11-29T11:17:33.000Z",
+                  "finishedAt": "2026-11-29T11:18:10.515Z",
+                  "platforms": [
+                    {
+                      "namespace": "tmdb",
+                      "status": "not_found",
+                      "reason": "这个 TMDB 编号已经属于另一部作品",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    }
+                  ]
+                },
+                {
+                  "id": "7dff2247-469c-47d6-8f5f-6eb8c5d27fa5",
+                  "card": {
+                    "id": "4dbad1bd-5233-432e-a3e3-059af5f85a91",
+                    "mediaId": "4dbad1bd-5233-432e-a3e3-059af5f85a91",
+                    "key": "douban:6395245",
+                    "title": "破产姐妹 第一季",
+                    "originalTitle": "2 Broke Girls Season 1",
+                    "year": 2011,
+                    "type": "tv",
+                    "category": "tv",
+                    "posterUrl": "/img/douban?u=https%3A%2F%2Fimg3.doubanio.com%2Fview%2Fphoto%2Fm_ratio_poster%2Fpublic%2Fp2554478122.jpg",
+                    "platforms": []
+                  },
+                  "season": 1,
+                  "startedAt": "2026-11-29T11:17:33.000Z",
+                  "finishedAt": "2026-11-29T11:17:56.569Z",
+                  "platforms": [
+                    {
+                      "namespace": "tmdb",
+                      "status": "not_found",
+                      "reason": "这个 TMDB 编号已经属于另一部作品",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    }
+                  ]
+                },
+                {
+                  "id": "e394d8c3-593e-4eb7-adfb-b693a5f5b8cc",
+                  "card": {
+                    "id": "ea3092c2-ee7e-47fd-ac83-bf1685a29f02",
+                    "mediaId": "ea3092c2-ee7e-47fd-ac83-bf1685a29f02",
+                    "key": "tmdb:tv:129117",
+                    "title": "周生如故",
+                    "originalTitle": "周生如故",
+                    "year": 2021,
+                    "type": "tv",
+                    "category": "tv",
+                    "posterUrl": "https://image.tmdb.org/t/p/w500/vwR5CbfGZYApHqv1cDFLUiDfpPA.jpg",
+                    "platforms": ["iqiyi"]
+                  },
+                  "season": 1,
+                  "startedAt": "2026-11-29T11:16:33.000Z",
+                  "finishedAt": "2026-11-29T11:17:39.725Z",
+                  "platforms": [
+                    {
+                      "namespace": "iqiyi",
+                      "status": "approved",
+                      "reason": null,
+                      "changeRequestId": "922113f3-b202-4238-8174-80fe7a01073b",
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "bilibili",
+                      "status": "not_found",
+                      "reason": "Platform title search returned no collection, and web search surfaced only commentary/interview clips rather than an episode collection.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "mgtv",
+                      "status": "not_found",
+                      "reason": "Web search found only a standalone clip, not a series collection; no collection URL or ID was available to fetch.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "tencent",
+                      "status": "not_found",
+                      "reason": "Title search did not return a Tencent collection; the indexed Tencent-family result was on WeTV, whose URL is unsupported by the collection resolver, and no fetchable Tencent collection ID was found.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "youku",
+                      "status": "not_found",
+                      "reason": "Platform title search returned no collection; web search found only a related single video, not a series collection.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    }
+                  ]
+                },
+                {
+                  "id": "91340306-5cad-4630-8cb7-07be59a20796",
+                  "card": {
+                    "id": "3eebc2b8-e087-43b5-bfd6-489357593bd4",
+                    "mediaId": "3eebc2b8-e087-43b5-bfd6-489357593bd4",
+                    "key": "tmdb:tv:207668",
+                    "title": "与凤行",
+                    "originalTitle": "与凤行",
+                    "year": 2024,
+                    "type": "tv",
+                    "category": "tv",
+                    "posterUrl": "https://image.tmdb.org/t/p/w500/zW1YdedNH24xVCMrWHOZHxpJC39.jpg",
+                    "platforms": ["mgtv", "tencent"]
+                  },
+                  "season": 1,
+                  "startedAt": "2026-11-29T11:16:33.000Z",
+                  "finishedAt": "2026-11-29T11:17:34.035Z",
+                  "platforms": [
+                    {
+                      "namespace": "mgtv",
+                      "status": "approved",
+                      "reason": null,
+                      "changeRequestId": "84830ea2-b647-403f-986e-d640024474a7",
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "tencent",
+                      "status": "approved",
+                      "reason": null,
+                      "changeRequestId": "a69f7ec5-c042-4ba1-b0ca-94c9538b32d2",
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "bilibili",
+                      "status": "not_found",
+                      "reason": "No matching official series collection found; platform search was empty and the catalog platform links point elsewhere.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "iqiyi",
+                      "status": "not_found",
+                      "reason": "Fetched candidates are unrelated short dramas with different titles and episode lengths; neither is the 39-episode 2024 series.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "youku",
+                      "status": "not_found",
+                      "reason": "Fetched candidate is 与凤行之双生劫, a different 84-episode short drama rather than the target series.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    }
+                  ]
+                },
+                {
+                  "id": "0e6a780a-736e-405e-b81b-8396a3e43532",
+                  "card": {
+                    "id": "13ec4357-f61c-49be-ad4f-ea9e47090902",
+                    "mediaId": "13ec4357-f61c-49be-ad4f-ea9e47090902",
+                    "key": "douban:25750923",
+                    "title": "神探夏洛克 第四季",
+                    "originalTitle": "Sherlock Season 4",
+                    "year": 2017,
+                    "type": "tv",
+                    "category": "tv",
+                    "posterUrl": "/img/douban?u=https%3A%2F%2Fimg3.doubanio.com%2Fview%2Fphoto%2Fm_ratio_poster%2Fpublic%2Fp2412027382.jpg",
+                    "platforms": ["bilibili", "tencent", "youku"]
+                  },
+                  "season": 1,
+                  "startedAt": "2026-11-29T11:16:33.000Z",
+                  "finishedAt": "2026-11-29T11:17:29.832Z",
+                  "platforms": [
+                    {
+                      "namespace": "bilibili",
+                      "status": "approved",
+                      "reason": null,
+                      "changeRequestId": "82c89811-54fa-4627-9864-0c6f974e1dae",
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "tencent",
+                      "status": "approved",
+                      "reason": null,
+                      "changeRequestId": "0d719fa9-253c-4e18-8d18-2c5f9554244d",
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "youku",
+                      "status": "approved",
+                      "reason": null,
+                      "changeRequestId": "1921103d-329e-419c-8485-2e50ecffc667",
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "iqiyi",
+                      "status": "not_found",
+                      "reason": "Checked the supplied candidate (2015 interview, zero feature episodes) and iQIYI search results; found no full 2017 season collection.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "mgtv",
+                      "status": "not_found",
+                      "reason": "No MGTV season listing surfaced in targeted search; available results were unrelated Sherlock film/other pages, and no season collection could be fetched.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    }
+                  ]
+                },
+                {
+                  "id": "8e6caae9-b891-4705-9639-e20ea8cff2bd",
+                  "card": {
+                    "id": "cb79cae8-4bb7-4e0e-96a4-7c8ceed3cbfe",
+                    "mediaId": "cb79cae8-4bb7-4e0e-96a4-7c8ceed3cbfe",
+                    "key": "tmdb:tv:72819",
+                    "title": "天龙八部",
+                    "originalTitle": "天龍八部",
+                    "year": 1997,
+                    "type": "tv",
+                    "category": "tv",
+                    "posterUrl": "https://image.tmdb.org/t/p/w500/qKQ6gtDaVSpGsM3MCDYmcHwBFtx.jpg",
+                    "platforms": ["youku"]
+                  },
+                  "season": 1,
+                  "startedAt": "2026-11-29T11:16:33.000Z",
+                  "finishedAt": "2026-11-29T11:17:29.065Z",
+                  "platforms": [
+                    {
+                      "namespace": "youku",
+                      "status": "approved",
+                      "reason": null,
+                      "changeRequestId": "3bcdc893-6baa-42a0-8c99-1acfd8c2b5a6",
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "bilibili",
+                      "status": "not_found",
+                      "reason": "平台搜索未找到1997年黄日华版剧集；360kan仅提供优酷线索，未发现B站对应合集。",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "iqiyi",
+                      "status": "not_found",
+                      "reason": "核查到的《天龙八部》合集为2004年40集版，非目标1997年45集版；未找到目标版合集。",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "mgtv",
+                      "status": "not_found",
+                      "reason": "搜索未找到芒果TV上1997年版剧集合集。",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "tencent",
+                      "status": "not_found",
+                      "reason": "核查到的《天龙八部》合集为2003年40集版，非目标1997年45集版；未找到目标版合集。",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    }
+                  ]
+                },
+                {
+                  "id": "3a6d8c88-ee58-4781-9d53-b831d685be2b",
+                  "card": {
+                    "id": "05dba00c-0641-4ca1-a6f7-8322ed2ffbc2",
+                    "mediaId": "05dba00c-0641-4ca1-a6f7-8322ed2ffbc2",
+                    "key": "tmdb:tv:105961",
+                    "title": "三十而已",
+                    "originalTitle": "三十而已",
+                    "year": 2020,
+                    "type": "tv",
+                    "category": "tv",
+                    "posterUrl": "https://image.tmdb.org/t/p/w500/eb2XWXa8tFDpP7OVq5M5ECaTBYJ.jpg",
+                    "platforms": ["tencent"]
+                  },
+                  "season": 1,
+                  "startedAt": "2026-11-29T11:15:33.000Z",
+                  "finishedAt": "2026-11-29T11:16:56.821Z",
+                  "platforms": [
+                    {
+                      "namespace": "tencent",
+                      "status": "approved",
+                      "reason": null,
+                      "changeRequestId": "5e902705-7d2f-4376-a768-684142c92ee6",
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "bilibili",
+                      "status": "not_found",
+                      "reason": "Search found an individual episode lead but no season collection; the lead could not be resolved to a supported collection.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "iqiyi",
+                      "status": "not_found",
+                      "reason": "Only matching indexed series collection is a different 2026 title; episode-level hits are clips and don't establish the 2020 season collection.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "mgtv",
+                      "status": "not_found",
+                      "reason": "Search found related commentary/clip pages, not a collection for the 2020 drama.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "youku",
+                      "status": "not_found",
+                      "reason": "Fetched candidate is 11 commentary/audio episodes about the drama, not the original 43-episode series.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    }
+                  ]
+                },
+                {
+                  "id": "65bcfffd-6d3e-429b-b38e-e5e82ad3012b",
+                  "card": {
+                    "id": "72f2f065-333c-435b-a8a7-32a78b88ddf5",
+                    "mediaId": "72f2f065-333c-435b-a8a7-32a78b88ddf5",
+                    "key": "tmdb:tv:65568",
+                    "title": "鹿鼎记",
+                    "originalTitle": "鹿鼎記",
+                    "year": 1998,
+                    "type": "tv",
+                    "category": "tv",
+                    "posterUrl": "https://image.tmdb.org/t/p/w500/m99zOLfIERpNqv8DNwWEUdsIH7d.jpg",
+                    "platforms": ["tencent"]
+                  },
+                  "season": 1,
+                  "startedAt": "2026-11-29T11:15:33.000Z",
+                  "finishedAt": "2026-11-29T11:16:51.672Z",
+                  "platforms": [
+                    {
+                      "namespace": "tencent",
+                      "status": "approved",
+                      "reason": null,
+                      "changeRequestId": "7b934509-3742-4de5-8787-814a9b357672",
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "bilibili",
+                      "status": "not_found",
+                      "reason": "Platform search for the 1998 陈小春 version returned no collections.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "iqiyi",
+                      "status": "not_found",
+                      "reason": "Fetched candidates are the 2020 and 2021 adaptations, not the 1998 target season.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "mgtv",
+                      "status": "not_found",
+                      "reason": "No matching platform lead or candidate found for the 1998 season.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "youku",
+                      "status": "not_found",
+                      "reason": "The only 1998 TV collection candidate resolves to an empty collection with zero feature episodes.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    }
+                  ]
+                },
+                {
+                  "id": "84dfae8b-b464-4d99-bdef-0535f6e62f95",
+                  "card": {
+                    "id": "652aa69c-593f-4329-87f5-ab9d3aa8ab4a",
+                    "mediaId": "652aa69c-593f-4329-87f5-ab9d3aa8ab4a",
+                    "key": "douban:3190880",
+                    "title": "生活大爆炸  第二季",
+                    "originalTitle": "The Big Bang Theory Season 2",
+                    "year": 2008,
+                    "type": "tv",
+                    "category": "tv",
+                    "posterUrl": "/img/douban?u=https%3A%2F%2Fimg3.doubanio.com%2Fview%2Fphoto%2Fm_ratio_poster%2Fpublic%2Fp2557622277.jpg",
+                    "platforms": ["bilibili", "tencent", "youku"]
+                  },
+                  "season": 1,
+                  "startedAt": "2026-11-29T11:16:33.000Z",
+                  "finishedAt": "2026-11-29T11:16:51.168Z",
+                  "platforms": [
+                    {
+                      "namespace": "tmdb",
+                      "status": "not_found",
+                      "reason": "这个 TMDB 编号已经属于另一部作品",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    }
+                  ]
+                },
+                {
+                  "id": "8b698e22-0e95-4006-b5c8-d13aa330e4cd",
+                  "card": {
+                    "id": "652aa69c-593f-4329-87f5-ab9d3aa8ab4a",
+                    "mediaId": "652aa69c-593f-4329-87f5-ab9d3aa8ab4a",
+                    "key": "douban:3190880",
+                    "title": "生活大爆炸  第二季",
+                    "originalTitle": "The Big Bang Theory Season 2",
+                    "year": 2008,
+                    "type": "tv",
+                    "category": "tv",
+                    "posterUrl": "/img/douban?u=https%3A%2F%2Fimg3.doubanio.com%2Fview%2Fphoto%2Fm_ratio_poster%2Fpublic%2Fp2557622277.jpg",
+                    "platforms": ["bilibili", "tencent", "youku"]
+                  },
+                  "season": 1,
+                  "startedAt": "2026-11-29T11:15:33.000Z",
+                  "finishedAt": "2026-11-29T11:16:48.819Z",
+                  "platforms": [
+                    {
+                      "namespace": "bilibili",
+                      "status": "approved",
+                      "reason": null,
+                      "changeRequestId": "a0854716-8ad3-4515-b4ab-bb1da910b0c3",
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "tencent",
+                      "status": "approved",
+                      "reason": null,
+                      "changeRequestId": "b717ad90-7b7a-4df0-bc22-39fa81f614db",
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "youku",
+                      "status": "approved",
+                      "reason": null,
+                      "changeRequestId": "32280e9d-8186-4a8c-b7f8-e507762a2616",
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "iqiyi",
+                      "status": "in_review",
+                      "reason": null,
+                      "changeRequestId": "9842e3e0-a934-4a8f-aedd-46c6ada760ad",
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "mgtv",
+                      "status": "not_found",
+                      "reason": "No matching collection surfaced in MangoTV search or domain-restricted web search; 360kan surfaced no MangoTV platform link for the 2008 series.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    }
+                  ]
+                },
+                {
+                  "id": "35716998-001a-4beb-a168-724b59706cbf",
+                  "card": {
+                    "id": "b91b5cc4-3a38-478c-abd4-e7d2ac4574b0",
+                    "mediaId": "b91b5cc4-3a38-478c-abd4-e7d2ac4574b0",
+                    "key": "tmdb:tv:130270",
+                    "title": "玉骨遥",
+                    "originalTitle": "玉骨遥",
+                    "year": 2023,
+                    "type": "tv",
+                    "category": "tv",
+                    "posterUrl": "https://image.tmdb.org/t/p/w500/lZtE6GQQgefxEGF2GzIBetIIVQ2.jpg",
+                    "platforms": ["tencent"]
+                  },
+                  "season": 1,
+                  "startedAt": "2026-11-29T11:15:33.000Z",
+                  "finishedAt": "2026-11-29T11:16:43.076Z",
+                  "platforms": [
+                    {
+                      "namespace": "tencent",
+                      "status": "approved",
+                      "reason": null,
+                      "changeRequestId": "46c8174f-5b01-4589-b377-90ba71c88fe9",
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "bilibili",
+                      "status": "not_found",
+                      "reason": "Platform search for 玉骨遥 returned no matching series collection; available evidence identifies the title as Tencent Video release.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "iqiyi",
+                      "status": "retry",
+                      "reason": "这次没有得出结论，稍后再找",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "mgtv",
+                      "status": "not_found",
+                      "reason": "Available title/platform evidence identifies the series as Tencent Video release; no matching Mango TV collection lead found.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    },
+                    {
+                      "namespace": "youku",
+                      "status": "not_found",
+                      "reason": "Available title/platform evidence identifies the series as Tencent Video release; no matching Youku collection lead found.",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    }
+                  ]
+                },
+                {
+                  "id": "21e33eaa-14e7-4382-b8e2-cd635194bfb3",
+                  "card": {
+                    "id": "430c9c5c-302f-4cca-83ad-e7effae6af30",
+                    "mediaId": "430c9c5c-302f-4cca-83ad-e7effae6af30",
+                    "key": "douban:37286769",
+                    "title": "有爱我们床上谈",
+                    "originalTitle": "有愛我們床上談",
+                    "year": 2026,
+                    "type": "tv",
+                    "category": "tv",
+                    "posterUrl": "/img/douban?u=https%3A%2F%2Fimg9.doubanio.com%2Fview%2Fphoto%2Fm_ratio_poster%2Fpublic%2Fp2934691196.jpg",
+                    "platforms": []
+                  },
+                  "season": 1,
+                  "startedAt": "2026-11-29T11:15:33.000Z",
+                  "finishedAt": "2026-11-29T11:16:13.252Z",
+                  "platforms": [
+                    {
+                      "namespace": "tmdb",
+                      "status": "retry",
+                      "reason": "这次没有得出结论，稍后再找",
+                      "changeRequestId": null,
+                      "liveChangeRequestId": null
+                    }
+                  ]
+                }
+              ],
+              "summary": {
+                "explored": 2015,
+                "found": 1045,
+                "approved": 1410,
+                "inReview": 215
+              },
+              "nextBefore": "2026-11-29T11:16:13.252Z"
+            }
+          ],
+          "pageParams": [null]
+        },
+        "status": "success",
+        "dataUpdatedAt": 1795991683520
+      }
+    }
+  ]
+}

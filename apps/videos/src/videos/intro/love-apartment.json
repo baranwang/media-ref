@@ -1,0 +1,203 @@
+{
+  "_source": "MediaRef get_media tmdb:tv:68809 + get_catalog_detail, fetched 2026-11-29",
+  "document": {
+    "media": {
+      "id": "c109f99f-5d67-4add-8466-cc0421e52b72",
+      "type": "MEDIA_TYPE_TV",
+      "baseline": "tmdb",
+      "snapshot": {
+        "title": "爱情公寓",
+        "originalTitle": "爱情公寓",
+        "year": 2009,
+        "type": "MEDIA_TYPE_TV",
+        "seasons": [
+          { "episodeCount": 14, "airYear": 2015 },
+          { "season": 1, "episodeCount": 20, "airYear": 2009 },
+          { "season": 2, "episodeCount": 20, "airYear": 2011 },
+          { "season": 3, "episodeCount": 24, "airYear": 2012 },
+          { "season": 4, "episodeCount": 24, "airYear": 2014 },
+          { "season": 5, "episodeCount": 36, "airYear": 2020 }
+        ]
+      }
+    },
+    "externalIds": [
+      { "namespace": "imdb", "nativeId": "tt1862521" },
+      { "namespace": "tmdb", "nativeId": "tv:68809" },
+      { "namespace": "trakt", "nativeId": "show:73948" },
+      { "namespace": "tvdb", "nativeId": "245601" }
+    ],
+    "variants": [
+      {
+        "id": "a00cd089-a96c-4ce2-a511-36f87806661d",
+        "mediaId": "c109f99f-5d67-4add-8466-cc0421e52b72",
+        "namespace": "iqiyi",
+        "label": "原声",
+        "isDefault": true
+      },
+      {
+        "id": "eaa8e99a-ea45-4ae5-9c88-1bc8b16725a5",
+        "mediaId": "c109f99f-5d67-4add-8466-cc0421e52b72",
+        "namespace": "tencent",
+        "label": "原声",
+        "isDefault": true
+      },
+      {
+        "id": "a4f00df9-5a51-4e26-9aa7-7cb1d0e5392d",
+        "mediaId": "c109f99f-5d67-4add-8466-cc0421e52b72",
+        "namespace": "youku",
+        "label": "原声",
+        "isDefault": true
+      }
+    ],
+    "associations": [
+      {
+        "id": "db02a0b8-2e3a-4d5d-bf2c-08cee2ead21a",
+        "mediaId": "c109f99f-5d67-4add-8466-cc0421e52b72",
+        "namespace": "douban",
+        "nativeId": "10793510",
+        "status": "ASSOCIATION_STATUS_CONFIRMED",
+        "segments": [
+          { "season": 4, "episodeStart": 1, "targetEpisodeStart": 1, "baseline": "tmdb" }
+        ],
+        "title": "爱情公寓4",
+        "episodeCount": 24
+      },
+      {
+        "id": "195907be-3cc2-4b46-8b17-1dd40d1a121a",
+        "mediaId": "c109f99f-5d67-4add-8466-cc0421e52b72",
+        "namespace": "douban",
+        "nativeId": "3926132",
+        "status": "ASSOCIATION_STATUS_CONFIRMED",
+        "segments": [
+          { "season": 1, "episodeStart": 1, "targetEpisodeStart": 1, "baseline": "tmdb" }
+        ],
+        "title": "爱情公寓",
+        "episodeCount": 20
+      },
+      {
+        "id": "1d22a7fe-3c2c-4475-a2c5-343f70b2aff3",
+        "mediaId": "c109f99f-5d67-4add-8466-cc0421e52b72",
+        "namespace": "douban",
+        "nativeId": "6312211",
+        "status": "ASSOCIATION_STATUS_CONFIRMED",
+        "segments": [
+          { "season": 3, "episodeStart": 1, "targetEpisodeStart": 1, "baseline": "tmdb" }
+        ],
+        "title": "爱情公寓3",
+        "episodeCount": 24
+      },
+      {
+        "id": "0a489578-95b8-48dc-ad10-4c372bc1a285",
+        "mediaId": "c109f99f-5d67-4add-8466-cc0421e52b72",
+        "namespace": "iqiyi",
+        "nativeId": "151646701",
+        "variantId": "a00cd089-a96c-4ce2-a511-36f87806661d",
+        "status": "ASSOCIATION_STATUS_CONFIRMED",
+        "segments": [
+          {
+            "season": 4,
+            "episodeStart": 1,
+            "episodeEnd": 24,
+            "targetEpisodeStart": 1,
+            "baseline": "tmdb"
+          }
+        ],
+        "title": "爱情公寓4",
+        "episodeCount": 24
+      },
+      {
+        "id": "a46dd761-f074-4601-812e-273e34fbd710",
+        "mediaId": "c109f99f-5d67-4add-8466-cc0421e52b72",
+        "namespace": "iqiyi",
+        "nativeId": "110383301",
+        "variantId": "a00cd089-a96c-4ce2-a511-36f87806661d",
+        "status": "ASSOCIATION_STATUS_CONFIRMED",
+        "segments": [
+          {
+            "season": 3,
+            "episodeStart": 1,
+            "episodeEnd": 24,
+            "targetEpisodeStart": 1,
+            "baseline": "tmdb"
+          }
+        ],
+        "title": "爱情公寓3",
+        "episodeCount": 24
+      },
+      {
+        "id": "f3cdb215-e348-41c7-a9ef-a5acf50774f1",
+        "mediaId": "c109f99f-5d67-4add-8466-cc0421e52b72",
+        "namespace": "tencent",
+        "nativeId": "f7vj14icpqiqc7f",
+        "variantId": "eaa8e99a-ea45-4ae5-9c88-1bc8b16725a5",
+        "status": "ASSOCIATION_STATUS_CONFIRMED",
+        "segments": [
+          { "season": 4, "episodeStart": 1, "targetEpisodeStart": 1, "baseline": "tmdb" }
+        ],
+        "title": "爱情公寓4",
+        "episodeCount": 24
+      },
+      {
+        "id": "fbf66938-1223-4430-a0c7-8e6946fb8b8d",
+        "mediaId": "c109f99f-5d67-4add-8466-cc0421e52b72",
+        "namespace": "tencent",
+        "nativeId": "zaasslvhhyy1sg7",
+        "variantId": "eaa8e99a-ea45-4ae5-9c88-1bc8b16725a5",
+        "status": "ASSOCIATION_STATUS_CONFIRMED",
+        "segments": [
+          { "season": 3, "episodeStart": 1, "targetEpisodeStart": 1, "baseline": "tmdb" }
+        ],
+        "title": "爱情公寓3",
+        "episodeCount": 24
+      },
+      {
+        "id": "6864c987-5cd2-4bce-b621-5e476aac607d",
+        "mediaId": "c109f99f-5d67-4add-8466-cc0421e52b72",
+        "namespace": "youku",
+        "nativeId": "cc17d7d6962411de83b1",
+        "variantId": "a4f00df9-5a51-4e26-9aa7-7cb1d0e5392d",
+        "status": "ASSOCIATION_STATUS_CONFIRMED",
+        "segments": [
+          { "season": 1, "episodeStart": 1, "targetEpisodeStart": 1, "baseline": "tmdb" }
+        ],
+        "title": "爱情公寓 第一季",
+        "episodeCount": 20
+      }
+    ],
+    "platformStatuses": {
+      "tencent": { "status": "PLATFORM_STATUS_ASSOCIATED" },
+      "iqiyi": { "status": "PLATFORM_STATUS_ASSOCIATED" },
+      "youku": { "status": "PLATFORM_STATUS_ASSOCIATED" },
+      "bilibili": {
+        "status": "PLATFORM_STATUS_NOT_FOUND",
+        "checkedAt": "2026-11-29T06:37:45.818Z"
+      },
+      "mgtv": { "status": "PLATFORM_STATUS_NOT_FOUND", "checkedAt": "2026-11-29T06:37:45.818Z" }
+    }
+  },
+  "detail": {
+    "card": {
+      "key": "tmdb:tv:68809",
+      "namespace": "tmdb",
+      "type": "MEDIA_TYPE_TV",
+      "title": "爱情公寓",
+      "originalTitle": "爱情公寓",
+      "year": 2009,
+      "posterUrl": "https://image.tmdb.org/t/p/w500/jLMUydug1jJxAZdAuT5Y2JnjvQI.jpg",
+      "mediaId": "c109f99f-5d67-4add-8466-cc0421e52b72",
+      "platforms": ["iqiyi", "tencent", "youku"]
+    },
+    "backdropUrl": "https://image.tmdb.org/t/p/w1280/s0IbaQ6Ielysg7gsizR5amtOEmr.jpg",
+    "genres": ["剧情", "喜剧"],
+    "regions": ["中国"],
+    "status": "ended",
+    "yearEnd": 2020,
+    "seasons": [
+      { "season": 1, "episodeCount": 20 },
+      { "season": 2, "episodeCount": 20 },
+      { "season": 3, "episodeCount": 24 },
+      { "season": 4, "episodeCount": 24 },
+      { "season": 5, "episodeCount": 36 }
+    ]
+  }
+}

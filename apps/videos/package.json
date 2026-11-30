@@ -1,0 +1,29 @@
+{
+  "name": "@media-ref/videos",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "studio": "remotion studio",
+    "render": "remotion render"
+  },
+  "dependencies": {
+    "@bufbuild/protobuf": "catalog:",
+    "@media-ref/client": "workspace:*",
+    "@media-ref/mcp-app": "workspace:*",
+    "@media-ref/ui": "workspace:*",
+    "@remotion/bundler": "4.0.547",
+    "@remotion/cli": "4.0.547",
+    "@remotion/tailwind-v4": "4.0.547",
+    "@tanstack/react-query": "^5.108.4",
+    "@tanstack/react-router": "1.170.46",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "remotion": "4.0.547",
+    "tailwindcss": "catalog:"
+  },
+  "devDependencies": {
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "typescript": "catalog:"
+  }
+}

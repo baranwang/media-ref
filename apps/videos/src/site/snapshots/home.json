@@ -1,0 +1,441 @@
+{
+  "_source": "https://mediaref.org/ 2026-11-29T22:37:11.612Z",
+  "mutations": [],
+  "queries": [
+    {
+      "queryKey": ["trending", "tmdb", "all", 6],
+      "queryHash": "[\"trending\",\"tmdb\",\"all\",6]",
+      "state": {
+        "data": [
+          {
+            "id": "f7f80a57-414e-411a-8dc3-d7de79fad356",
+            "mediaId": "f7f80a57-414e-411a-8dc3-d7de79fad356",
+            "key": "tmdb:tv:171802",
+            "title": "Blade Runner 2099",
+            "originalTitle": "Blade Runner 2099",
+            "year": 2026,
+            "type": "tv",
+            "category": "tv",
+            "posterUrl": "https://image.tmdb.org/t/p/w500/q3n6nEjq433I1OE64ZYkAvCqlKO.jpg",
+            "platforms": []
+          },
+          {
+            "id": "c33a39b2-64b6-46cd-8269-c9a3b76298ee",
+            "mediaId": "c33a39b2-64b6-46cd-8269-c9a3b76298ee",
+            "key": "tmdb:movie:1003596",
+            "title": "复仇者联盟5",
+            "originalTitle": "Avengers: Doomsday",
+            "year": 2026,
+            "type": "movie",
+            "category": "movie",
+            "posterUrl": "https://image.tmdb.org/t/p/w500/1CXOvSlK8R0dqc4u1QqDDZkH3ql.jpg",
+            "platforms": []
+          },
+          {
+            "id": "f134711a-8b53-43b4-96c3-b19d0b9bbc35",
+            "mediaId": "f134711a-8b53-43b4-96c3-b19d0b9bbc35",
+            "key": "tmdb:movie:1153576",
+            "title": "街头霸王",
+            "originalTitle": "Street Fighter",
+            "year": 2026,
+            "type": "movie",
+            "category": "movie",
+            "posterUrl": "https://image.tmdb.org/t/p/w500/B7id5YjOBmyvlzIRrlhqA051EW.jpg",
+            "platforms": []
+          },
+          {
+            "id": "60cd4955-20a6-4f60-9eaf-6c05495e9240",
+            "mediaId": "60cd4955-20a6-4f60-9eaf-6c05495e9240",
+            "key": "tmdb:movie:1300968",
+            "title": "饥饿游戏：收获日出",
+            "originalTitle": "The Hunger Games: Sunrise on the Reaping",
+            "year": 2026,
+            "type": "movie",
+            "category": "movie",
+            "posterUrl": "https://image.tmdb.org/t/p/w500/r47dh8cGfgJ7yCq07oBY7bS1sKs.jpg",
+            "platforms": []
+          },
+          {
+            "id": "587e3bd5-88a5-474f-9126-6adcc490b2b5",
+            "mediaId": "587e3bd5-88a5-474f-9126-6adcc490b2b5",
+            "key": "tmdb:movie:1368337",
+            "title": "奥德赛",
+            "originalTitle": "The Odyssey",
+            "year": 2026,
+            "type": "movie",
+            "category": "movie",
+            "posterUrl": "https://image.tmdb.org/t/p/w500/Aj0Uykxj0vhwVsyrRJka0aM3SP1.jpg",
+            "platforms": []
+          },
+          {
+            "id": "49150376-25a2-4fdc-8808-5652f3f34746",
+            "mediaId": "49150376-25a2-4fdc-8808-5652f3f34746",
+            "key": "tmdb:movie:969681",
+            "title": "蜘蛛侠：崭新之日",
+            "originalTitle": "Spider-Man: Brand New Day",
+            "year": 2026,
+            "type": "movie",
+            "category": "movie",
+            "posterUrl": "https://image.tmdb.org/t/p/w500/9zFVOpQ0QSg0pOHQdFtNj7NDamp.jpg",
+            "platforms": ["bilibili", "iqiyi", "mgtv", "tencent", "youku"]
+          }
+        ],
+        "status": "success",
+        "dataUpdatedAt": 1795991805710
+      }
+    },
+    {
+      "queryKey": ["trending", "douban", "all", 6],
+      "queryHash": "[\"trending\",\"douban\",\"all\",6]",
+      "state": {
+        "data": [
+          {
+            "id": "3e1981bd-3368-4923-bac9-598c01f31ce7",
+            "mediaId": "3e1981bd-3368-4923-bac9-598c01f31ce7",
+            "key": "douban:35235320",
+            "title": "两京十五日",
+            "originalTitle": null,
+            "year": 2026,
+            "type": "tv",
+            "category": "tv",
+            "posterUrl": "/img/douban?u=https%3A%2F%2Fimg2.doubanio.com%2Fview%2Fphoto%2Fm_ratio_poster%2Fpublic%2Fp2937593221.jpg",
+            "platforms": ["iqiyi"]
+          },
+          {
+            "id": "fff24fb8-7eb1-4708-ba66-74ee350c59bc",
+            "mediaId": "fff24fb8-7eb1-4708-ba66-74ee350c59bc",
+            "key": "douban:36847425",
+            "title": "可能的爱",
+            "originalTitle": "가능한 사랑",
+            "year": 2026,
+            "type": "movie",
+            "category": "movie",
+            "posterUrl": "/img/douban?u=https%3A%2F%2Fimg3.doubanio.com%2Fview%2Fphoto%2Fm_ratio_poster%2Fpublic%2Fp2935488630.jpg",
+            "platforms": []
+          },
+          {
+            "id": "20f9d400-2463-48fd-8bee-9b4dabd791da",
+            "mediaId": "20f9d400-2463-48fd-8bee-9b4dabd791da",
+            "key": "douban:36689621",
+            "title": "今天是太阳雨",
+            "originalTitle": null,
+            "year": 2026,
+            "type": "tv",
+            "category": "tv",
+            "posterUrl": "/img/douban?u=https%3A%2F%2Fimg3.doubanio.com%2Fview%2Fphoto%2Fm_ratio_poster%2Fpublic%2Fp2935903589.jpg",
+            "platforms": ["mgtv"]
+          },
+          {
+            "id": "08c169ec-fb8b-4fd1-b1ed-2eaadb74eda2",
+            "mediaId": "08c169ec-fb8b-4fd1-b1ed-2eaadb74eda2",
+            "key": "douban:37503053",
+            "title": "魔法秘境",
+            "originalTitle": null,
+            "year": 2026,
+            "type": "movie",
+            "category": "movie",
+            "posterUrl": "/img/douban?u=https%3A%2F%2Fimg3.doubanio.com%2Fview%2Fphoto%2Fm_ratio_poster%2Fpublic%2Fp2937074540.jpg",
+            "platforms": ["youku"]
+          },
+          {
+            "id": "86b3fa05-3870-4a90-b81d-8ac4ab9798aa",
+            "mediaId": "86b3fa05-3870-4a90-b81d-8ac4ab9798aa",
+            "key": "douban:27296651",
+            "title": "不为人知的故事",
+            "originalTitle": null,
+            "year": 2026,
+            "type": "tv",
+            "category": "tv",
+            "posterUrl": "/img/douban?u=https%3A%2F%2Fimg3.doubanio.com%2Fview%2Fphoto%2Fm_ratio_poster%2Fpublic%2Fp2937833883.jpg",
+            "platforms": ["youku"]
+          },
+          {
+            "id": "4a81512a-89ba-42b5-b006-d5bb0010f8c3",
+            "mediaId": "4a81512a-89ba-42b5-b006-d5bb0010f8c3",
+            "key": "douban:37937477",
+            "title": "你是电影",
+            "originalTitle": null,
+            "year": 2026,
+            "type": "movie",
+            "category": "movie",
+            "posterUrl": "/img/douban?u=https%3A%2F%2Fimg3.doubanio.com%2Fview%2Fphoto%2Fm_ratio_poster%2Fpublic%2Fp2930775212.jpg",
+            "platforms": []
+          }
+        ],
+        "status": "success",
+        "dataUpdatedAt": 1795991805823
+      }
+    },
+    {
+      "queryKey": ["trending", "bangumi", "all", 6],
+      "queryHash": "[\"trending\",\"bangumi\",\"all\",6]",
+      "state": {
+        "data": [
+          {
+            "id": "8b374d2e-4871-4686-9369-3355a5b950d9",
+            "mediaId": "8b374d2e-4871-4686-9369-3355a5b950d9",
+            "key": "bangumi:554779",
+            "title": "学生会也有洞！",
+            "originalTitle": "生徒会にも穴はある！",
+            "year": 2026,
+            "type": "tv",
+            "category": "anime",
+            "posterUrl": "https://lain.bgm.tv/pic/cover/l/17/c7/554779_oPitO.jpg",
+            "platforms": []
+          },
+          {
+            "id": "518984a1-c670-4126-ab9e-a618b58888d5",
+            "mediaId": "518984a1-c670-4126-ab9e-a618b58888d5",
+            "key": "bangumi:975",
+            "title": "航海王",
+            "originalTitle": "ONE PIECE",
+            "year": 1999,
+            "type": "tv",
+            "category": "anime",
+            "posterUrl": "https://lain.bgm.tv/pic/cover/l/92/97/975_GFGYI.jpg",
+            "platforms": []
+          },
+          {
+            "id": "dd33725f-a746-4e40-b180-2f7a5d32d067",
+            "mediaId": "dd33725f-a746-4e40-b180-2f7a5d32d067",
+            "key": "bangumi:622288",
+            "title": "FX战士久留美",
+            "originalTitle": "FX戦士くるみちゃん",
+            "year": 2026,
+            "type": "tv",
+            "category": "anime",
+            "posterUrl": "https://lain.bgm.tv/pic/cover/l/d3/99/622288_nmbC3.jpg",
+            "platforms": []
+          },
+          {
+            "id": "a630fda5-4ed2-47a6-9621-64be536dd328",
+            "mediaId": "a630fda5-4ed2-47a6-9621-64be536dd328",
+            "key": "bangumi:899",
+            "title": "名侦探柯南",
+            "originalTitle": "名探偵コナン",
+            "year": 1996,
+            "type": "tv",
+            "category": "anime",
+            "posterUrl": "https://lain.bgm.tv/pic/cover/l/01/88/899_REwVW.jpg",
+            "platforms": []
+          },
+          {
+            "id": "97905d18-c484-440b-a26a-750f1fccbd01",
+            "mediaId": "97905d18-c484-440b-a26a-750f1fccbd01",
+            "key": "bangumi:568244",
+            "title": "药屋少女的呢喃 第三季",
+            "originalTitle": "薬屋のひとりごと 第3期",
+            "year": 2026,
+            "type": "tv",
+            "category": "anime",
+            "posterUrl": "https://lain.bgm.tv/pic/cover/l/55/e2/568244_e64dA.jpg",
+            "platforms": []
+          },
+          {
+            "id": "a1d8e5c9-31a6-431f-af69-50e77efa5ef0",
+            "mediaId": "a1d8e5c9-31a6-431f-af69-50e77efa5ef0",
+            "key": "bangumi:624085",
+            "title": "乱世千金倪亚‧利斯顿转生为娇弱千金的弑神武人华丽无双录",
+            "originalTitle": "凶乱令嬢ニア・リストン 病弱令嬢に転生した神殺しの武人の華麗なる無双録",
+            "year": 2026,
+            "type": "tv",
+            "category": "anime",
+            "posterUrl": "https://lain.bgm.tv/pic/cover/l/c6/8d/624085_5dXDL.jpg",
+            "platforms": []
+          }
+        ],
+        "status": "success",
+        "dataUpdatedAt": 1795991805825
+      }
+    },
+    {
+      "queryKey": ["trending", "trakt", "all", 6],
+      "queryHash": "[\"trending\",\"trakt\",\"all\",6]",
+      "state": {
+        "data": [
+          {
+            "id": "7eb5f691-d83b-4eb7-af36-e294b3b180b7",
+            "mediaId": "7eb5f691-d83b-4eb7-af36-e294b3b180b7",
+            "key": "tmdb:tv:84773",
+            "title": "指环王：力量之戒",
+            "originalTitle": "The Lord of the Rings: The Rings of Power",
+            "year": 2022,
+            "type": "tv",
+            "category": "tv",
+            "posterUrl": "https://image.tmdb.org/t/p/w500/x4puqjv2DJL5JnicLzEl8YmEkNc.jpg",
+            "platforms": []
+          },
+          {
+            "id": "2ecf3120-85c1-464f-9a09-dba5341565f7",
+            "mediaId": "2ecf3120-85c1-464f-9a09-dba5341565f7",
+            "key": "tmdb:tv:259909",
+            "title": "嗜血法医：杀魔复生",
+            "originalTitle": "Dexter: Resurrection",
+            "year": 2025,
+            "type": "tv",
+            "category": "tv",
+            "posterUrl": "https://image.tmdb.org/t/p/w500/7VEnzLC07bIlOtSxnNKrXd5vMWO.jpg",
+            "platforms": []
+          },
+          {
+            "id": "623f1869-39fb-4fa5-95af-4f790a7381aa",
+            "mediaId": "623f1869-39fb-4fa5-95af-4f790a7381aa",
+            "key": "tmdb:tv:153312",
+            "title": "塔尔萨之王",
+            "originalTitle": "Tulsa King",
+            "year": 2022,
+            "type": "tv",
+            "category": "tv",
+            "posterUrl": "https://image.tmdb.org/t/p/w500/7kIKWlPZraQNQTHrUZWKEZft9hp.jpg",
+            "platforms": []
+          },
+          {
+            "id": "f7f80a57-414e-411a-8dc3-d7de79fad356",
+            "mediaId": "f7f80a57-414e-411a-8dc3-d7de79fad356",
+            "key": "tmdb:tv:171802",
+            "title": "Blade Runner 2099",
+            "originalTitle": "Blade Runner 2099",
+            "year": 2026,
+            "type": "tv",
+            "category": "tv",
+            "posterUrl": "https://image.tmdb.org/t/p/w500/q3n6nEjq433I1OE64ZYkAvCqlKO.jpg",
+            "platforms": []
+          },
+          {
+            "id": "72d5b9c1-8e5d-4622-b86d-1f4927a800ac",
+            "mediaId": "72d5b9c1-8e5d-4622-b86d-1f4927a800ac",
+            "key": "tmdb:tv:103540",
+            "title": "Percy Jackson and the Olympians",
+            "originalTitle": "Percy Jackson and the Olympians",
+            "year": 2023,
+            "type": "tv",
+            "category": "tv",
+            "posterUrl": "https://image.tmdb.org/t/p/w500/2mOn8iHzENWnd50U2JupruQfkfX.jpg",
+            "platforms": []
+          },
+          {
+            "id": "aa1ed210-edcd-4589-9cae-f9080bae379a",
+            "mediaId": "aa1ed210-edcd-4589-9cae-f9080bae379a",
+            "key": "tmdb:tv:247718",
+            "title": "MobLand",
+            "originalTitle": "MobLand",
+            "year": 2025,
+            "type": "tv",
+            "category": "tv",
+            "posterUrl": "https://image.tmdb.org/t/p/w500/33Lga6r9lYdjDX1Bty6zV28TlFu.jpg",
+            "platforms": []
+          }
+        ],
+        "status": "success",
+        "dataUpdatedAt": 1795991805726
+      }
+    },
+    {
+      "queryKey": ["demands", 4, 0],
+      "queryHash": "[\"demands\",4,0]",
+      "state": {
+        "data": [
+          {
+            "id": "57ddfbcd-249b-4984-b767-debd99ddcb3a",
+            "card": {
+              "id": "587e3bd5-88a5-474f-9126-6adcc490b2b5",
+              "mediaId": "587e3bd5-88a5-474f-9126-6adcc490b2b5",
+              "key": "tmdb:movie:1368337",
+              "title": "奥德赛",
+              "originalTitle": "The Odyssey",
+              "year": 2026,
+              "type": "movie",
+              "category": "movie",
+              "posterUrl": "https://image.tmdb.org/t/p/w500/Aj0Uykxj0vhwVsyrRJka0aM3SP1.jpg",
+              "platforms": []
+            },
+            "demandCount": 70,
+            "season": null,
+            "lastDemandedAt": "2026-11-29T22:25:52.845Z"
+          },
+          {
+            "id": "7434f5c6-c61d-4a34-934c-46314be3411c",
+            "card": {
+              "id": "7ceeb1ee-8b0d-4627-8e37-5095d19808b1",
+              "mediaId": "7ceeb1ee-8b0d-4627-8e37-5095d19808b1",
+              "key": "tmdb:tv:208929",
+              "title": "蓝色星球3",
+              "originalTitle": "Blue Planet III",
+              "year": 2026,
+              "type": "tv",
+              "category": "tv",
+              "posterUrl": "https://image.tmdb.org/t/p/w500/cKZm1Hz8mpFvHZPjc8M8aG4F2U9.jpg",
+              "platforms": ["iqiyi", "youku"]
+            },
+            "demandCount": 68,
+            "season": 1,
+            "lastDemandedAt": "2026-11-29T22:25:54.610Z"
+          },
+          {
+            "id": "b93cd8b9-64b9-40bf-a195-55b43a643b60",
+            "card": {
+              "id": "a1974b63-e1bf-4957-a222-99c4558e3640",
+              "mediaId": "a1974b63-e1bf-4957-a222-99c4558e3640",
+              "key": "tmdb:movie:10775",
+              "title": "无间道",
+              "originalTitle": "無間道",
+              "year": 2002,
+              "type": "movie",
+              "category": "movie",
+              "posterUrl": "https://image.tmdb.org/t/p/w500/Apy624adTXc4prITxtcVbEdUPUm.jpg",
+              "platforms": ["iqiyi", "youku"]
+            },
+            "demandCount": 55,
+            "season": null,
+            "lastDemandedAt": "2026-11-29T22:05:46.050Z"
+          },
+          {
+            "id": "881bb63e-9b44-4997-bbf8-2f676682778f",
+            "card": {
+              "id": "3aa43b1c-f164-4e46-b6e9-57fdb1c19085",
+              "mediaId": "3aa43b1c-f164-4e46-b6e9-57fdb1c19085",
+              "key": "tmdb:movie:5528",
+              "title": "放牛班的春天",
+              "originalTitle": "Les Choristes",
+              "year": 2004,
+              "type": "movie",
+              "category": "movie",
+              "posterUrl": "https://image.tmdb.org/t/p/w500/d623rdQLxw7QhdP7ECsz1UkJrHl.jpg",
+              "platforms": ["iqiyi", "youku"]
+            },
+            "demandCount": 47,
+            "season": null,
+            "lastDemandedAt": "2026-11-29T19:03:36.250Z"
+          }
+        ],
+        "status": "success",
+        "dataUpdatedAt": 1795991805619
+      }
+    },
+    {
+      "queryKey": ["search", "https://www.bilibili.com/bangumi/play/ss40713"],
+      "queryHash": "[\"search\",\"https://www.bilibili.com/bangumi/play/ss40713\"]",
+      "state": {
+        "data": {
+          "items": [
+            {
+              "id": "a462ce92-9e1d-4c5a-8c31-5ad99fe42c22",
+              "mediaId": "a462ce92-9e1d-4c5a-8c31-5ad99fe42c22",
+              "key": "tmdb:tv:1429",
+              "title": "进击的巨人",
+              "originalTitle": "進撃の巨人",
+              "year": 2013,
+              "type": "tv",
+              "category": "anime",
+              "posterUrl": "https://image.tmdb.org/t/p/w500/1j3s19nko8OtGhCRwRMDGmr0m5O.jpg",
+              "platforms": ["bilibili", "iqiyi"]
+            }
+          ],
+          "matchedAsLink": true
+        },
+        "status": "success",
+        "dataUpdatedAt": 1795991823811
+      }
+    }
+  ]
+}
