@@ -2109,6 +2109,60 @@ describe("catalog-group exploration", () => {
     expect(await externalIds(testDb, mediaId)).toEqual([]);
   });
 
+  test("a same-year season of the same small count is no identity evidence for a per-season submission (#225)", async () => {
+    const toolReplies: unknown[] = [];
+    let step = 0;
+    const { testDb, mediaId, runJobs } = await setup({
+      baseline: "bangumi",
+      type: "tv",
+      title: "冷门译名 第二季",
+      originalTitle: null,
+      year: 2026,
+      seasons: [{ season: 1, episodeCount: 3, airYear: 2026 }],
+      externalIds: [],
+      bangumiAssociation: "499991",
+      explorationAgent: { maxDurationMs: 10 * 60_000, clockMs: () => T0.getTime() },
+      extraHttpStub(request) {
+        const url = new URL(request.url);
+        if (request.namespace === "bangumi" && url.pathname.endsWith("/subjects/499991")) {
+          return json(request.url, { id: 499991, type: 2, name: "冷门译名 第二季", eps: 3 });
+        }
+        if (request.namespace === "tmdb" && url.pathname.endsWith("/search/tv")) {
+          return json(request.url, { results: [] });
+        }
+        // One matching title and a 3-episode 2026 season: the count matches, but is too small to prove anything.
+        if (url.pathname.endsWith("/tv/311842")) {
+          return json(request.url, {
+            id: 311842,
+            name: "冷门译名",
+            first_air_date: "2025-10-01",
+            seasons: [
+              { season_number: 1, episode_count: 12, air_date: "2025-10-01" },
+              { season_number: 2, episode_count: 3, air_date: "2026-10-01" },
+            ],
+            external_ids: {},
+          });
+        }
+        return null;
+      },
+      invokeModel(request) {
+        const last = request.messages.at(-1);
+        if (last?.role === "tool") toolReplies.push(JSON.parse(last.content));
+        step += 1;
+        if (step === 1) return callTool("submit_tmdb_id", { nativeId: "tv:311842", season: 2 });
+        return callTool("mark_not_found", { reason: "unverified" });
+      },
+    });
+
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({
+      ok: false,
+      error: "IDENTITY_CHECK_FAILED",
+      reason: "insufficient_identity_evidence",
+    });
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+  });
+
   test("approving the Douban request while TMDB is still missing reopens the demand to retry TMDB", async () => {
     const { testDb, mediaId, runJobs } = await setup({
       baseline: "douban",

@@ -1837,6 +1837,9 @@ function countMatchedIndependentTitles(
   return matchedGroups.size;
 }
 
+/** A matching season with fewer episodes than this is too common to corroborate identity. */
+const MIN_IDENTITY_SEASON_EPISODES = 4;
+
 function evaluateTmdbIdentityMatch(
   media: ExplorationTargetMedia,
   source: TmdbLookupSourceContext,
@@ -1887,7 +1890,7 @@ function evaluateTmdbIdentityMatch(
       (s) =>
         s.season > 0 &&
         s.airYear != null &&
-        s.episodeCount >= 4 &&
+        s.episodeCount >= MIN_IDENTITY_SEASON_EPISODES &&
         source.seasons.some(
           (target) => target.airYear === s.airYear && target.episodeCount === s.episodeCount,
         ),
@@ -2274,11 +2277,15 @@ function createTmdbLookup(
   /**
    * Whether the placement on `candidate` is episode-count evidence of identity: the same count, or
    * the entry's episodes in parts. A season still airing (`airing_same_year`) matches any count
-   * below the entry's, even an empty season, so it proves nothing about identity.
+   * below the entry's, even an empty season, so it proves nothing about identity. Like a matching
+   * season without a placement, a count below four is too small to prove anything either.
    */
   const countPlacesEntry = (candidate: TmdbIdentityDetails) => {
-    const rule = placeEntrySeason(candidate)?.rule;
-    return rule === "same_year_and_count" || rule === "split_episodes";
+    const placement = placeEntrySeason(candidate);
+    if (placement?.rule !== "same_year_and_count" && placement?.rule !== "split_episodes")
+      return false;
+    const placed = candidate.snapshot.seasons.find((s) => s.season === placement.season);
+    return (placed?.episodeCount ?? 0) >= MIN_IDENTITY_SEASON_EPISODES;
   };
   const submit = async (
     candidate: TmdbIdentityDetails,
