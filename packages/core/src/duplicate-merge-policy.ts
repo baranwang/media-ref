@@ -202,6 +202,8 @@ export type CatalogEntrySeasonRule =
 export interface CatalogEntrySeasonPlacement {
   season: number;
   rule: CatalogEntrySeasonRule;
+  /** `split_episodes`: the entry's own episode count, to tell segments covering it all apart. */
+  entryEpisodes?: number;
 }
 
 /** Below this an episode count is too small for a multiple of it to say anything. */
@@ -266,7 +268,8 @@ export function placeCatalogEntrySeason(
   const split = sameYear.find(
     (s) => s.season === named && isSplitEpisodeCount(only.episodeCount, s.episodeCount),
   );
-  if (split) return { season: split.season, rule: "split_episodes" };
+  if (split)
+    return { season: split.season, rule: "split_episodes", entryEpisodes: only.episodeCount };
   return null;
 }
 
@@ -300,9 +303,26 @@ export function requestedCatalogEntrySeason(
 }
 
 /**
+ * Whether a segment on the entry's own season 1 covers all of it: from episode 1 to its last
+ * episode or an open end. Only such a segment covers a whole season the entry is split into.
+ */
+export function coversWholeCatalogEntrySeason(
+  segment: { episodeStart: number; episodeEnd: number | null },
+  placement: CatalogEntrySeasonPlacement,
+): boolean {
+  return (
+    segment.episodeStart === 1 &&
+    (segment.episodeEnd === null ||
+      (placement.entryEpisodes !== undefined && segment.episodeEnd >= placement.entryEpisodes))
+  );
+}
+
+/**
  * Moves the source's own-baseline season-1 segments onto the placed season of the target's
- * baseline. A `split_episodes` placement has no one-to-one positions: each segment becomes the
- * whole season, non-linear.
+ * baseline. A `split_episodes` placement has no one-to-one positions: a segment covering the
+ * whole entry becomes the whole season, non-linear; a segment covering part of it (E7–12 of 12)
+ * can't say which parts it covers, so it keeps its range, non-linear, and is flagged for review
+ * rather than growing to the whole season.
  */
 export function rebaseCatalogEntrySegments<
   S extends {
@@ -312,6 +332,7 @@ export function rebaseCatalogEntrySegments<
     episodeEnd: number | null;
     targetEpisodeStart: number;
     nonLinear?: boolean;
+    needsReview?: boolean;
   },
 >(
   segments: readonly S[],
@@ -322,9 +343,10 @@ export function rebaseCatalogEntrySegments<
   return segments.map((s) => {
     if (s.season !== 1 || s.baseline !== sourceBaseline) return s;
     const moved = { ...s, season: placement.season, baseline: targetBaseline };
-    return placement.rule === "split_episodes"
+    if (placement.rule !== "split_episodes") return moved;
+    return coversWholeCatalogEntrySeason(s, placement)
       ? { ...moved, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1, nonLinear: true }
-      : moved;
+      : { ...moved, nonLinear: true, needsReview: true };
   });
 }
 

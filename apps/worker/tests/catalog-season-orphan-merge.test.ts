@@ -12,6 +12,7 @@ import {
   mergeMedia,
   MediaSyncError,
   placeCatalogEntrySeason,
+  rebaseCatalogEntrySegments,
   titleSeasonNumber,
   verifyAndAutoMergeDuplicateMedia,
   type TmdbGateway,
@@ -1288,6 +1289,7 @@ describe("Douban per-season entries of a Douban-baseline TMDB parent (#225)", ()
     expect(place("一年一度喜剧大赛 第二季", 12, 2022, COMEDY_SEASONS)).toEqual({
       season: 2,
       rule: "split_episodes",
+      entryEpisodes: 12,
     });
     expect(place("一年一度喜剧大赛 Season 2", 12, 2022, COMEDY_SEASONS)).toMatchObject({
       season: 2,
@@ -1663,5 +1665,134 @@ describe("Change requests moved with a split-parts entry (#225)", () => {
         previousStatus: "needs_review",
       },
     });
+  });
+});
+
+describe("Platform collections covering part of a split-parts entry (#225)", () => {
+  const handles: TestDbHandle[] = [];
+  afterEach(async () => {
+    while (handles.length > 0) await handles.pop()?.cleanup();
+  });
+
+  test("only a segment covering the whole entry becomes the whole season; parts stay, flagged", async () => {
+    const testDb = await createTestDb();
+    handles.push(testDb);
+    const db = testDb.writeDb;
+    const { parentId, orphanId, orphanDouban } = await seedDoubanParent(db, COMEDY, {
+      title: "一年一度喜剧大赛 第二季",
+      year: 2022,
+      douban: "35699688",
+      episodes: 12,
+    });
+    const variant = await db
+      .insertInto("variants")
+      .values({ media_id: orphanId, platform: "tencent", description: "原声" })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    // Two collections of 期 1–6 and 7–12, and one of the whole season with an open end.
+    const addTencent = async (nativeId: string, start: number, end: number | null) => {
+      const row = await db
+        .insertInto("associations")
+        .values({
+          media_id: orphanId,
+          namespace: "tencent",
+          native_id: nativeId,
+          variant_id: variant.id,
+          status: "confirmed",
+        })
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      await db
+        .insertInto("segments")
+        .values({
+          association_id: row.id,
+          season: 1,
+          episode_start: start,
+          episode_end: end,
+          target_episode_start: 1,
+          baseline: "douban",
+        })
+        .execute();
+      return row.id;
+    };
+    const firstHalf = await addTencent("mzcfirsthalf", 1, 6);
+    const secondHalf = await addTencent("mzcsecondhalf", 7, 12);
+
+    expect(
+      await verifyAndAutoMergeDuplicateMedia(db, {
+        mediaIdA: orphanId,
+        mediaIdB: parentId,
+        actorUserId: null,
+        reason: "test_225",
+      }),
+    ).toMatchObject({ merged: true, targetMediaId: parentId });
+
+    expect(await segmentsOf(db, orphanDouban)).toEqual([
+      {
+        season: 2,
+        episode_start: 1,
+        episode_end: null,
+        target_episode_start: 1,
+        baseline: "douban",
+        non_linear: true,
+        needs_review: false,
+      },
+    ]);
+    // Which of TMDB's 23 parts 期 7–12 are can't be told: no wider claim, and flagged.
+    expect(await segmentsOf(db, firstHalf)).toEqual([
+      {
+        season: 2,
+        episode_start: 1,
+        episode_end: 6,
+        target_episode_start: 1,
+        baseline: "douban",
+        non_linear: true,
+        needs_review: true,
+      },
+    ]);
+    expect(await segmentsOf(db, secondHalf)).toEqual([
+      {
+        season: 2,
+        episode_start: 7,
+        episode_end: 12,
+        target_episode_start: 1,
+        baseline: "douban",
+        non_linear: true,
+        needs_review: true,
+      },
+    ]);
+  });
+
+  test("the same split rewrite applies to moved change requests", () => {
+    const placement = placeCatalogEntrySeason(
+      {
+        baseline: "douban",
+        seasons: [{ season: 1, episodeCount: 12, airYear: 2022 }],
+        title: "一年一度喜剧大赛 第二季",
+      },
+      { baseline: "douban", seasons: COMEDY_SEASONS },
+    )!;
+    const seg = (episodeStart: number, episodeEnd: number | null) => ({
+      season: 1,
+      episodeStart,
+      episodeEnd,
+      targetEpisodeStart: 1,
+      baseline: "douban" as const,
+      nonLinear: false,
+      needsReview: false,
+    });
+    expect(
+      rebaseCatalogEntrySegments(
+        [seg(1, 12), seg(1, null), seg(7, 12), seg(7, null)],
+        "douban",
+        placement,
+        "douban",
+      ),
+    ).toEqual([
+      { ...seg(1, null), season: 2, nonLinear: true },
+      { ...seg(1, null), season: 2, nonLinear: true },
+      { ...seg(7, 12), season: 2, nonLinear: true, needsReview: true },
+      { ...seg(7, null), season: 2, nonLinear: true, needsReview: true },
+    ]);
   });
 });

@@ -366,6 +366,7 @@ export {
   isSplitEpisodeCount,
   parseMediaSeasonsJson,
   placeCatalogEntrySeason,
+  rebaseCatalogEntrySegments,
   requestedCatalogEntrySeason,
   selectCanonicalMergeTarget,
   titleSeasonNumber,

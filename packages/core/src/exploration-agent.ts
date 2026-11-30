@@ -2271,6 +2271,15 @@ function createTmdbLookup(
       },
       { baseline: "tmdb", seasons: candidate.snapshot.seasons },
     );
+  /**
+   * Whether the placement on `candidate` is episode-count evidence of identity: the same count, or
+   * the entry's episodes in parts. A season still airing (`airing_same_year`) matches any count
+   * below the entry's, even an empty season, so it proves nothing about identity.
+   */
+  const countPlacesEntry = (candidate: TmdbIdentityDetails) => {
+    const rule = placeEntrySeason(candidate)?.rule;
+    return rule === "same_year_and_count" || rule === "split_episodes";
+  };
   const submit = async (
     candidate: TmdbIdentityDetails,
     budget = taskBudget,
@@ -2285,7 +2294,7 @@ function createTmdbLookup(
       if (byTitle && other === undefined) return { reason: "incomplete_tmdb_search" };
       if (!other || key === candidate.externalIds.tmdb) continue;
       // A rival the same placement rules reach has the same evidence the submission relied on.
-      const rivalPlaced = placedSeason && placeEntrySeason(other) !== null;
+      const rivalPlaced = placedSeason && countPlacesEntry(other);
       const rival = evaluateTmdbIdentityMatch(ctx.media, source, finds, other, rivalPlaced);
       if ("matchedBy" in rival && (byTitle || rival.matchedBy !== "title")) {
         return { reason: "ambiguous_tmdb_find" };
@@ -2297,7 +2306,7 @@ function createTmdbLookup(
         : { [match.matchedBy]: source.externalIds[match.matchedBy]! };
     return writeTmdbExternalIdsInTx(ctx, candidate, source.externalIds, evidence, budget);
   };
-  return { tmdb, candidates, submit, placeEntrySeason };
+  return { tmdb, candidates, submit, placeEntrySeason, countPlacesEntry };
 }
 
 interface ExplorationTaskBudget {
@@ -2440,8 +2449,8 @@ async function runTmdbAgentFallback(
       if (budget.expired())
         return { ok: false, error: "TIME_UP", message: "Session budget expired." };
       if (!candidate) return { ok: false, error: "NOT_FOUND_ON_TMDB" };
-      const placedSeason = args.season !== undefined && args.season !== null;
-      if (placedSeason) {
+      const namedSeason = args.season !== undefined && args.season !== null;
+      if (namedSeason) {
         // The merge places the target's season by these rules; a season they don't reach is a guess.
         const placement = lookup.placeEntrySeason(candidate);
         if (placement === null || placement.season !== args.season) {
@@ -2453,6 +2462,8 @@ async function runTmdbAgentFallback(
           };
         }
       }
+      // Only a count match is identity evidence; the identity check still decides the rest.
+      const placedSeason = namedSeason && lookup.countPlacesEntry(candidate);
       const result = await lookup.submit(candidate, budget, placedSeason);
       if (!("status" in result))
         return { ok: false, error: "IDENTITY_CHECK_FAILED", reason: result.reason };

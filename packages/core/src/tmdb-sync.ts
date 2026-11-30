@@ -2252,15 +2252,25 @@ export async function mergeMediaInTx(
 
   const entrySeason = placement?.season ?? null;
   if (entrySeason !== null) {
+    // Split parts (#225): no one-to-one positions. A segment covering the whole entry covers the
+    // whole season; one covering part of it keeps its range, non-linear and flagged for review.
+    const split = placement?.rule === "split_episodes" ? placement : null;
+    const wholeEntry = sql<boolean>`episode_start = 1 and (episode_end is null or episode_end >= ${
+      split?.entryEpisodes ?? 0
+    })`;
+    const splitSet = {
+      episode_start: sql<number>`case when ${wholeEntry} then 1 else episode_start end`,
+      episode_end: sql<number | null>`case when ${wholeEntry} then null else episode_end end`,
+      target_episode_start: sql<number>`case when ${wholeEntry} then 1 else target_episode_start end`,
+      non_linear: true,
+      needs_review: sql<boolean>`case when ${wholeEntry} then needs_review else true end`,
+    };
     await trx
       .updateTable("segments")
       .set({
         season: entrySeason,
         baseline: canonicalTarget.baseline!,
-        // Split parts (#225): the entry covers the whole season, with no one-to-one positions.
-        ...(placement?.rule === "split_episodes"
-          ? { episode_start: 1, episode_end: null, target_episode_start: 1, non_linear: true }
-          : {}),
+        ...(split ? splitSet : {}),
         updated_at: now,
       })
       .where("season", "=", 1)
