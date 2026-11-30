@@ -7,7 +7,7 @@ import {
   type SegmentValidationError,
 } from "@media-ref/client";
 import type { Database, Db } from "@media-ref/db";
-import { sql, type Transaction } from "kysely";
+import type { Transaction } from "kysely";
 import { fulfillCoveredCatalogDemandsInTx } from "./demands.ts";
 import { parseMediaSeasonsJson } from "./duplicate-merge-policy.ts";
 import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
@@ -372,18 +372,27 @@ export async function moveAssociationSegments(
       )
       .execute();
 
-    const maxRev = await trx
+    const latest = await trx
       .selectFrom("association_revisions")
-      .select(sql<number | null>`max(revision_number)`.as("max_rev"))
+      .select(["id", "revision_number", "status", "change_request_id", "restored_from_revision_id"])
       .where("association_id", "=", association.id)
+      .orderBy("revision_number", "desc")
+      .limit(1)
       .executeTakeFirst();
-    const revisionNumber = (maxRev?.max_rev ?? 0) + 1;
+    const revisionNumber = (latest?.revision_number ?? 0) + 1;
+    // A correction changes coordinates, not who approved the association: point at the approval
+    // revision that stands now, as a restore does, so revoking that change request still finds it.
+    const approvalRevisionId =
+      association.status === "confirmed" && latest?.status === "confirmed"
+        ? (latest.restored_from_revision_id ?? (latest.change_request_id ? latest.id : null))
+        : null;
     const revision = await trx
       .insertInto("association_revisions")
       .values({
         association_id: association.id,
         revision_number: revisionNumber,
         change_request_id: null,
+        restored_from_revision_id: approvalRevisionId,
         variant_id: association.variant_id,
         status: association.status,
         segments: JSON.stringify(nextSegments),

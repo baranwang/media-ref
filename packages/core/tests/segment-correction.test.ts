@@ -1,0 +1,214 @@
+import type { Db } from "@media-ref/db";
+import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
+import { afterEach, describe, expect, test } from "vite-plus/test";
+import { revokeChangeRequestInTx } from "../src/media-service.ts";
+import { moveAssociationSegments } from "../src/segment-correction.ts";
+
+const handles: TestDbHandle[] = [];
+
+afterEach(async () => {
+  while (handles.length > 0) await handles.pop()!.cleanup();
+});
+
+interface Run {
+  season: number;
+  episodeStart: number;
+  episodeEnd: number;
+}
+
+function stored(run: Run) {
+  return {
+    season: run.season,
+    episodeStart: run.episodeStart,
+    episodeEnd: run.episodeEnd,
+    targetEpisodeStart: 1,
+    baseline: "tmdb" as const,
+    nonLinear: false,
+    needsReview: false,
+  };
+}
+
+async function setup() {
+  const handle = await createTestDb();
+  handles.push(handle);
+  const db = handle.writeDb;
+  await db
+    .insertInto("user")
+    .values([
+      { id: "submitter", name: "Submitter", email: "s@example.test", emailVerified: true },
+      { id: "reviewer", name: "Reviewer", email: "r@example.test", emailVerified: true },
+    ])
+    .execute();
+  const media = await db
+    .insertInto("media")
+    .values({
+      type: "tv",
+      title: "Correction provenance",
+      baseline: "tmdb",
+      seasons: JSON.stringify([
+        { season: 1, episodeCount: 10, airYear: 2020 },
+        { season: 2, episodeCount: 10, airYear: 2021 },
+      ]),
+    })
+    .returning("id")
+    .executeTakeFirstOrThrow();
+  const association = await db
+    .insertInto("associations")
+    .values({ media_id: media.id, namespace: "douban", native_id: "1001", status: "confirmed" })
+    .returning("id")
+    .executeTakeFirstOrThrow();
+  return { db, mediaId: media.id, associationId: association.id };
+}
+
+/** Records an approved change request as the association's next revision, as approval does. */
+async function approve(
+  db: Db,
+  ctx: { mediaId: string; associationId: string },
+  run: Run,
+): Promise<{ changeRequestId: string; revisionId: string }> {
+  const segments = [stored(run)];
+  const cr = await db
+    .insertInto("change_requests")
+    .values({
+      status: "approved",
+      submitter_user_id: "submitter",
+      media_id: ctx.mediaId,
+      target_external_key: ctx.mediaId,
+      namespace: "douban",
+      raw_native_id: "1001",
+      native_id: "1001",
+      segments: JSON.stringify(segments),
+      applied_association_id: ctx.associationId,
+    })
+    .returning("id")
+    .executeTakeFirstOrThrow();
+  const last = await db
+    .selectFrom("association_revisions")
+    .select("revision_number")
+    .where("association_id", "=", ctx.associationId)
+    .orderBy("revision_number", "desc")
+    .executeTakeFirst();
+  const revision = await db
+    .insertInto("association_revisions")
+    .values({
+      association_id: ctx.associationId,
+      revision_number: (last?.revision_number ?? 0) + 1,
+      change_request_id: cr.id,
+      status: "confirmed",
+      segments: JSON.stringify(segments),
+      reason: "approved",
+    })
+    .returning("id")
+    .executeTakeFirstOrThrow();
+  await db
+    .updateTable("change_requests")
+    .set({ applied_revision_id: revision.id })
+    .where("id", "=", cr.id)
+    .execute();
+  await db.deleteFrom("segments").where("association_id", "=", ctx.associationId).execute();
+  await db
+    .insertInto("segments")
+    .values({
+      association_id: ctx.associationId,
+      season: run.season,
+      episode_start: run.episodeStart,
+      episode_end: run.episodeEnd,
+      target_episode_start: 1,
+      baseline: "tmdb",
+    })
+    .execute();
+  await db
+    .updateTable("associations")
+    .set({ current_revision_id: revision.id })
+    .where("id", "=", ctx.associationId)
+    .execute();
+  return { changeRequestId: cr.id, revisionId: revision.id };
+}
+
+async function revoke(db: Db, changeRequestId: string) {
+  return db.transaction().execute((trx) =>
+    revokeChangeRequestInTx(trx, {
+      changeRequestId,
+      reviewerUserId: "reviewer",
+      reason: "revoked",
+      evidence: {},
+      now: new Date(),
+    }),
+  );
+}
+
+async function state(db: Db, associationId: string) {
+  const association = await db
+    .selectFrom("associations")
+    .select("status")
+    .where("id", "=", associationId)
+    .executeTakeFirstOrThrow();
+  const segments = await db
+    .selectFrom("segments")
+    .select(["season", "episode_start", "episode_end"])
+    .where("association_id", "=", associationId)
+    .orderBy("season")
+    .execute();
+  return { status: association.status, segments };
+}
+
+describe("segment corrections keep approval provenance (#212)", () => {
+  test("the review agent can still revoke an approval after its segments were moved", async () => {
+    const ctx = await setup();
+    const { db, associationId } = ctx;
+    const approved = await approve(db, ctx, { season: 1, episodeStart: 1, episodeEnd: 8 });
+
+    const moved = await moveAssociationSegments(db, {
+      associationId,
+      fromSeason: 1,
+      toSeason: 2,
+      actorUserId: "reviewer",
+      reason: "season 2, not season 1",
+    });
+    const correction = await db
+      .selectFrom("association_revisions")
+      .select(["change_request_id", "restored_from_revision_id"])
+      .where("id", "=", moved.revisionId)
+      .executeTakeFirstOrThrow();
+    expect(correction).toEqual({
+      change_request_id: null,
+      restored_from_revision_id: approved.revisionId,
+    });
+
+    const revoked = await revoke(db, approved.changeRequestId);
+    expect(revoked.changeRequest.status).toBe("rejected");
+    expect(revoked.deletedSeasons).toEqual([2]);
+    expect((await state(db, associationId)).status).toBe("delisted");
+  });
+
+  test("revoking a later approval restores the corrected segments, not the pre-move ones", async () => {
+    const ctx = await setup();
+    const { db, associationId } = ctx;
+    const first = await approve(db, ctx, { season: 1, episodeStart: 1, episodeEnd: 8 });
+    await moveAssociationSegments(db, {
+      associationId,
+      fromSeason: 1,
+      toSeason: 2,
+      actorUserId: "reviewer",
+      reason: "season 2, not season 1",
+    });
+    const second = await approve(db, ctx, { season: 2, episodeStart: 1, episodeEnd: 10 });
+
+    await revoke(db, second.changeRequestId);
+    expect(await state(db, associationId)).toEqual({
+      status: "confirmed",
+      segments: [{ season: 2, episode_start: 1, episode_end: 8 }],
+    });
+    const latest = await db
+      .selectFrom("association_revisions")
+      .select("restored_from_revision_id")
+      .where("association_id", "=", associationId)
+      .orderBy("revision_number", "desc")
+      .executeTakeFirstOrThrow();
+    expect(latest.restored_from_revision_id).toBe(first.revisionId);
+
+    // The first approval is still revocable through the restore that points at it.
+    await revoke(db, first.changeRequestId);
+    expect((await state(db, associationId)).status).toBe("delisted");
+  });
+});
