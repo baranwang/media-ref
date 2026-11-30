@@ -357,6 +357,7 @@ export {
 } from "./tmdb.ts";
 export {
   areMediaSnapshotsCompatibleForAutoMerge,
+  catalogEntrySeasonInTarget,
   doesCatalogTargetMatchMediaSnapshot,
   parseMediaSeasonsJson,
   selectCanonicalMergeTarget,

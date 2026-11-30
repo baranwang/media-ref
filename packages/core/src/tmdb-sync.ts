@@ -27,6 +27,8 @@ import {
 } from "./demands.ts";
 import { backfillMissingExternalIdsInTx } from "./external-ids.ts";
 import {
+  catalogEntrySeasonInTarget,
+  parseMediaSeasonsJson,
   preferSourceAssociation,
   retainedTargetVariantSegments,
   resolveCanonicalMediaIdInTx,
@@ -1906,6 +1908,34 @@ export async function mergeMediaInTx(
       targetExtNamespaces.add(ext.namespace);
       movedExternalIdCount += 1;
     }
+  }
+
+  // A single-season Douban/Bangumi media's own season 1 is one season of the target (#201).
+  const seasonRows = await trx
+    .selectFrom("media")
+    .select(["id", "seasons"])
+    .where("id", "in", [source.id, canonicalTarget.id])
+    .execute();
+  const seasonsOf = (id: string) =>
+    parseMediaSeasonsJson(seasonRows.find((row) => row.id === id)?.seasons);
+  const entrySeason = catalogEntrySeasonInTarget(
+    { baseline: source.baseline, seasons: seasonsOf(source.id) },
+    { baseline: canonicalTarget.baseline, seasons: seasonsOf(canonicalTarget.id) },
+  );
+  if (entrySeason !== null) {
+    await trx
+      .updateTable("segments")
+      .set({ season: entrySeason, baseline: canonicalTarget.baseline!, updated_at: now })
+      .where("season", "=", 1)
+      .where("baseline", "=", source.baseline!)
+      .where("association_id", "in", (eb) =>
+        eb
+          .selectFrom("associations")
+          .select("id")
+          .where("media_id", "=", source.id)
+          .where("is_external_id", "=", false),
+      )
+      .execute();
   }
 
   // 3. Migrate variants and associations cleanly while preserving status precedence & defaults
