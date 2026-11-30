@@ -7,6 +7,7 @@ export {
   DEFAULT_API_KEY_PREFIX,
   extractApiKeyFromHeaders,
   hashApiKey,
+  isReviewerRole,
   MAX_API_KEY_EXPIRES_IN_SECONDS,
   MAX_API_KEY_NAME_LENGTH,
   parseApiKeyPermissions,

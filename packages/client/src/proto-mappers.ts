@@ -798,7 +798,9 @@ export function fromProtoSortOrder(order: ProtoSortOrder): "asc" | "desc" {
   return order === ProtoSortOrder.DESC ? "desc" : "asc";
 }
 
-export function toProtoApiKeyAction(action: "read" | "report" | "submit"): ProtoApiKeyAction {
+export function toProtoApiKeyAction(
+  action: "read" | "report" | "submit" | "review",
+): ProtoApiKeyAction {
   switch (action) {
     case "read":
       return ProtoApiKeyAction.READ;
@@ -806,12 +808,14 @@ export function toProtoApiKeyAction(action: "read" | "report" | "submit"): Proto
       return ProtoApiKeyAction.REPORT;
     case "submit":
       return ProtoApiKeyAction.SUBMIT;
+    case "review":
+      return ProtoApiKeyAction.REVIEW;
   }
 }
 
 export function fromProtoApiKeyAction(
   action: ProtoApiKeyAction,
-): "read" | "report" | "submit" | undefined {
+): "read" | "report" | "submit" | "review" | undefined {
   switch (action) {
     case ProtoApiKeyAction.READ:
       return "read";
@@ -819,6 +823,8 @@ export function fromProtoApiKeyAction(
       return "report";
     case ProtoApiKeyAction.SUBMIT:
       return "submit";
+    case ProtoApiKeyAction.REVIEW:
+      return "review";
     default:
       return undefined;
   }

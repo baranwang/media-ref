@@ -8,6 +8,8 @@ enum ApiKeyScope {
   API_KEY_SCOPE_UNSPECIFIED = 0;
   API_KEY_SCOPE_READ_REPORT = 1;
   API_KEY_SCOPE_SUBMIT = 2;
+  // Adds the review action on top of read and report. Only reviewers and owners can create it.
+  API_KEY_SCOPE_REVIEW = 3;
 }
 
 message User {
@@ -28,6 +30,8 @@ message ApiKeySummary {
   bool can_submit = 7;
   string created_at = 8;
   optional string expires_at = 9;
+  // The key can call ReviewerService (has the review action).
+  bool can_review = 10;
 }
 
 message GetCurrentUserRequest {}
