@@ -1,5 +1,6 @@
 import {
   getNamespaceCapabilities,
+  getNamespaceGroup,
   validateSharedCollectionSegments,
   type BaselineSource,
   type NormalizedSegment,
@@ -7,7 +8,11 @@ import {
 } from "@media-ref/client";
 import type { Database, Db } from "@media-ref/db";
 import type { Transaction } from "kysely";
-import { fulfillCoveredCatalogDemandsInTx } from "./demands.ts";
+import {
+  fulfillCoveredCatalogDemandsInTx,
+  fulfillCoveredDemandsForAssociationInTx,
+  reopenDemandsAfterSegmentMoveInTx,
+} from "./demands.ts";
 import { parseMediaSeasonsJson } from "./duplicate-merge-policy.ts";
 import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
 import { isUuid, loadActiveAssociationsWithSegments } from "./media-service.ts";
@@ -452,7 +457,24 @@ export async function moveAssociationSegments(
       resolvedAlertCount = resolved.length;
     }
 
-    await fulfillCoveredCatalogDemandsInTx(trx, { mediaId: association.media_id, now });
+    // The target season may be covered now; the season the segments left may not be (#228).
+    const namespaceGroup = getNamespaceGroup(association.namespace);
+    if (namespaceGroup === "catalog") {
+      await fulfillCoveredCatalogDemandsInTx(trx, { mediaId: association.media_id, now });
+    } else if (association.status === "confirmed") {
+      await fulfillCoveredDemandsForAssociationInTx(trx, {
+        mediaId: association.media_id,
+        namespace: association.namespace,
+        segments: moved,
+        now,
+      });
+    }
+    await reopenDemandsAfterSegmentMoveInTx(trx, {
+      mediaId: association.media_id,
+      seasons: [input.fromSeason],
+      namespaceGroup,
+      now,
+    });
 
     return {
       associationId: association.id,
