@@ -6,6 +6,7 @@ import {
 } from "@media-ref/core";
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
 import { afterEach, describe, expect, test } from "vite-plus/test";
+import { OAUTH_STATE_TTL_SECONDS } from "../src/auth.ts";
 import worker from "../src/index.ts";
 import { createApiApp } from "../src/lib.ts";
 import {
@@ -49,6 +50,106 @@ describe("API Worker OAuth HTTP entrypoint (GitHub & Trakt)", () => {
         await handle.cleanup();
       }
     }
+  });
+
+  test("sign-in/social sets a state cookie that lives as long as the stored OAuth state, through the CORS wrapper", async () => {
+    const testDb = await createTestDb();
+    handles.push(testDb);
+
+    const outbound = createFakeOutboundClient({
+      fetchExternal: async (req: ExternalHttpRequest): Promise<ExternalHttpResponse> => {
+        if (req.url === "https://auth.trakt.tv/oauth/token" && req.method === "POST") {
+          return jsonResponse(req.url, {
+            access_token: "trakt_state_ttl_access",
+            refresh_token: "trakt_state_ttl_refresh",
+            token_type: "bearer",
+            expires_in: 7776000,
+            scope: "public openid profile email",
+          });
+        }
+        if (req.url === "https://auth.trakt.tv/api/auth/oauth2/userinfo" && req.method === "GET") {
+          return jsonResponse(req.url, {
+            sub: "trakt-uuid-state-ttl",
+            email_verified: true,
+            name: "Slow Reader",
+            email: "slow-reader@example.com",
+          });
+        }
+        throw new Error(`Unexpected outbound request: ${req.method} ${req.url}`);
+      },
+    });
+
+    const app = createApiApp({
+      dbRead: testDb.readDb,
+      dbWrite: testDb.writeDb,
+      outbound,
+      config: {
+        baseUrl: TEST_BASE_URL,
+        authSecret: TEST_AUTH_SECRET,
+        cookieDomain: "mediaref.org",
+        trustedOrigins: [TEST_WEBSITE_URL, "https://www.mediaref.org"],
+        oauth: {
+          trakt: TEST_TRAKT_CREDS,
+        },
+      },
+    });
+
+    const initRes = await app.fetch(
+      new Request(`${TEST_BASE_URL}/api/auth/sign-in/social`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: TEST_WEBSITE_URL },
+        body: JSON.stringify({
+          provider: "trakt",
+          callbackURL: `${TEST_WEBSITE_URL}/dashboard`,
+          errorCallbackURL: `${TEST_WEBSITE_URL}/login`,
+        }),
+      }),
+    );
+
+    expect(initRes.status).toBe(200);
+    expect(initRes.headers.get("access-control-allow-origin")).toBe(TEST_WEBSITE_URL);
+    expect(initRes.headers.get("access-control-allow-credentials")).toBe("true");
+
+    const stateSetCookies = initRes.headers
+      .getSetCookie()
+      .filter((header) => /^(__Secure-)?better-auth\.state=/.test(header));
+    expect(stateSetCookies).toHaveLength(1);
+    const stateSetCookie = stateSetCookies[0]!;
+    expect(stateSetCookie).toMatch(/^__Secure-better-auth\.state=/);
+    expect(stateSetCookie).toMatch(new RegExp(`Max-Age=${OAUTH_STATE_TTL_SECONDS}(;|$)`, "i"));
+    expect(OAUTH_STATE_TTL_SECONDS).toBe(600);
+    expect(stateSetCookie).toMatch(/Domain=\.?mediaref\.org/i);
+    expect(stateSetCookie).toMatch(/HttpOnly/i);
+    expect(stateSetCookie).toMatch(/Secure/i);
+    expect(stateSetCookie).toMatch(/SameSite=Lax/i);
+
+    // The callback still requires the signed cookie: without it the state check fails.
+    const state = new URL(((await initRes.json()) as { url: string }).url).searchParams.get(
+      "state",
+    )!;
+    const missingCookieRes = await app.fetch(
+      new Request(
+        `${TEST_BASE_URL}/api/auth/callback/trakt?code=trakt-state-ttl&state=${encodeURIComponent(state)}`,
+        { method: "GET" },
+      ),
+    );
+    expect(missingCookieRes.status).toBe(302);
+    const missingCookieLocation = new URL(missingCookieRes.headers.get("location")!);
+    expect(missingCookieLocation.searchParams.get("error")).toBe("state_mismatch");
+
+    const callbackRes = await app.fetch(
+      new Request(
+        `${TEST_BASE_URL}/api/auth/callback/trakt?code=trakt-state-ttl&state=${encodeURIComponent(state)}`,
+        { method: "GET", headers: { cookie: extractCookieHeader(initRes) } },
+      ),
+    );
+    expect(callbackRes.status).toBe(302);
+    expect(callbackRes.headers.get("location")).toBe(`${TEST_WEBSITE_URL}/dashboard`);
+    const expiredState = callbackRes.headers
+      .getSetCookie()
+      .find((header) => /^(__Secure-)?better-auth\.state=/.test(header));
+    expect(expiredState).toMatch(/Max-Age=0(;|$)/i);
+    expect(extractCookieHeader(callbackRes)).toContain("session_token=");
   });
 
   test("GitHub OAuth with verified primary email signs in with emailVerified=true, sends no verification email, and passes verified-only RPCs", async () => {
