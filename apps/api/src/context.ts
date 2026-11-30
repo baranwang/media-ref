@@ -7,6 +7,7 @@ import {
   InvalidationError,
   MediaServiceError,
   MediaSyncError,
+  SegmentCorrectionError,
   SubmissionQuotaExceededError,
   type AdapterRegistry,
   type BrowseCache,
@@ -346,6 +347,15 @@ export function rethrowDomainError(error: unknown): never {
       status: error.status,
       code: error.code,
       message: error.message,
+    });
+  }
+
+  if (error instanceof SegmentCorrectionError) {
+    throw createDomainConnectError({
+      status: error.status,
+      code: error.code,
+      message: error.message,
+      validationErrors: error.details,
     });
   }
 

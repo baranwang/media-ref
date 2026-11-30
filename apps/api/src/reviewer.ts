@@ -4,6 +4,7 @@ import {
   fromProtoChangeRequestStatus,
   isBaselineSource,
   proto,
+  toProtoSegment,
   type BaselineSource,
   type ChangeRequestStatus,
 } from "@media-ref/client";
@@ -13,6 +14,7 @@ import {
   listNeedsReviewSegments,
   listReviewAlerts,
   mergeMedia,
+  moveAssociationSegments,
   overrideMediaExternalId,
   resolveReviewAlert,
   setAssociationLock,
@@ -256,6 +258,36 @@ export const reviewerServiceImpl: ServiceImpl<typeof internalProto.ReviewerServi
         ...(result.previousBaseline !== null ? { previousBaseline: result.previousBaseline } : {}),
         ...(result.baseline !== null ? { baseline: result.baseline } : {}),
         flaggedSegmentCount: result.flaggedSegmentCount,
+      });
+    } catch (error) {
+      rethrowDomainError(error);
+    }
+  },
+
+  async moveAssociationSegments(req, ctx) {
+    const session = await requireReviewerAuth(ctx);
+    const runtime = getRuntime(ctx);
+
+    try {
+      const result = await moveAssociationSegments(runtime.dbWrite, {
+        associationId: req.associationId,
+        fromSeason: req.fromSeason,
+        toSeason: req.toSeason,
+        actorUserId: session.user.id,
+        reason: req.reason,
+        now: runtime.now(),
+      });
+
+      return create(internalProto.MoveAssociationSegmentsResponseSchema, {
+        associationId: result.associationId,
+        mediaId: result.mediaId,
+        revisionId: result.revisionId,
+        revisionNumber: result.revisionNumber,
+        baseline: result.baseline,
+        movedSegmentCount: result.movedSegmentCount,
+        previousSegments: result.previousSegments.map(toProtoSegment),
+        segments: result.segments.map(toProtoSegment),
+        resolvedAlertCount: result.resolvedAlertCount,
       });
     } catch (error) {
       rethrowDomainError(error);

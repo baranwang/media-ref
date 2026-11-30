@@ -15,13 +15,23 @@ import {
   EmptyHeader,
   EmptyTitle,
 } from "@media-ref/ui/components/empty";
+import { Input } from "@media-ref/ui/components/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@media-ref/ui/components/select";
 import { Skeleton } from "@media-ref/ui/components/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@media-ref/ui/components/tabs";
 import { cn } from "@media-ref/ui/lib/utils";
 import { RiArrowRightUpLine } from "@remixicon/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useState, type ReactNode } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
+import type { Namespace } from "@media-ref/client";
+import type * as internalProto from "@media-ref/client/internal";
 import { NAMESPACE_LABELS, NamespaceLogo } from "@media-ref/ui/components/brand-logos";
 import { CheckItemRow } from "#/components/check-item-row";
 import { CommentComposer, CommentThread } from "#/components/comment-thread";
@@ -40,6 +50,7 @@ import {
   browserClients,
   cardsByKeyQuery,
   mediaDetailQuery,
+  needsReviewSegmentsQuery,
   reviewAlertsQuery,
   reviewQueueQuery,
 } from "#/lib/queries";
@@ -94,6 +105,151 @@ function GateMessage({
   );
 }
 
+type ReviewTab = "queue" | "alerts" | "agent" | "segments";
+
+interface NeedsReviewGroup {
+  key: string;
+  associationId: string;
+  mediaId: string;
+  mediaTitle: string;
+  mediaBaseline: string | undefined;
+  namespace: string;
+  nativeId: string;
+  season: number;
+  segments: internalProto.NeedsReviewSegment[];
+}
+
+/** One row per association and season: MoveAssociationSegments moves a whole season's segments. */
+function groupNeedsReviewSegments(
+  segments: internalProto.NeedsReviewSegment[],
+): NeedsReviewGroup[] {
+  const groups = new Map<string, NeedsReviewGroup>();
+  for (const seg of segments) {
+    const key = `${seg.associationId}:${seg.season}`;
+    const group = groups.get(key) ?? {
+      key,
+      associationId: seg.associationId,
+      mediaId: seg.mediaId,
+      mediaTitle: seg.mediaTitle,
+      mediaBaseline: seg.mediaBaseline,
+      namespace: seg.namespace,
+      nativeId: seg.nativeId,
+      season: seg.season,
+      segments: [],
+    };
+    group.segments.push(seg);
+    groups.set(key, group);
+  }
+  return [...groups.values()];
+}
+
+function SegmentSeasonMover({ group }: { group: NeedsReviewGroup }) {
+  const queryClient = useQueryClient();
+  const mediaQuery = useQuery(mediaDetailQuery(group.mediaId));
+  const seasons = mediaQuery.data?.seasons ?? [];
+  const [toSeason, setToSeason] = useState<string>("");
+  const [reason, setReason] = useState("");
+
+  const move = useMutation({
+    mutationFn: () =>
+      browserClients().reviewer.moveAssociationSegments({
+        associationId: group.associationId,
+        fromSeason: group.season,
+        toSeason: Number(toSeason),
+        reason: reason.trim(),
+      }),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: needsReviewSegmentsQuery().queryKey }),
+        queryClient.invalidateQueries({ queryKey: reviewAlertsQuery().queryKey }),
+        queryClient.invalidateQueries({ queryKey: mediaDetailQuery(group.mediaId).queryKey }),
+      ]);
+    },
+  });
+
+  const target = seasons.find((s) => String(s.season) === toSeason);
+  const canSubmit = toSeason !== "" && reason.trim().length > 0 && !move.isPending;
+  const onSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    if (canSubmit) move.mutate();
+  };
+  const namespace = group.namespace as Namespace;
+
+  return (
+    <div className="flex flex-col gap-3 px-4 py-4 sm:px-5">
+      <div className="flex min-w-0 items-start gap-3.5">
+        <NamespaceLogo namespace={namespace} className="mt-0.5 size-7 shrink-0" />
+        <div className="min-w-0">
+          <div className="text-sm font-medium wrap-break-word text-foreground">
+            <Link
+              to="/media/$mediaId"
+              params={{ mediaId: group.mediaId }}
+              className="hover:underline"
+            >
+              {group.mediaTitle}
+            </Link>
+            <span className="font-normal text-muted-foreground">
+              {" "}
+              · {NAMESPACE_LABELS[namespace] ?? group.namespace}{" "}
+              <span className="font-mono">{group.nativeId}</span>
+            </span>
+          </div>
+          <p className="mt-1 text-xs leading-5 text-muted-foreground">
+            现在在第 {group.season} 季{" "}
+            {group.segments
+              .map(
+                (s) =>
+                  `${formatEpisodeRange(s.episodeStart, s.episodeEnd ?? null)}（基准 ${s.baseline}）`,
+              )
+              .join("、")}
+            {group.mediaBaseline ? ` · 媒体基准 ${group.mediaBaseline}` : ""}
+          </p>
+        </div>
+      </div>
+
+      <form className="flex flex-wrap items-center gap-2" onSubmit={onSubmit}>
+        <Select
+          value={toSeason}
+          onValueChange={(v) => {
+            if (v) setToSeason(String(v));
+          }}
+          disabled={seasons.length === 0}
+        >
+          <SelectTrigger className="min-w-36" aria-label="改到哪一季">
+            <SelectValue>
+              {target
+                ? `第 ${target.season} 季 · ${target.episodeCount} 集`
+                : mediaQuery.isPending
+                  ? "加载季列表…"
+                  : "选择正确的季"}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            {seasons.map((s) => (
+              <SelectItem key={s.season} value={String(s.season)}>
+                第 {s.season} 季 · {s.episodeCount} 集
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Input
+          className="min-w-48 flex-1"
+          placeholder="为什么改：原来错在哪，对应的规则修复"
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+          aria-label="修改理由"
+        />
+        <Button type="submit" variant="outline" disabled={!canSubmit}>
+          {move.isPending ? "正在改…" : "改到这一季"}
+        </Button>
+      </form>
+
+      {move.isError && <ErrorAlert title="改季失败" error={move.error} />}
+      {mediaQuery.isError && <ErrorAlert title="季列表加载失败" error={mediaQuery.error} />}
+    </div>
+  );
+}
+
 function ReviewWorkbenchPage() {
   const { user, sessionChecked } = useAppStore();
   const canReview = user?.role === "reviewer" || user?.role === "owner";
@@ -102,6 +258,8 @@ function ReviewWorkbenchPage() {
   const queueQuery = useQuery({ ...reviewQueueQuery(), enabled: canReview });
   const alertsQuery = useQuery({ ...reviewAlertsQuery(), enabled: canReview });
   const agentQuery = useQuery({ ...agentApprovalsQuery(), enabled: canReview });
+  const segmentsQuery = useQuery({ ...needsReviewSegmentsQuery(), enabled: canReview });
+  const segmentGroups = groupNeedsReviewSegments(segmentsQuery.data?.segments ?? []);
   const pendingQueue = queueQuery.data ?? [];
   const openAlerts = alertsQuery.data ?? [];
   const agentApprovals = agentQuery.data ?? [];
@@ -115,7 +273,7 @@ function ReviewWorkbenchPage() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: reviewAlertsQuery().queryKey }),
   });
 
-  const [activeTab, setActiveTab] = useState<"queue" | "alerts" | "agent">("queue");
+  const [activeTab, setActiveTab] = useState<ReviewTab>("queue");
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const selectedCr = pendingQueue.find((c) => c.id === selectedId) ?? pendingQueue[0] ?? null;
@@ -144,11 +302,7 @@ function ReviewWorkbenchPage() {
     );
   } else {
     body = (
-      <Tabs
-        value={activeTab}
-        onValueChange={(v) => setActiveTab(v as "queue" | "alerts" | "agent")}
-        className="mt-6"
-      >
+      <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as ReviewTab)} className="mt-6">
         <TabsList className="no-scrollbar w-full max-w-md justify-start overflow-x-auto overflow-y-hidden">
           <TabsTrigger value="queue" className="shrink-0 gap-1.5 px-3">
             <span>待审核</span>
@@ -166,6 +320,12 @@ function ReviewWorkbenchPage() {
             <span>审核 agent 放行</span>
             <span className="font-mono text-2xs text-muted-foreground">
               {agentQuery.data?.length}
+            </span>
+          </TabsTrigger>
+          <TabsTrigger value="segments" className="shrink-0 gap-1.5 px-3">
+            <span>段待核对</span>
+            <span className="font-mono text-2xs text-muted-foreground">
+              {segmentsQuery.data?.total}
             </span>
           </TabsTrigger>
         </TabsList>
@@ -450,6 +610,40 @@ function ReviewWorkbenchPage() {
                       </div>
                     );
                   })}
+                </div>
+              </div>
+            )}
+          </div>
+        </TabsContent>
+        <TabsContent value="segments" className="mt-6">
+          <div className="flex flex-col gap-4">
+            <div className="flex flex-col gap-1">
+              <h2 className="text-xl leading-7 font-bold tracking-tight text-foreground">
+                季号或基准待核对的段
+              </h2>
+              <p className="text-sm text-muted-foreground">
+                合并媒体、切换基准或 TMDB 改季后，这些段的坐标可能不对。确认正确的季后改过去，
+                会写一条关联版本记录；只能改到这部媒体已有的季
+              </p>
+            </div>
+
+            {segmentsQuery.isPending ? (
+              <Skeleton className="h-40 w-full rounded-xl" />
+            ) : segmentsQuery.isError ? (
+              <ErrorAlert title="待核对的段加载失败" error={segmentsQuery.error} />
+            ) : segmentGroups.length === 0 ? (
+              <Empty className="rounded-xl border border-border bg-card py-16">
+                <EmptyHeader>
+                  <EmptyTitle>没有待核对的段</EmptyTitle>
+                  <EmptyDescription>所有段的季号和基准都和媒体一致。</EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <div className="overflow-hidden rounded-xl border border-border bg-card">
+                <div className="divide-y divide-border/70">
+                  {segmentGroups.map((group) => (
+                    <SegmentSeasonMover key={group.key} group={group} />
+                  ))}
                 </div>
               </div>
             )}

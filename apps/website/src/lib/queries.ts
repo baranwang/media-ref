@@ -147,6 +147,16 @@ export const reviewAlertsQuery = () =>
     },
   });
 
+/** Segments a merge, baseline switch or TMDB season change left for checking, newest first. */
+export const needsReviewSegmentsQuery = () =>
+  queryOptions({
+    queryKey: ["needs-review-segments"],
+    queryFn: async () => {
+      const res = await browserClients().reviewer.listNeedsReviewSegments({ limit: 100 });
+      return { segments: res.segments, total: res.total };
+    },
+  });
+
 export interface ApiUsageData {
   days: ApiTrendDay[];
   keyDays: ApiUsageKeyDay[];

@@ -43,6 +43,40 @@ test("whole-media platform associations span every season in the all-seasons vie
   expect(row.allSeasonSegments).toMatchObject([{ start: 1, end: 2, nativeId: "abc" }]);
 });
 
+test("a Douban entry moved to season 7 shows in that season's catalog view, not season 1 (#212)", () => {
+  const seg = (season: number) => ({
+    season,
+    episodeStart: 1,
+    episodeEnd: 8,
+    targetEpisodeStart: 1,
+    baseline: "tmdb",
+  });
+  const document = {
+    media: {
+      id: "m1",
+      type: "tv",
+      baseline: "tmdb",
+      snapshot: {
+        title: "奔跑吧·特别篇",
+        seasons: Array.from({ length: 7 }, (_, i) => ({ season: i + 1, episodeCount: 10 })),
+      },
+    },
+    variants: [],
+    externalIds: [],
+    associations: [
+      // 黄河篇 on season 1, and 大湾区篇 after MoveAssociationSegments put it on season 7.
+      { id: "d1", namespace: "douban", nativeId: "35000001", segments: [seg(1)] },
+      { id: "d7", namespace: "douban", nativeId: "38993119", segments: [seg(7)] },
+    ],
+  } as unknown as MediaDocument;
+
+  const douban = mediaItemFrom("m1", document, null)!.catalogRows.find(
+    (row) => row.namespace === "douban",
+  )!;
+  expect(douban.segmentsBySeason?.[7]?.map((bar) => bar.nativeId)).toEqual(["38993119"]);
+  expect(douban.segmentsBySeason?.[1]?.map((bar) => bar.nativeId)).toEqual(["35000001"]);
+});
+
 test("an open-ended run stops at the page's own episode count", () => {
   // TMDB puts all 59 episodes in season 1; the Douban entry holds the first 24.
   const seg = (episodeStart: number, nonLinear = false) => ({
