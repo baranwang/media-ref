@@ -157,6 +157,34 @@ message SwitchMediaBaselineResponse {
   int32 flagged_segment_count = 4;
 }
 
+message MoveAssociationSegmentsRequest {
+  string association_id = 1;
+  // Season the segments sit on now, in whatever baseline they were stored with.
+  int32 from_season = 2;
+  // A season the media already has in its own season structure. The moved segments take the
+  // media's baseline; episode positions and the page mapping stay as they were.
+  int32 to_season = 3;
+  // Required: why the coordinates were wrong and which rule fix goes with it. Stored on the
+  // association revision this writes.
+  string reason = 4;
+}
+
+message MoveAssociationSegmentsResponse {
+  string association_id = 1;
+  string media_id = 2;
+  // The association revision recording the move (ListAssociationRevisions).
+  string revision_id = 3;
+  int32 revision_number = 4;
+  // Baseline the moved segments now use (the media's).
+  string baseline = 5;
+  int32 moved_segment_count = 6;
+  repeated mediaref.v1.Segment previous_segments = 7;
+  // All of the association's segments after the move.
+  repeated mediaref.v1.Segment segments = 8;
+  // Open segments_needs_review alerts closed because the media has no flagged segments left.
+  int32 resolved_alert_count = 9;
+}
+
 message ListReviewAlertsRequest {
   ReviewAlertStatus status = 1;
   optional string alert_type = 2;
@@ -211,6 +239,11 @@ service ReviewerService {
   rpc SetMediaExternalIdLock(SetMediaExternalIdLockRequest) returns (SetMediaExternalIdLockResponse);
   rpc MergeMedia(MergeMediaRequest) returns (MergeMediaResponse);
   rpc SwitchMediaBaseline(SwitchMediaBaselineRequest) returns (SwitchMediaBaselineResponse);
+  // Formal correction for segments left on the wrong season (#212), e.g. after MergeMedia could
+  // not place a Douban per-season entry: moves an association's segments from one season to a
+  // season the media already has, applies the approval overlap rules and writes a revision.
+  // Replaces writing the segments table directly; change requests stay with the review agent.
+  rpc MoveAssociationSegments(MoveAssociationSegmentsRequest) returns (MoveAssociationSegmentsResponse);
   rpc ListReviewAlerts(ListReviewAlertsRequest) returns (ListReviewAlertsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
