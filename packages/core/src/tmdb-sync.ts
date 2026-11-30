@@ -1844,49 +1844,75 @@ async function supersedeEvidenceChecksInTx(
     .execute();
 }
 
-async function rebaseMigratedChangeRequestsInTx(
-  trx: Transaction<Database>,
-  input: {
-    sourceMediaId: string;
-    sourceBaseline: BaselineSource | null;
-    targetMediaId: string;
-    targetBaseline: BaselineSource | null;
-    placement: CatalogEntrySeasonPlacement | null;
-    actorUserId: string | null;
-    now: Date;
-  },
-): Promise<number> {
+interface RebaseMigratedChangeRequestsInput {
+  sourceMediaId: string;
+  sourceBaseline: BaselineSource | null;
+  targetMediaId: string;
+  targetBaseline: BaselineSource | null;
+  placement: CatalogEntrySeasonPlacement | null;
+  actorUserId: string | null;
+  now: Date;
+}
+
+/** The source baseline whose season-1 requests the merge rewrites, or null when it rewrites none. */
+function rebasedSourceBaseline(input: RebaseMigratedChangeRequestsInput): BaselineSource | null {
   const { sourceBaseline, targetBaseline, placement } = input;
-  if (sourceBaseline !== "douban" && sourceBaseline !== "bangumi") return 0;
+  if (sourceBaseline !== "douban" && sourceBaseline !== "bangumi") return null;
   if (sourceBaseline === targetBaseline && (placement === null || placement.season === 1)) {
     // Same baseline and the same season: the requests' coordinates are already the target's.
-    return 0;
+    return null;
   }
+  return sourceBaseline;
+}
 
-  const inSourceSeason1 = (segments: readonly { season: number; baseline: string }[] | null) =>
-    (segments ?? []).some((s) => s.season === 1 && s.baseline === sourceBaseline);
-  const unresolved = () =>
-    trx
+const inSeason1Of = (
+  segments: readonly { season: number; baseline: string }[] | null,
+  baseline: BaselineSource,
+) => (segments ?? []).some((s) => s.season === 1 && s.baseline === baseline);
+
+/**
+ * Fences the evidence checks of the requests `rebaseMigratedChangeRequestsInTx` will rewrite. Call
+ * it before the merge writes any change request row (the variant remap included): a job's commit
+ * takes its job row and then the request row, so the merge takes them in that order too.
+ */
+async function fenceMigratedEvidenceChecksInTx(
+  trx: Transaction<Database>,
+  input: RebaseMigratedChangeRequestsInput,
+): Promise<void> {
+  const baseline = rebasedSourceBaseline(input);
+  if (!baseline) return;
+  const requests = await trx
+    .selectFrom("change_requests")
+    .select(["id", "segments"])
+    .where("media_id", "=", input.sourceMediaId)
+    .where("status", "in", ["pending_evidence", "needs_review"])
+    .execute();
+  await supersedeEvidenceChecksInTx(
+    trx,
+    requests.filter((r) => inSeason1Of(r.segments, baseline)).map((r) => r.id),
+    input.now,
+  );
+}
+
+async function rebaseMigratedChangeRequestsInTx(
+  trx: Transaction<Database>,
+  input: RebaseMigratedChangeRequestsInput,
+): Promise<number> {
+  const { targetBaseline, placement } = input;
+  const sourceBaseline = rebasedSourceBaseline(input);
+  if (!sourceBaseline) return 0;
+
+  // Their evidence checks were fenced before the merge wrote any request row. One that turned up
+  // since and runs on the pre-merge request is discarded at commit by the evidence check itself.
+  const requests = (
+    await trx
       .selectFrom("change_requests")
       .select(["id", "status", "segments", "evidence"])
       .where("media_id", "=", input.sourceMediaId)
-      .where("status", "in", ["pending_evidence", "needs_review"]);
-
-  // Fence the evidence checks first, taking job rows before request rows like a job's commit does.
-  const fenced = new Set<string>();
-  const fence = async (ids: string[]) => {
-    const fresh = ids.filter((id) => !fenced.has(id));
-    for (const id of fresh) fenced.add(id);
-    await supersedeEvidenceChecksInTx(trx, fresh, input.now);
-  };
-  await fence(
-    (await unresolved().execute()).filter((r) => inSourceSeason1(r.segments)).map((r) => r.id),
-  );
-
-  const requests = (await unresolved().forUpdate().execute()).filter((r) =>
-    inSourceSeason1(r.segments),
-  );
-  await fence(requests.map((r) => r.id));
+      .where("status", "in", ["pending_evidence", "needs_review"])
+      .forUpdate()
+      .execute()
+  ).filter((r) => inSeason1Of(r.segments, sourceBaseline));
 
   let count = 0;
   for (const request of requests) {
@@ -2078,6 +2104,18 @@ export async function mergeMediaInTx(
   } else {
     placement = placeCatalogEntrySeason(sourceSide, targetSide);
   }
+
+  // Job rows before request rows, like an evidence check's commit: before any request is written.
+  const rebaseInput: RebaseMigratedChangeRequestsInput = {
+    sourceMediaId: source.id,
+    sourceBaseline: source.baseline,
+    targetMediaId: canonicalTarget.id,
+    targetBaseline: canonicalTarget.baseline,
+    placement,
+    actorUserId: input.actorUserId,
+    now,
+  };
+  await fenceMigratedEvidenceChecksInTx(trx, rebaseInput);
 
   // 1. Mark source redirected to canonicalTarget and flatten any chains pointing to source
   await trx
@@ -2420,15 +2458,7 @@ export async function mergeMediaInTx(
     }
   }
 
-  const migratedChangeRequestCount = await rebaseMigratedChangeRequestsInTx(trx, {
-    sourceMediaId: source.id,
-    sourceBaseline: source.baseline,
-    targetMediaId: canonicalTarget.id,
-    targetBaseline: canonicalTarget.baseline,
-    placement,
-    actorUserId: input.actorUserId,
-    now,
-  });
+  const migratedChangeRequestCount = await rebaseMigratedChangeRequestsInTx(trx, rebaseInput);
 
   await trx
     .updateTable("change_requests")

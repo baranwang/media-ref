@@ -72,6 +72,7 @@ import { MAX_LEAD_NOTES_LENGTH, recordLead } from "./leads.ts";
 import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
 import {
   approveChangeRequestInTransaction,
+  changeRequestUnchangedInTx,
   getChangeRequestById,
   isUuid,
   MediaServiceError,
@@ -1137,11 +1138,12 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
     for (const m of unreviewable) {
       outcomes.set(m.cr.id, { verdict: "reject", fallback: m.reason });
     }
-    // Requests that changed since this session read them: locked, and left to a later review.
+    // Requests that changed since this session read them (a media merge moved their segments,
+    // #211, #213): locked, and left as they are; `enqueuePendingReviews` queues their next review.
     const changedSinceRead = async (trx: Transaction<Database>): Promise<Set<string>> => {
       const changed = new Set<string>();
       for (const m of group) {
-        if (await unchangedSinceReadInTx(trx, m.cr)) continue;
+        if (await changeRequestUnchangedInTx(trx, m.cr)) continue;
         changed.add(m.cr.id);
         outcomes.set(m.cr.id, { verdict: null, fallback: "changed_during_review" });
       }
@@ -1744,32 +1746,6 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
       },
     };
   };
-}
-
-/**
- * Whether a request still says what the session judged: the same media and segments. Status alone
- * can't tell: a media merge moves a `needs_review` request's segments onto another season and sends
- * it back through evidence (#211, #213), and it can be `needs_review` again before this session
- * commits. A verdict on the old coordinates must not land on the new ones; the request keeps its
- * new state and `enqueuePendingReviews` queues its next review. Locks the row for the transaction.
- */
-async function unchangedSinceReadInTx(
-  trx: Transaction<Database>,
-  read: ChangeRequestRecord,
-): Promise<boolean> {
-  const locked = await trx
-    .selectFrom("change_requests")
-    .select("id")
-    .where("id", "=", read.id)
-    .forUpdate()
-    .executeTakeFirst();
-  if (!locked) return false;
-  const current = await getChangeRequestById(trx, read.id);
-  return (
-    current !== null &&
-    current.mediaId === read.mediaId &&
-    JSON.stringify(current.segments) === JSON.stringify(read.segments)
-  );
 }
 
 /** A request the review agent may approve or reject: awaiting review, or rejected and commented on. */

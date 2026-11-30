@@ -28,6 +28,7 @@ import { fetchSegmentEpisodeEvidence, withUnairedSeasons } from "./season-covera
 import { enqueueJob, type JobExecutionOutcome, type JobHandler } from "./jobs.ts";
 import {
   approveChangeRequestInTransaction,
+  changeRequestUnchangedInTx,
   EVIDENCE_CHECK_JOB_TYPE,
   getChangeRequestById,
   isUuid,
@@ -258,7 +259,39 @@ async function resolveAuthoritativeCatalogKey(
   return parsedTarget ? parsedTarget.canonicalKey : null;
 }
 
+/**
+ * Decides a request only if it still has the media and segments the check read. A media merge
+ * fences the checks of the requests it moves (#211, #213); this catches one it could not see, a
+ * check that read the request just before the merge. The request stays `pending_evidence` without an
+ * active check, and `enqueuePendingEvidenceChecks` queues a fresh one.
+ */
 export function createEvidenceCheckJobHandler(options: EvidenceCheckJobOptions = {}): JobHandler {
+  const check = createUnguardedEvidenceCheck(options);
+  return async (ctx) => {
+    const id = ctx.job.payload.changeRequestId;
+    const read =
+      typeof id === "string" && isUuid(id) ? await getChangeRequestById(ctx.db, id) : null;
+    const outcome = await check(ctx);
+    if (outcome.status !== "completed" || !outcome.onCommit || !read) return outcome;
+    const decide = outcome.onCommit;
+    return {
+      ...outcome,
+      async onCommit(trx, job) {
+        if (await changeRequestUnchangedInTx(trx, read)) {
+          await decide(trx, job);
+          return;
+        }
+        await trx
+          .updateTable("background_jobs")
+          .set({ result: JSON.stringify({ ...outcome.result, discarded: "changed_during_check" }) })
+          .where("id", "=", job.id)
+          .execute();
+      },
+    };
+  };
+}
+
+function createUnguardedEvidenceCheck(options: EvidenceCheckJobOptions): JobHandler {
   const adapterRegistry = options.adapterRegistry ?? createDefaultAdapterRegistry();
 
   return async (ctx): Promise<JobExecutionOutcome> => {

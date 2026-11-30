@@ -14,6 +14,7 @@ import {
 } from "@media-ref/core";
 import type { Db } from "@media-ref/db";
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
+import { sql } from "kysely";
 import { afterEach, describe, expect, test } from "vite-plus/test";
 
 // Samples verified in #201: a Douban per-season / 年番 entry built as its own media.
@@ -704,6 +705,93 @@ describe("Merging a Douban entry for a season still airing (#211, #213)", () => 
     // The sweep leaves the requeued check alone although the request is weeks old.
     await enqueuePendingEvidenceChecks(db, { now: new Date("2026-11-30T12:00:00Z") });
     expect((await readChangeRequest(db, youku)).status).toBe("pending_evidence");
+  });
+
+  test("the merge takes an evidence check's job row before its request row, the order the check commits in", async () => {
+    const { db, parentId, orphanId } = await setup(RUNNING_MAN_SPECIAL);
+    const submitter = await ensureReviewAgentUser(db);
+    // Both media have a 腾讯 原声 variant: the merge folds the source's into the target's and
+    // remaps the requests on it.
+    const [sourceVariant] = await db
+      .insertInto("variants")
+      .values([
+        { media_id: orphanId, platform: "tencent", description: "原声" },
+        { media_id: parentId, platform: "tencent", description: "原声" },
+      ])
+      .returning(["id", "media_id"])
+      .execute()
+      .then((rows) => rows.filter((r) => r.media_id === orphanId));
+    const tencent = await insertChangeRequest(db, {
+      mediaId: orphanId,
+      submitterUserId: submitter,
+      status: "pending_evidence",
+      namespace: "tencent",
+      nativeId: "mzc00200order",
+      targetExternalKey: "douban:38993119",
+      segments: [
+        { season: 1, episodeStart: 1, episodeEnd: 8, targetEpisodeStart: 1, baseline: "douban" },
+      ],
+    });
+    await db
+      .updateTable("change_requests")
+      .set({ variant_id: sourceVariant!.id })
+      .where("id", "=", tencent)
+      .execute();
+    await enqueueJob(db, {
+      jobType: EVIDENCE_CHECK_JOB_TYPE,
+      payload: { changeRequestId: tencent },
+      dedupeKey: `${EVIDENCE_CHECK_JOB_TYPE}:${tencent}`,
+      runAfter: new Date("2026-11-30T11:00:00Z"),
+    });
+    const [job] = await claimDueJobs(db, {
+      now: new Date("2026-11-30T11:40:00Z"),
+      batchSize: 1,
+      leaseDurationMs: 5 * 60_000,
+      jobTypes: [EVIDENCE_CHECK_JOB_TYPE],
+    });
+
+    // The check commits: it holds its job row and is about to take the request row.
+    const running: { merge?: Promise<unknown> } = {};
+    await db.transaction().execute(async (check) => {
+      await check
+        .selectFrom("background_jobs")
+        .select("id")
+        .where("id", "=", job!.id)
+        .forUpdate()
+        .execute();
+      running.merge = mergeMedia(db, {
+        sourceMediaId: orphanId,
+        targetMediaId: parentId,
+        actorUserId: null,
+        now: new Date("2026-11-30T11:42:00Z"),
+      });
+      // Wait until the merge blocks on a lock: the job row.
+      for (let i = 0; ; i += 1) {
+        // pg_stat_activity is read once per transaction unless its snapshot is cleared.
+        await sql`select pg_stat_clear_snapshot()`.execute(check);
+        const { rows } = await sql<{ waiting: number }>`
+          select count(*)::int as waiting from pg_stat_activity
+          where datname = current_database() and wait_event_type = 'Lock'`.execute(check);
+        if (rows[0]!.waiting > 0) break;
+        if (i > 200) throw new Error("the merge never waited on the job row");
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      // The merge holds no request row yet: taking it doesn't wait (or deadlock).
+      await sql`select id from change_requests where id = ${tencent} for update nowait`.execute(
+        check,
+      );
+    });
+    await running.merge;
+
+    const after = await readChangeRequest(db, tencent);
+    expect(after.media_id).toBe(parentId);
+    expect(after.segments).toMatchObject([{ season: 7, baseline: "tmdb" }]);
+    const variant = await db
+      .selectFrom("change_requests")
+      .select("variant_id")
+      .where("id", "=", tencent)
+      .executeTakeFirstOrThrow();
+    expect(variant.variant_id).not.toBe(sourceVariant!.id);
   });
 
   test("an evidence check running when the merge moves its request can't commit its result", async () => {

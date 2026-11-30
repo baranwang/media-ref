@@ -1300,6 +1300,32 @@ export async function createChangeRequest(
   return toChangeRequestRecord(inserted);
 }
 
+/**
+ * Whether a change request still says what a job read before deciding it: the same media and
+ * segments. Status alone can't tell: a media merge moves a request's segments onto another season
+ * and sends it back through evidence (#211, #213), and it can be in the status the job read again
+ * before the job commits. A decision on the old coordinates must not land on the new ones. Locks the
+ * row until the transaction ends; call it in the deciding transaction, after the job row.
+ */
+export async function changeRequestUnchangedInTx(
+  trx: Transaction<Database>,
+  read: Pick<ChangeRequestRecord, "id" | "mediaId" | "segments">,
+): Promise<boolean> {
+  const locked = await trx
+    .selectFrom("change_requests")
+    .select("id")
+    .where("id", "=", read.id)
+    .forUpdate()
+    .executeTakeFirst();
+  if (!locked) return false;
+  const current = await getChangeRequestById(trx, read.id);
+  return (
+    current !== null &&
+    current.mediaId === read.mediaId &&
+    JSON.stringify(current.segments) === JSON.stringify(read.segments)
+  );
+}
+
 export async function getChangeRequestById(
   dbWrite: Db,
   id: string,
