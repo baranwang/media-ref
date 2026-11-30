@@ -1808,8 +1808,40 @@ async function coalesceMediaDemandsInTx(
  * season: a shared baseline is not a shared season. A `needs_review` request whose segments moved
  * goes back to `pending_evidence` with a fresh evidence check: its cached catalog evidence is the
  * merged entry's (its seasons, its namespace), and the review agent must judge the new segments
- * against the target's catalog, which the check fetches from the request's media.
+ * against the target's catalog, which the check fetches from the request's media. A check
+ * already running on a moved request read it before the merge: it is fenced off and runs again.
  */
+/**
+ * Puts the active `evidence_check` jobs of these change requests back in the queue under a new
+ * lease generation. A check already running read the request before the caller rewrote it, and
+ * `completeJobWithFencing` now discards its result; the job runs again on the request as it is.
+ */
+async function supersedeEvidenceChecksInTx(
+  trx: Transaction<Database>,
+  changeRequestIds: readonly string[],
+  now: Date,
+): Promise<void> {
+  if (changeRequestIds.length === 0) return;
+  await trx
+    .updateTable("background_jobs")
+    .set({
+      status: "pending",
+      lease_generation: sql<number>`lease_generation + 1`,
+      leased_at: null,
+      lease_expires_at: null,
+      run_after: now,
+      updated_at: now,
+    })
+    .where("job_type", "=", EVIDENCE_CHECK_JOB_TYPE)
+    .where(
+      "dedupe_key",
+      "in",
+      changeRequestIds.map((id) => `${EVIDENCE_CHECK_JOB_TYPE}:${id}`),
+    )
+    .where("status", "=", "leased")
+    .execute();
+}
+
 async function rebaseMigratedChangeRequestsInTx(
   trx: Transaction<Database>,
   input: {
@@ -1829,18 +1861,34 @@ async function rebaseMigratedChangeRequestsInTx(
     return 0;
   }
 
-  const requests = await trx
-    .selectFrom("change_requests")
-    .select(["id", "status", "segments", "evidence"])
-    .where("media_id", "=", input.sourceMediaId)
-    .where("status", "in", ["pending_evidence", "needs_review"])
-    .forUpdate()
-    .execute();
+  const inSourceSeason1 = (segments: readonly { season: number; baseline: string }[] | null) =>
+    (segments ?? []).some((s) => s.season === 1 && s.baseline === sourceBaseline);
+  const unresolved = () =>
+    trx
+      .selectFrom("change_requests")
+      .select(["id", "status", "segments", "evidence"])
+      .where("media_id", "=", input.sourceMediaId)
+      .where("status", "in", ["pending_evidence", "needs_review"]);
+
+  // Fence the evidence checks first, taking job rows before request rows like a job's commit does.
+  const fenced = new Set<string>();
+  const fence = async (ids: string[]) => {
+    const fresh = ids.filter((id) => !fenced.has(id));
+    for (const id of fresh) fenced.add(id);
+    await supersedeEvidenceChecksInTx(trx, fresh, input.now);
+  };
+  await fence(
+    (await unresolved().execute()).filter((r) => inSourceSeason1(r.segments)).map((r) => r.id),
+  );
+
+  const requests = (await unresolved().forUpdate().execute()).filter((r) =>
+    inSourceSeason1(r.segments),
+  );
+  await fence(requests.map((r) => r.id));
 
   let count = 0;
   for (const request of requests) {
     const segments = request.segments ?? [];
-    if (!segments.some((s) => s.season === 1 && s.baseline === sourceBaseline)) continue;
 
     const rebased =
       placement && targetBaseline
@@ -1894,7 +1942,8 @@ async function rebaseMigratedChangeRequestsInTx(
       })
       .where("id", "=", request.id)
       .execute();
-    if (recheckEvidence) {
+    // A check that read the request before the merge was fenced above: a fresh one reads it now.
+    if (recheckEvidence || request.status === "pending_evidence") {
       await enqueueJob(trx, {
         jobType: EVIDENCE_CHECK_JOB_TYPE,
         payload: { changeRequestId: request.id },
