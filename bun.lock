@@ -82,6 +82,7 @@
         "@media-ref/api": "workspace:*",
         "@media-ref/client": "workspace:*",
         "@types/node": "catalog:",
+        "kysely": "catalog:",
         "typescript": "catalog:",
         "vite-plus": "catalog:",
         "wrangler": "catalog:",
@@ -89,7 +90,7 @@
     },
     "packages/client": {
       "name": "@media-ref/client",
-      "version": "1.1.2",
+      "version": "1.2.0",
       "dependencies": {
         "@bufbuild/protobuf": "catalog:",
         "@connectrpc/connect": "catalog:",
