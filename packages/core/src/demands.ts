@@ -927,13 +927,56 @@ export async function reopenDemandsAfterRevokeInTx(
     now: Date;
   },
 ): Promise<void> {
+  await reopenUncoveredDemandsInTx(executor, {
+    ...input,
+    statuses: ["open", "not_found", "fulfilled"],
+    notFoundRound: true,
+  });
+}
+
+/**
+ * After a correction moves an association's segments off some seasons (#228), a fulfilled demand
+ * for one of them, or the whole-media demand, opens again once no confirmed association covers it.
+ * Nothing was looked for and missed, so it is no not-found round: the demand is explorable now.
+ * Demands that weren't fulfilled keep their state and backoff.
+ */
+export async function reopenDemandsAfterSegmentMoveInTx(
+  executor: DbExecutor,
+  input: {
+    mediaId: string;
+    /** Seasons the association's segments left. */
+    seasons: readonly number[];
+    namespaceGroup: NamespaceGroup;
+    now: Date;
+  },
+): Promise<void> {
+  await reopenUncoveredDemandsInTx(executor, {
+    ...input,
+    statuses: ["fulfilled"],
+    notFoundRound: false,
+  });
+}
+
+async function reopenUncoveredDemandsInTx(
+  executor: DbExecutor,
+  input: {
+    mediaId: string;
+    seasons: readonly number[];
+    exceptSeason?: number | null;
+    namespaceGroup: NamespaceGroup;
+    statuses: readonly ("open" | "not_found" | "fulfilled")[];
+    /** Counts the reopening as a not-found round with backoff; otherwise explorable now. */
+    notFoundRound: boolean;
+    now: Date;
+  },
+): Promise<void> {
   const seasons = [...new Set(input.seasons)];
   let query = executor
     .selectFrom("demands")
     .select(["id", "season", "not_found_count"])
     .where("media_id", "=", input.mediaId)
     .where("namespace_group", "=", input.namespaceGroup)
-    .where("status", "in", ["open", "not_found", "fulfilled"]);
+    .where("status", "in", input.statuses);
   if (seasons.length > 0) {
     query = query.where((eb) => eb.or([eb("season", "is", null), eb("season", "in", seasons)]));
   }
@@ -950,15 +993,16 @@ export async function reopenDemandsAfterRevokeInTx(
     if (await isCoveredByAssociationsInTx(executor, target)) {
       continue;
     }
-    const notFoundCount = row.not_found_count + 1;
+    const notFoundCount = input.notFoundRound ? row.not_found_count + 1 : row.not_found_count;
     await executor
       .updateTable("demands")
       .set({
         status: "open",
         not_found_count: notFoundCount,
-        next_eligible_at: new Date(
-          input.now.getTime() + computeNotFoundBackoffSeconds(notFoundCount) * 1000,
-        ),
+        next_eligible_at: input.notFoundRound
+          ? new Date(input.now.getTime() + computeNotFoundBackoffSeconds(notFoundCount) * 1000)
+          : input.now,
+        lease_expires_at: null,
         updated_at: input.now,
       })
       .where("id", "=", row.id)

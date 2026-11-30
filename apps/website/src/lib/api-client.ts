@@ -21,6 +21,9 @@ export function resolveOAuthErrorMessage(code: string): string {
   if (normalized.includes("account_not_linked")) {
     return "该邮箱已有账号但尚未完成关联，请先用原方式登录";
   }
+  if (normalized === "state_mismatch") {
+    return "登录等待时间过长，或已在其他页面重新发起登录，请重新登录";
+  }
   if (normalized.includes("email_not_found")) {
     return "第三方账号没有提供邮箱，请改用邮箱注册";
   }
