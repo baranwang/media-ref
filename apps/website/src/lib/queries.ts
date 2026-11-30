@@ -18,7 +18,7 @@ import {
   fetchTrending,
   type BrowseFilter,
 } from "./server-fns";
-import type { ApiTrendDay } from "./types";
+import type { ApiTrendDay, ApiUsageClient, ApiUsageKeyDay } from "./types";
 
 const FIVE_MINUTES = 5 * 60_000;
 
@@ -149,6 +149,8 @@ export const reviewAlertsQuery = () =>
 
 export interface ApiUsageData {
   days: ApiTrendDay[];
+  keyDays: ApiUsageKeyDay[];
+  clients: ApiUsageClient[];
   lastUsed: Record<string, string>;
 }
 
@@ -172,6 +174,19 @@ export const apiUsageQuery = (days = 14) =>
           found: Number(d.found),
           notFound: Number(d.notFound),
           submitted: Number(d.submitted),
+        })),
+        keyDays: res.keyDays.map((d) => ({
+          date: d.date.slice(5),
+          keyId: d.keyId,
+          found: Number(d.found),
+          notFound: Number(d.notFound),
+          submitted: Number(d.submitted),
+        })),
+        clients: res.clients.map((c) => ({
+          keyId: c.keyId,
+          endpoint: c.endpoint,
+          client: c.client,
+          count: Number(c.count),
         })),
         lastUsed: Object.fromEntries(res.lastUsed.map((u) => [u.keyId, u.lastUsedAt])),
       };

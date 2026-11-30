@@ -52,6 +52,7 @@ import {
   TableHeader,
   TableRow,
 } from "@media-ref/ui/components/table";
+import { ToggleGroup, ToggleGroupItem } from "@media-ref/ui/components/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@media-ref/ui/components/tooltip";
 import { cn } from "@media-ref/ui/lib/utils";
 import {
@@ -77,7 +78,7 @@ import { KeyPermissionsField } from "#/components/key-permissions-field";
 import { TopNav } from "#/components/top-nav";
 import { useAppStore } from "#/lib/app-store";
 import { formatCount, formatDate, formatRelativeTime } from "#/lib/format";
-import { apiKeyFromProto, usageBarHeights } from "#/lib/mappers";
+import { apiKeyFromProto, OTHER_USAGE_SERIES, stackHeights, usageByKey } from "#/lib/mappers";
 import { apiKeysQuery, apiUsageQuery, browserClients } from "#/lib/queries";
 import type { ApiKeyItem } from "#/lib/types";
 
@@ -89,6 +90,15 @@ const apiKeysTableFeatures = tableFeatures({});
 const columnHelper = createColumnHelper<typeof apiKeysTableFeatures, ApiKeyItem>();
 const NO_KEYS: ApiKeyItem[] = [];
 const DAY_SECONDS = 86_400;
+const ALL_KEYS = "all";
+const KEY_SERIES_COLORS = ["bg-chart-3", "bg-chart-1", "bg-chart-5", "bg-chart-2", "bg-chart-4"];
+const OTHER_SERIES_COLOR = "bg-muted-foreground/60";
+const MAX_CLIENT_ROWS = 8;
+const ENDPOINT_LABELS: Record<string, string> = {
+  get_media: "查单个媒体",
+  batch_get_media: "批量查媒体",
+  create_change_request: "提交变更单",
+};
 
 function maskEmail(email: string): string {
   const [local, domain] = email.split("@");
@@ -141,6 +151,8 @@ function ApiKeysPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
+  const [usageView, setUsageView] = useState<"result" | "key">("result");
+  const [usageKeyId, setUsageKeyId] = useState(ALL_KEYS);
   const [resendCooldown, setResendCooldown] = useState(0);
   const [resendError, setResendError] = useState<string | null>(null);
 
@@ -186,14 +198,80 @@ function ApiKeysPage() {
     [queryClient],
   );
 
-  const totalFound = usage.reduce((s, d) => s + d.found, 0);
-  const totalNotFound = usage.reduce((s, d) => s + d.notFound, 0);
-  const totalSubmitted = usage.reduce((s, d) => s + d.submitted, 0);
-  // Tap target for touch screens, where the bar tooltips never open; defaults to the latest day.
-  const selectedUsage = usage.find((d) => d.date === selectedDay) ?? usage.at(-1);
-  const maxDayTotal = niceCeiling(
-    Math.max(0, ...usage.map((d) => d.found + d.notFound + d.submitted)),
+  const keyNames = new Map(apiKeys.map((key) => [key.id, key.name]));
+  // A revoked key drops out of the list; fall back to all keys rather than an empty chart.
+  const filterKeyId = keyNames.has(usageKeyId) ? usageKeyId : ALL_KEYS;
+  const allKeyDays = usageQuery.data?.keyDays ?? [];
+  const keyDays =
+    filterKeyId === ALL_KEYS ? allKeyDays : allKeyDays.filter((d) => d.keyId === filterKeyId);
+  const resultDays =
+    filterKeyId === ALL_KEYS
+      ? usage
+      : usage.map((day) => {
+          const rows = keyDays.filter((d) => d.date === day.date);
+          return {
+            date: day.date,
+            found: rows.reduce((s, d) => s + d.found, 0),
+            notFound: rows.reduce((s, d) => s + d.notFound, 0),
+            submitted: rows.reduce((s, d) => s + d.submitted, 0),
+          };
+        });
+  const byKey = usageByKey(
+    keyDays,
+    usage.map((d) => d.date),
+    keyNames,
   );
+  // Legend entries double as the stack's segments, bottom first.
+  const usageLegend =
+    usageView === "result"
+      ? [
+          {
+            id: "found",
+            label: "查到媒体",
+            color: "bg-coverage",
+            total: resultDays.reduce((s, d) => s + d.found, 0),
+          },
+          {
+            id: "notFound",
+            label: "没查到",
+            color: "bg-coverage-muted",
+            total: resultDays.reduce((s, d) => s + d.notFound, 0),
+          },
+          {
+            id: "submitted",
+            label: "提交变更单",
+            color: "bg-muted-foreground/60",
+            total: resultDays.reduce((s, d) => s + d.submitted, 0),
+          },
+        ]
+      : byKey.series.map((series, i) => ({
+          id: series.id,
+          label: series.name,
+          color:
+            series.id === OTHER_USAGE_SERIES
+              ? OTHER_SERIES_COLOR
+              : (KEY_SERIES_COLORS[i] ?? OTHER_SERIES_COLOR),
+          total: series.total,
+        }));
+  const usageBars = resultDays.map((day, i) => {
+    const values =
+      usageView === "result"
+        ? [day.found, day.notFound, day.submitted]
+        : (byKey.days[i]?.values ?? []);
+    return {
+      date: day.date,
+      total: values.reduce((s, v) => s + v, 0),
+      segments: usageLegend.map((entry, j) => ({ ...entry, value: values[j] ?? 0 })),
+    };
+  });
+  // Tap target for touch screens, where the bar tooltips never open; defaults to the latest day.
+  const selectedBar = usageBars.find((d) => d.date === selectedDay) ?? usageBars.at(-1);
+  const maxDayTotal = niceCeiling(Math.max(0, ...usageBars.map((d) => d.total)));
+  const allClients = usageQuery.data?.clients ?? [];
+  const clients =
+    filterKeyId === ALL_KEYS ? allClients : allClients.filter((c) => c.keyId === filterKeyId);
+  const shownClients = clients.slice(0, MAX_CLIENT_ROWS);
+  const hiddenClients = clients.slice(MAX_CLIENT_ROWS);
 
   const columns = useMemo(
     () =>
@@ -477,34 +555,59 @@ function ApiKeysPage() {
             {/* 14-day API Call Trend Chart (05A) */}
             <Card>
               <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
-                <div>
+                <div className="min-w-0">
                   <CardTitle>API 调用趋势</CardTitle>
-                  <CardDescription className="mt-0.5">最近 14 天，所有密钥合计</CardDescription>
+                  <CardDescription className="mt-0.5">
+                    最近 14 天，
+                    {filterKeyId === ALL_KEYS
+                      ? "所有密钥合计"
+                      : `密钥「${keyNames.get(filterKeyId)}」`}
+                  </CardDescription>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-5 text-xs">
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="size-2 rounded-2xs bg-coverage" />
-                    <span className="text-muted-foreground">查到媒体</span>
-                    <span className="font-mono font-medium text-foreground">
-                      {formatCount(totalFound)}
-                    </span>
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="size-2 rounded-2xs bg-coverage-muted" />
-                    <span className="text-muted-foreground">没查到</span>
-                    <span className="font-mono font-medium text-foreground">
-                      {formatCount(totalNotFound)}
-                    </span>
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="size-2 rounded-2xs bg-muted-foreground/60" />
-                    <span className="text-muted-foreground">提交变更单</span>
-                    <span className="font-mono font-medium text-foreground">
-                      {formatCount(totalSubmitted)}
-                    </span>
-                  </span>
-                </div>
+                {apiKeys.length > 1 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Select value={filterKeyId} onValueChange={(v) => v && setUsageKeyId(v)}>
+                      <SelectTrigger aria-label="选择密钥" className="max-w-48">
+                        <SelectValue>
+                          {filterKeyId === ALL_KEYS ? "所有密钥" : keyNames.get(filterKeyId)}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={ALL_KEYS}>所有密钥</SelectItem>
+                        {apiKeys.map((key) => (
+                          <SelectItem key={key.id} value={key.id}>
+                            {key.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <ToggleGroup
+                      variant="outline"
+                      spacing={0}
+                      aria-label="统计方式"
+                      value={[usageView]}
+                      onValueChange={(value) => {
+                        const next = value[0];
+                        if (next === "result" || next === "key") setUsageView(next);
+                      }}
+                    >
+                      {/* Match the Select trigger beside it: text-sm/h-9 on touch, xs/h-7 on md+. */}
+                      <ToggleGroupItem
+                        value="result"
+                        className="text-sm font-normal md:text-xs pointer-coarse:h-9"
+                      >
+                        按结果
+                      </ToggleGroupItem>
+                      <ToggleGroupItem
+                        value="key"
+                        className="text-sm font-normal md:text-xs pointer-coarse:h-9"
+                      >
+                        按密钥
+                      </ToggleGroupItem>
+                    </ToggleGroup>
+                  </div>
+                )}
               </CardHeader>
 
               <CardContent className="pt-2">
@@ -517,97 +620,177 @@ function ApiKeysPage() {
                     <AlertDescription>{errorMessage(usageQuery.error)}</AlertDescription>
                   </Alert>
                 ) : (
-                  <div className="relative flex gap-3">
-                    {/* Y axis labels */}
-                    <div className="flex h-45 w-7 shrink-0 flex-col justify-between pb-6 text-right font-mono text-2xs text-muted-foreground/70">
-                      <span>{formatAxis(maxDayTotal)}</span>
-                      <span>{formatAxis(maxDayTotal / 2)}</span>
-                      <span>0</span>
+                  <>
+                    <div className="mb-4 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs">
+                      {usageLegend.length === 0 ? (
+                        <span className="text-muted-foreground">这段时间没有调用</span>
+                      ) : (
+                        usageLegend.map((entry) => (
+                          <span key={entry.id} className="inline-flex min-w-0 items-center gap-1.5">
+                            <span className={cn("size-2 shrink-0 rounded-2xs", entry.color)} />
+                            <span className="max-w-40 truncate text-muted-foreground">
+                              {entry.label}
+                            </span>
+                            <span className="font-mono font-medium text-foreground">
+                              {formatCount(entry.total)}
+                            </span>
+                          </span>
+                        ))
+                      )}
                     </div>
-
-                    {/* Chart plot */}
-                    <div className="relative min-w-0 flex-1">
-                      {/* Horizontal gridlines */}
-                      <div
-                        aria-hidden="true"
-                        className="pointer-events-none absolute inset-x-0 top-0 bottom-6 flex flex-col justify-between"
-                      >
-                        <div className="border-t border-border/50" />
-                        <div className="border-t border-border/50" />
-                        <div className="border-t border-border/70" />
+                    <div className="relative flex gap-3">
+                      {/* Y axis labels */}
+                      <div className="flex h-45 w-7 shrink-0 flex-col justify-between pb-6 text-right font-mono text-2xs text-muted-foreground/70">
+                        <span>{formatAxis(maxDayTotal)}</span>
+                        <span>{formatAxis(maxDayTotal / 2)}</span>
+                        <span>0</span>
                       </div>
 
-                      {/* Bars */}
-                      <div className="relative grid h-45 grid-cols-14 items-end gap-1 sm:gap-3">
-                        {usage.map((day, i) => {
-                          const { foundPct, notFoundPct, submitPct } = usageBarHeights(
-                            day,
-                            maxDayTotal,
-                          );
-                          return (
-                            <div
-                              key={day.date}
-                              className="flex h-full min-w-0 flex-col items-center justify-end gap-2"
-                            >
-                              <Tooltip>
-                                <TooltipTrigger
-                                  render={
-                                    <button
-                                      type="button"
-                                      aria-label={`${day.date} API 调用统计`}
-                                      aria-pressed={day.date === selectedUsage?.date}
-                                      onClick={() => setSelectedDay(day.date)}
-                                      className="flex h-39 w-full max-w-8 flex-col justify-end overflow-hidden rounded-t-xs transition-opacity hover:opacity-85 focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
-                                    />
-                                  }
-                                >
-                                  <span
-                                    style={{ height: `${submitPct}%` }}
-                                    className="block w-full bg-muted-foreground/60"
-                                  />
-                                  <span
-                                    style={{ height: `${notFoundPct}%` }}
-                                    className="block w-full bg-coverage-muted"
-                                  />
-                                  <span
-                                    style={{ height: `${foundPct}%` }}
-                                    className="block w-full bg-coverage"
-                                  />
-                                </TooltipTrigger>
-                                <TooltipContent side="top">
-                                  <div className="flex flex-col gap-0.5 text-xs">
-                                    <div className="font-mono font-medium">{day.date}</div>
-                                    <div>查到媒体：{formatCount(day.found)}</div>
-                                    <div>没查到：{formatCount(day.notFound)}</div>
-                                    <div>提交变更单：{formatCount(day.submitted)}</div>
-                                  </div>
-                                </TooltipContent>
-                              </Tooltip>
-                              {/* Below sm only every third label (counted from today) fits; the rest keep their slot. */}
-                              <span
-                                className={cn(
-                                  "font-mono text-2xs whitespace-nowrap text-muted-foreground/80",
-                                  (usage.length - 1 - i) % 3 !== 0 && "invisible sm:visible",
-                                )}
+                      {/* Chart plot */}
+                      <div className="relative min-w-0 flex-1">
+                        {/* Horizontal gridlines */}
+                        <div
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-x-0 top-0 bottom-6 flex flex-col justify-between"
+                        >
+                          <div className="border-t border-border/50" />
+                          <div className="border-t border-border/50" />
+                          <div className="border-t border-border/70" />
+                        </div>
+
+                        {/* Bars */}
+                        <div className="relative grid h-45 grid-cols-14 items-end gap-1 sm:gap-3">
+                          {usageBars.map((day, i) => {
+                            const pcts = stackHeights(
+                              day.segments.map((s) => s.value),
+                              maxDayTotal,
+                            );
+                            return (
+                              <div
+                                key={day.date}
+                                className="flex h-full min-w-0 flex-col items-center justify-end gap-2"
                               >
-                                {day.date}
-                              </span>
-                            </div>
-                          );
-                        })}
+                                <Tooltip>
+                                  <TooltipTrigger
+                                    render={
+                                      <button
+                                        type="button"
+                                        aria-label={`${day.date} API 调用统计`}
+                                        aria-pressed={day.date === selectedBar?.date}
+                                        onClick={() => setSelectedDay(day.date)}
+                                        className="flex h-39 w-full max-w-8 flex-col justify-end overflow-hidden rounded-t-xs transition-opacity hover:opacity-85 focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+                                      />
+                                    }
+                                  >
+                                    {/* Top of the stack first: the legend's first entry sits at the bottom. */}
+                                    {day.segments
+                                      .map((segment, j) => (
+                                        <span
+                                          key={segment.id}
+                                          style={{ height: `${pcts[j]}%` }}
+                                          className={cn("block w-full", segment.color)}
+                                        />
+                                      ))
+                                      .reverse()}
+                                  </TooltipTrigger>
+                                  <TooltipContent side="top">
+                                    <div className="flex flex-col gap-0.5 text-xs">
+                                      <div className="font-mono font-medium">{day.date}</div>
+                                      {usageView === "key" && day.total === 0 && (
+                                        <div>没有调用</div>
+                                      )}
+                                      {day.segments
+                                        .filter((s) => usageView === "result" || s.value > 0)
+                                        .map((s) => (
+                                          <div key={s.id}>
+                                            {s.label}：{formatCount(s.value)}
+                                          </div>
+                                        ))}
+                                    </div>
+                                  </TooltipContent>
+                                </Tooltip>
+                                {/* Below sm only every third label (counted from today) fits; the rest keep their slot. */}
+                                <span
+                                  className={cn(
+                                    "font-mono text-2xs whitespace-nowrap text-muted-foreground/80",
+                                    (usageBars.length - 1 - i) % 3 !== 0 && "invisible sm:visible",
+                                  )}
+                                >
+                                  {day.date}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                )}
-                {selectedUsage && !usageQuery.isPending && !usageQuery.isError && (
-                  <p className="mt-3 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground pointer-fine:sm:hidden">
-                    <span className="font-mono font-medium text-foreground">
-                      {selectedUsage.date}
-                    </span>
-                    <span>查到媒体 {formatCount(selectedUsage.found)}</span>
-                    <span>没查到 {formatCount(selectedUsage.notFound)}</span>
-                    <span>提交变更单 {formatCount(selectedUsage.submitted)}</span>
-                  </p>
+                    {selectedBar && (
+                      <p className="mt-3 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground pointer-fine:sm:hidden">
+                        <span className="font-mono font-medium text-foreground">
+                          {selectedBar.date}
+                        </span>
+                        {selectedBar.segments
+                          .filter((s) => usageView === "result" || s.value > 0)
+                          .map((s) => (
+                            <span key={s.id}>
+                              {s.label} {formatCount(s.value)}
+                            </span>
+                          ))}
+                      </p>
+                    )}
+                    {clients.length > 0 && (
+                      <div className="mt-6 flex flex-col gap-2">
+                        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                          <h3 className="text-sm font-medium text-foreground">调用方</h3>
+                          <p className="text-xs text-muted-foreground">
+                            按请求里的 User-Agent 区分。它由客户端自己填写，只能当参考。
+                          </p>
+                        </div>
+                        <Table className="text-xs">
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead>调用方</TableHead>
+                              <TableHead>接口</TableHead>
+                              {filterKeyId === ALL_KEYS && <TableHead>密钥</TableHead>}
+                              <TableHead className="text-right">调用量</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {shownClients.map((c) => (
+                              <TableRow key={`${c.keyId}|${c.endpoint}|${c.client}`}>
+                                <TableCell className="max-w-56 truncate">
+                                  {c.client ? (
+                                    <span className="font-mono text-foreground">{c.client}</span>
+                                  ) : (
+                                    <span className="text-muted-foreground">
+                                      {c.endpoint ? "未提供 User-Agent" : "早期记录，未区分调用方"}
+                                    </span>
+                                  )}
+                                </TableCell>
+                                <TableCell className="text-muted-foreground">
+                                  {ENDPOINT_LABELS[c.endpoint] ?? (c.endpoint || "—")}
+                                </TableCell>
+                                {filterKeyId === ALL_KEYS && (
+                                  <TableCell className="max-w-40 truncate text-muted-foreground">
+                                    {keyNames.get(c.keyId) ?? c.keyId}
+                                  </TableCell>
+                                )}
+                                <TableCell className="text-right font-mono text-foreground">
+                                  {formatCount(c.count)}
+                                </TableCell>
+                              </TableRow>
+                            ))}
+                          </TableBody>
+                        </Table>
+                        {hiddenClients.length > 0 && (
+                          <p className="text-xs text-muted-foreground">
+                            另有 {hiddenClients.length} 个调用方，合计{" "}
+                            {formatCount(hiddenClients.reduce((s, c) => s + c.count, 0))} 次
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </>
                 )}
               </CardContent>
             </Card>

@@ -27,6 +27,7 @@ import {
   rethrowDomainError,
 } from "./context.ts";
 import { toProtoChangeRequest } from "./proto-records.ts";
+import { usageClientFromHeaders } from "./usage.ts";
 
 export const changeRequestServiceImpl: ServiceImpl<typeof proto.ChangeRequestService> = {
   async createChangeRequest(req, ctx) {
@@ -87,6 +88,8 @@ export const changeRequestServiceImpl: ServiceImpl<typeof proto.ChangeRequestSer
           userId: submitter.userId,
           keyId: submitter.keyId,
           event: "submitted",
+          endpoint: "create_change_request",
+          client: usageClientFromHeaders(ctx.requestHeader),
         });
       }
 

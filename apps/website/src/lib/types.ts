@@ -189,3 +189,16 @@ export interface ApiTrendDay {
   notFound: number;
   submitted: number;
 }
+
+export interface ApiUsageKeyDay extends ApiTrendDay {
+  keyId: string;
+}
+
+export interface ApiUsageClient {
+  keyId: string;
+  /** `get_media` | `batch_get_media` | `create_change_request`, or empty for older records. */
+  endpoint: string;
+  /** First User-Agent product token, or empty. */
+  client: string;
+  count: number;
+}

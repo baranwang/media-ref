@@ -13,6 +13,7 @@ import {
   createAnalyticsUsageReader,
   parseAnalyticsTimestamp,
   readApiUsage,
+  usageClientFromHeaders,
   USAGE_SQL_DATASET,
   type UsageEvent,
   type UsageQueryRequest,
@@ -162,10 +163,12 @@ describe("account: UpdateApiKey, ListMyChangeRequests, usage", () => {
   });
 
   test("keyed GetMedia reads are recorded per key as found / not found", async () => {
-    const events: Array<{ keyId: string; event: UsageEvent; count?: number }> = [];
+    const events: Array<{ keyId: string; event: UsageEvent; endpoint: string; count?: number }> =
+      [];
     const { app, outbound } = await setup({
       usageRecorder: {
-        record: (e) => events.push({ keyId: e.keyId, event: e.event, count: e.count }),
+        record: (e) =>
+          events.push({ keyId: e.keyId, event: e.event, endpoint: e.endpoint, count: e.count }),
       },
     });
     const user = await signUpUser(app, outbound, {
@@ -177,7 +180,9 @@ describe("account: UpdateApiKey, ListMyChangeRequests, usage", () => {
 
     const keyed = createRpcClients(app, { apiKey: key.key });
     await expectRpcError(keyed.media.getMedia({ ref: mediaRef("tmdb:tv:1") }));
-    expect(events).toEqual([{ keyId: key.id, event: "not_found", count: undefined }]);
+    expect(events).toEqual([
+      { keyId: key.id, event: "not_found", endpoint: "get_media", count: undefined },
+    ]);
   });
 
   test("worker.fetch records to API_USAGE and queries GetApiUsage via ANALYTICS_SQL without tokens", async () => {
@@ -233,16 +238,19 @@ describe("account: UpdateApiKey, ListMyChangeRequests, usage", () => {
           };
         }
 
+        const byClient = request.query.includes("blob4 AS client");
         const counts = new Map<string, number>();
         for (const point of matching) {
-          const event = point.blobs?.[0] ?? "";
+          const [event = "", keyId = "", endpoint = "", client = ""] = point.blobs ?? [];
           const day = `${point.timestamp.slice(0, 10)} 00:00:00`;
-          const bucketKey = `${day}\0${event}`;
+          const bucketKey = (byClient ? [keyId, endpoint, client] : [day, event, keyId]).join("\0");
           counts.set(bucketKey, (counts.get(bucketKey) ?? 0) + (point.doubles?.[0] ?? 1));
         }
         const rows = [...counts.entries()].map(([bucketKey, n]) => {
-          const [day, event] = bucketKey.split("\0");
-          return { day, event, n };
+          const parts = bucketKey.split("\0");
+          return byClient
+            ? { key_id: parts[0], endpoint: parts[1], client: parts[2], n }
+            : { day: parts[0], event: parts[1], key_id: parts[2], n };
         });
         return {
           data: rows as unknown as T[],
@@ -279,10 +287,15 @@ describe("account: UpdateApiKey, ListMyChangeRequests, usage", () => {
     const keyed = createRpcClients(workerFetch, { apiKey: key.key });
     const sessionRpc = createRpcClients(workerFetch, { cookie: user.cookie });
 
-    await expectRpcError(keyed.media.getMedia({ ref: mediaRef("tmdb:tv:1") }));
+    await expectRpcError(
+      keyed.media.getMedia(
+        { ref: mediaRef("tmdb:tv:1") },
+        { headers: { "user-agent": "Jellyfin-Plugin/1.2 (Linux; x64)" } },
+      ),
+    );
     expect(writtenPoints).toHaveLength(1);
     expect(writtenPoints[0]).toMatchObject({
-      blobs: ["not_found", key.id],
+      blobs: ["not_found", key.id, "get_media", "Jellyfin-Plugin/1.2"],
       doubles: [1],
       indexes: [user.userId],
     });
@@ -290,10 +303,19 @@ describe("account: UpdateApiKey, ListMyChangeRequests, usage", () => {
     const usage = await sessionRpc.account.getApiUsage({ days: 7 });
     await Promise.allSettled(waitUntilPromises);
 
-    expect(executedQueries).toHaveLength(2);
+    expect(executedQueries).toHaveLength(3);
     expect(executedQueries.every((q) => q.query.includes(USAGE_SQL_DATASET))).toBe(true);
     expect(usage.days).toHaveLength(7);
     expect(usage.days.reduce((sum, day) => sum + day.notFound, 0n)).toBe(1n);
+    expect(usage.keyDays).toHaveLength(1);
+    expect(usage.keyDays[0]).toMatchObject({ keyId: key.id, notFound: 1n, found: 0n });
+    expect(usage.clients).toHaveLength(1);
+    expect(usage.clients[0]).toMatchObject({
+      keyId: key.id,
+      endpoint: "get_media",
+      client: "Jellyfin-Plugin/1.2",
+      count: 1n,
+    });
     expect(usage.lastUsed).toHaveLength(1);
     expect(usage.lastUsed[0]?.keyId).toBe(key.id);
     expect(Date.parse(usage.lastUsed[0]!.lastUsedAt)).not.toBeNaN();
@@ -337,11 +359,19 @@ describe("readApiUsage and Analytics SQL binding", () => {
             { key_id: "k2", last_used: "2026-11-25T09:15:00.000Z" },
           ];
         }
+        if (request.query.includes("blob4 AS client")) {
+          return [
+            { key_id: "k2", endpoint: "batch_get_media", client: "python-requests/2.32", n: 3 },
+            { key_id: "k1", endpoint: "get_media", client: "Jellyfin/10.9", n: 9 },
+            { key_id: "k1", endpoint: "", client: "", n: 0 },
+          ];
+        }
         return [
-          { day: "2026-11-24 00:00:00", event: "found", n: 10 },
-          { day: "2026-11-24 00:00:00", event: "not_found", n: 2 },
-          { day: "2026-11-25 00:00:00", event: "submitted", n: 1 },
-          { day: "2026-11-01 00:00:00", event: "found", n: 99 },
+          { day: "2026-11-24 00:00:00", event: "found", key_id: "k1", n: 7 },
+          { day: "2026-11-24 00:00:00", event: "found", key_id: "k2", n: 3 },
+          { day: "2026-11-24 00:00:00", event: "not_found", key_id: "k1", n: 2 },
+          { day: "2026-11-25 00:00:00", event: "submitted", key_id: "k1", n: 1 },
+          { day: "2026-11-01 00:00:00", event: "found", key_id: "k1", n: 99 },
         ];
       },
     };
@@ -355,27 +385,50 @@ describe("readApiUsage and Analytics SQL binding", () => {
       { date: "2026-11-24", found: 10n, notFound: 2n, submitted: 0n },
       { date: "2026-11-25", found: 0n, notFound: 0n, submitted: 1n },
     ]);
+    expect(usage.keyDays).toEqual([
+      { date: "2026-11-24", keyId: "k1", found: 7n, notFound: 2n, submitted: 0n },
+      { date: "2026-11-24", keyId: "k2", found: 3n, notFound: 0n, submitted: 0n },
+      { date: "2026-11-25", keyId: "k1", found: 0n, notFound: 0n, submitted: 1n },
+    ]);
+    expect(usage.clients).toEqual([
+      { keyId: "k1", endpoint: "get_media", client: "Jellyfin/10.9", count: 9n },
+      { keyId: "k2", endpoint: "batch_get_media", client: "python-requests/2.32", count: 3n },
+    ]);
     expect(usage.lastUsed).toEqual([
       { keyId: "k1", lastUsedAt: "2026-11-25T08:30:00.000Z" },
       { keyId: "k2", lastUsedAt: "2026-11-25T09:15:00.000Z" },
     ]);
-    expect(requests).toHaveLength(2);
+    expect(requests).toHaveLength(3);
     expect(requests[0]?.query).toContain(`FROM ${USAGE_SQL_DATASET}`);
     expect(requests[0]?.query).toContain("SUM(double1)");
+    expect(requests[0]?.query).toContain("GROUP BY day, event, key_id");
     expect(requests[0]?.query).toContain("index1 = $userId AND blob2 IN ($k0, $k1)");
-    expect(requests[0]?.params).toEqual({
+    const windowParams = {
       userId: "u'1",
       k0: "k1",
       k1: "k2",
       start: "2026-11-24T00:00:00.000Z",
-    });
-    expect(requests[1]?.query).toContain("APPROX_MAX(timestamp)");
-    expect(requests[1]?.params).toEqual({
+    };
+    expect(requests[0]?.params).toEqual(windowParams);
+    expect(requests[1]?.query).toContain("GROUP BY key_id, endpoint, client");
+    expect(requests[1]?.params).toEqual(windowParams);
+    expect(requests[2]?.query).toContain("APPROX_MAX(timestamp)");
+    expect(requests[2]?.params).toEqual({
       userId: "u'1",
       k0: "k1",
       k1: "k2",
       start: "2026-08-27T12:00:00.000Z",
     });
+  });
+
+  test("usageClientFromHeaders keeps the first User-Agent product token, capped", () => {
+    const ua = (value?: string) =>
+      usageClientFromHeaders(new Headers(value === undefined ? {} : { "user-agent": value }));
+    expect(ua("  python-requests/2.32.3 CPython/3.12  ")).toBe("python-requests/2.32.3");
+    expect(ua("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)")).toBe("Mozilla/5.0");
+    expect(ua(`x/${"9".repeat(200)}`)).toHaveLength(64);
+    expect(ua("")).toBe("");
+    expect(ua()).toBe("");
   });
 
   test("parseAnalyticsTimestamp handles ClickHouse UTC and ISO timestamps with zones", () => {

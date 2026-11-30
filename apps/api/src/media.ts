@@ -36,6 +36,7 @@ import {
   rethrowDomainError,
   scheduleBackgroundTask,
 } from "./context.ts";
+import { usageClientFromHeaders } from "./usage.ts";
 
 const MAX_SEASON_NUMBER = 2_147_483_647;
 
@@ -131,6 +132,8 @@ export const mediaServiceImpl: ServiceImpl<typeof proto.MediaService> = {
         userId: apiKey.userId,
         keyId: apiKey.keyId,
         event: result.kind === "not_found" ? "not_found" : "found",
+        endpoint: "get_media",
+        client: usageClientFromHeaders(ctx.requestHeader),
       });
     }
 
@@ -228,7 +231,12 @@ export const mediaServiceImpl: ServiceImpl<typeof proto.MediaService> = {
       if (apiKey && queryResults.length > 0) {
         const found = queryResults.filter((entry) => entry.ok).length;
         const notFound = queryResults.filter((e) => !e.ok && e.error === "NOT_FOUND").length;
-        const usage = { userId: apiKey.userId, keyId: apiKey.keyId };
+        const usage = {
+          userId: apiKey.userId,
+          keyId: apiKey.keyId,
+          endpoint: "batch_get_media" as const,
+          client: usageClientFromHeaders(ctx.requestHeader),
+        };
         runtime.usageRecorder?.record({ ...usage, event: "found", count: found });
         runtime.usageRecorder?.record({ ...usage, event: "not_found", count: notFound });
       }

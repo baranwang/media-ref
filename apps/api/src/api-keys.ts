@@ -515,6 +515,8 @@ export const accountServiceImpl: ServiceImpl<typeof internalProto.AccountService
     return create(internalProto.GetApiUsageResponseSchema, {
       days: usage.days.map((day) => create(internalProto.ApiUsageDaySchema, day)),
       lastUsed: usage.lastUsed.map((entry) => create(internalProto.ApiKeyLastUsedSchema, entry)),
+      keyDays: usage.keyDays.map((entry) => create(internalProto.ApiUsageKeyDaySchema, entry)),
+      clients: usage.clients.map((entry) => create(internalProto.ApiUsageClientSchema, entry)),
     });
   },
 
