@@ -182,6 +182,23 @@ describe("Youku Tier 1, 2 & 3 adapter", () => {
     }
   });
 
+  test("a tv read from a genre category (动漫, 纪录片, 少儿) says so; 电视剧 and 综艺 do not (#227)", async () => {
+    for (const [category, fromGenre] of [
+      ["动漫", true],
+      ["纪录片", true],
+      ["少儿", true],
+      ["电视剧", undefined],
+      ["综艺", undefined],
+      ["电影", undefined],
+    ] as const) {
+      const result = await youkuAdapter.fetchCollection(
+        "a1b2c3d4e5f60718293b",
+        showStub({ name: "x", category, released: "2019-02-05" }, 1),
+      );
+      expect(result.status === "found" && result.info.mediaTypeFromGenre, category).toBe(fromGenre);
+    }
+  });
+
   test("reports no episode count for an empty list (expired copyright) or one longer than 20 pages", async () => {
     const expired = await youkuAdapter.fetchCollection(
       "cc001f06962411de83b1",

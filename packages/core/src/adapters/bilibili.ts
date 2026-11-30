@@ -130,6 +130,9 @@ function parseFourDigitYear(raw: unknown): number | null {
   return Number.isInteger(year) && year >= 1800 && year <= 3000 ? year : null;
 }
 
+/** 番剧, 纪录片 and 国创 hold films as well as series: their tv names the channel, not the form. */
+const BILIBILI_GENRE_TYPES: ReadonlySet<number> = new Set([1, 3, 4]);
+
 function mapBilibiliMediaType(rawType: unknown): MediaType | null {
   const num = typeof rawType === "number" ? rawType : parsePositiveInt(rawType);
   if (num === null) {
@@ -616,7 +619,13 @@ export const bilibiliAdapter: Tier3Adapter<"bilibili"> = {
     const year = await fetchPremiereYear(result.media_id, outbound);
 
     // `type` is the channel (番剧 also lists theatrical films); `show_season_type` is the display type.
-    const mediaType = mapBilibiliMediaType(result.show_season_type ?? result.type);
+    const shownType = result.show_season_type ?? result.type;
+    const mediaType = mapBilibiliMediaType(shownType);
+    const fromGenre =
+      mediaType === "tv" &&
+      BILIBILI_GENRE_TYPES.has(
+        typeof shownType === "number" ? shownType : (parsePositiveInt(shownType) ?? 0),
+      );
     const listed = extractFeatureEpisodes(result.episodes);
     // An empty list means "not shown here", not "zero episodes": ask the section API, else unknown.
     const extracted =
@@ -637,6 +646,7 @@ export const bilibiliAdapter: Tier3Adapter<"bilibili"> = {
         ...(aliases.length > 0 ? { aliases } : {}),
         year,
         mediaType,
+        ...(fromGenre ? { mediaTypeFromGenre: true } : {}),
         featureEpisodeCount: featureEpisodes !== null ? featureEpisodes.length : null,
         featureEpisodes: featureEpisodes ?? [],
       },

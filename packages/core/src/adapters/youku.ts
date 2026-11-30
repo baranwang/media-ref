@@ -74,6 +74,8 @@ const YOUKU_SEARCH_SKIP_WORDS = ["中配版", "抢先看", "非正片", "解读"
 const YOUKU_TMD_PATTERN = /punish|_____tmd_____|x5sec/i;
 
 const YOUKU_TV_CATEGORIES = new Set(["电视剧", "动漫", "综艺", "纪录片", "少儿", "剧集"]);
+/** Of those, the genres that hold films as well as series: their tv names the channel, not the form. */
+const YOUKU_GENRE_CATEGORIES: ReadonlySet<string> = new Set(["动漫", "纪录片", "少儿"]);
 
 function nonEmptyString(value: unknown): string | null {
   if (typeof value !== "string") {
@@ -422,6 +424,9 @@ export const youkuAdapter: Tier3Adapter<"youku"> = {
         ...(aliases.length > 0 ? { aliases } : {}),
         year: parseFourDigitYear(show.data.released ?? show.data.published),
         mediaType: mapYoukuMediaType(show.data.category),
+        ...(YOUKU_GENRE_CATEGORIES.has(nonEmptyString(show.data.category) ?? "")
+          ? { mediaTypeFromGenre: true }
+          : {}),
         featureEpisodeCount:
           featureEpisodes.length === 0 || truncated ? null : featureEpisodes.length,
         featureEpisodes,

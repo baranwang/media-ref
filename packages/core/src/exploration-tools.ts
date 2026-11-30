@@ -114,7 +114,7 @@ export function buildQueryTools(ctx: ToolContext): ModelToolDefinition[] {
     },
     {
       name: "get_catalog_season",
-      description: `Get the target media's season from the baseline catalog: episode count, air year and, when available, each episode's number, title and air date (at most ${MAX_EPISODES_IN_TOOL_RESULT} episodes per call).`,
+      description: `Get the target media's season from the baseline catalog: episode count, air year and, when available, each episode's number, title and air date (at most ${MAX_EPISODES_IN_TOOL_RESULT} episodes per call). episodesUnavailable means the baseline catalog lists no episodes: the count and year are all it has.`,
       parameters: {
         type: "object",
         properties: {
@@ -360,7 +360,13 @@ async function getCatalogSeason(
     return { error: "UNKNOWN_SEASON" };
   }
   if (!ctx.tmdbTvId) {
-    return ctx.reportLiveFetch ? { ...known, live: false } : known;
+    // The baseline catalog (Douban, Bangumi, …) has no episode list: the count and year are all
+    // there is, and saying so tells it apart from a TMDB list that failed to load.
+    return {
+      ...known,
+      ...(ctx.reportLiveFetch ? { live: false } : {}),
+      episodesUnavailable: true,
+    };
   }
   // The episode list is extra context: without it the count and year still answer.
   const all = await ctx.tmdb.fetchSeasonEpisodes(ctx.tmdbTvId, known.season).catch(() => null);

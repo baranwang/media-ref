@@ -622,6 +622,48 @@ describe("iQIYI Tier 1 & Tier 2 adapter (#14)", () => {
     });
   });
 
+  test("a tv read from a genre channel (纪录片, 动漫, 儿童) says so; 电影 and 电视剧 do not (#227)", async () => {
+    // 名侦探柯南：绀青之拳 (4360877500) as video/baseinfo answered on 2026-11-30, trimmed.
+    const outbound = createFakeOutboundClient({
+      fetchExternal(request) {
+        const id = request.url.match(/baseinfo\/(\d+)$/)![1]!;
+        const channelId = Number(id.slice(-4, -2));
+        return jsonResponse(request.url, {
+          code: "A00000",
+          data: {
+            tvId: Number(id),
+            albumId: Number(id),
+            name: "名侦探柯南：绀青之拳",
+            channelId,
+            videoType: "PPC",
+            payMark: 7,
+            contentType: 1,
+            videoCount: 1,
+            duration: "01:49:11",
+            period: "2019-04-12",
+          },
+        });
+      },
+    });
+    const read = async (channelId: number) => {
+      const id = `43608775${String(channelId).padStart(2, "0")}00`;
+      const result = await iqiyiAdapter.fetchCollection(id, outbound);
+      return result.status === "found" ? result.info : null;
+    };
+    for (const channelId of [3, 4, 15]) {
+      expect(await read(channelId), `channel ${channelId}`).toMatchObject({
+        mediaType: "tv",
+        mediaTypeFromGenre: true,
+        featureEpisodes: [{ durationSeconds: 6551 }],
+      });
+    }
+    for (const channelId of [1, 2]) {
+      expect(await read(channelId), `channel ${channelId}`).not.toHaveProperty(
+        "mediaTypeFromGenre",
+      );
+    }
+  });
+
   test("prefers firstVideo.period, falls back to CST publishTime, and returns null year/episodeCount when missing on TV", async () => {
     const outbound = createFakeOutboundClient({
       fetchExternal(request) {

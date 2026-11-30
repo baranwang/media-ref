@@ -156,6 +156,9 @@ function parseAirDate(raw: unknown): string | null {
   return match ? match[1]! : null;
 }
 
+/** 动漫 (3) and 纪录片 (9) hold films as well as series: their tv names the channel, not the form. */
+const TENCENT_GENRE_TYPES: ReadonlySet<string> = new Set(["3", "9", "动漫", "纪录片"]);
+
 function mapTencentMediaType(raw: unknown): MediaType | null {
   if (typeof raw === "number") {
     if (raw === 1) {
@@ -659,10 +662,15 @@ export const tencentAdapter: Tier3Adapter<"tencent"> = {
       parseFourDigitYear(introParams.publish_date) ??
       parseFourDigitYear(introParams.release_date);
 
-    const mediaType =
-      mapTencentMediaType(introParams.type) ??
-      mapTencentMediaType(introParams.type_name) ??
-      mapTencentMediaType(introParams.channel_name);
+    const typeSource = [introParams.type, introParams.type_name, introParams.channel_name].find(
+      (raw) => mapTencentMediaType(raw) !== null,
+    );
+    const mediaType = mapTencentMediaType(typeSource);
+    const fromGenre =
+      mediaType === "tv" &&
+      TENCENT_GENRE_TYPES.has(
+        typeof typeSource === "number" ? String(typeSource) : String(typeSource).trim(),
+      );
 
     const originalTitle =
       nonEmptyString(introParams.foreign_title) ?? nonEmptyString(introParams.english_title);
@@ -750,6 +758,7 @@ export const tencentAdapter: Tier3Adapter<"tencent"> = {
         ...(aliases.length > 0 ? { aliases } : {}),
         year,
         mediaType,
+        ...(fromGenre ? { mediaTypeFromGenre: true } : {}),
         // A chaptered cid lists only its first chapter here, so this count is not the whole cid's.
         // A list of only marked trailers/extras (before the premiere) counts 0; an empty list, or one
         // with items it could not classify, is unknown.

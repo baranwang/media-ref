@@ -1353,6 +1353,20 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
           return runQueryTool(toolCtx, name, args);
         },
         onQueryReplied: (call, result, step) => {
+          const args = call.arguments ?? {};
+          // A baseline catalog without an episode list (Douban, Bangumi) answered with the season
+          // itself: that is the whole season there is to fetch.
+          if (
+            call.name === "get_catalog_season" &&
+            typeof args.season === "number" &&
+            typeof result === "object" &&
+            result !== null &&
+            "episodesUnavailable" in result &&
+            result.episodesUnavailable === true
+          ) {
+            seasonWindows.push({ season: args.season, step, episodes: [], lastAired: null });
+            return;
+          }
           if (
             typeof result !== "object" ||
             result === null ||
@@ -1367,7 +1381,6 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
           ) {
             return;
           }
-          const args = call.arguments ?? {};
           if (call.name === "get_collection") {
             if (
               !("namespace" in result) ||
@@ -1435,8 +1448,10 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
     const fetchedBefore = (conclusionStep: number): SessionFetches => {
       const seasonEpisodes: Record<number, SeasonEpisode[]> = {};
       const lastAired: Record<number, number> = {};
+      const seasons = new Set<number>();
       for (const { season, step, episodes, lastAired: aired } of seasonWindows) {
         if (step >= conclusionStep) continue;
+        seasons.add(season);
         // From the whole TMDB list, as the model was told, not only the windows it read.
         if (aired !== null) lastAired[season] = aired;
         const byEpisode = new Map((seasonEpisodes[season] ?? []).map((e) => [e.episode, e]));
@@ -1449,6 +1464,7 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
             .filter(([, f]) => f.step < conclusionStep)
             .map(([key, f]) => [key, f.info]),
         ),
+        seasons,
         seasonEpisodes,
         lastAired,
       };
@@ -1857,6 +1873,11 @@ async function rejectPlainlyInTx(
 
 interface SessionFetches {
   fetchedCollections: ReadonlyMap<string, CollectionInfo>;
+  /**
+   * Seasons get_catalog_season showed: a window of TMDB episodes, or the season itself from a
+   * baseline catalog that lists no episodes (episodesUnavailable).
+   */
+  seasons: ReadonlySet<number>;
   seasonEpisodes: Record<number, SeasonEpisode[]>;
   /** Seasons get_catalog_season reported as still airing, by their last aired episode. */
   lastAired: Record<number, number>;
@@ -1872,7 +1893,7 @@ function fetchBlocker(
     return "collection_not_fetched";
   }
   const seasons = [...new Set(segments.map((s) => s.season))];
-  const unfetched = seasons.filter((s) => !fetched.seasonEpisodes[s]?.length);
+  const unfetched = seasons.filter((s) => !fetched.seasons.has(s));
   return unfetched.length > 0 ? `season_not_fetched: ${unfetched.join(", ")}` : null;
 }
 
