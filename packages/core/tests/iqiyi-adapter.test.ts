@@ -1437,6 +1437,8 @@ describe("iQIYI Tier 3 search (#30)", () => {
             contentType: 1,
             videoType: "RUGC",
             userId: 990892323,
+            duration: "08:43",
+            payMark: 0,
             period: "2020-05-01",
           },
         });
@@ -1446,5 +1448,52 @@ describe("iQIYI Tier 3 search (#30)", () => {
       status: "not_found",
       reason: "user_upload",
     });
+  });
+
+  // Real baseinfo shapes (2026-11-30): features studios list on their own accounts.
+  test.each([
+    {
+      label: "PPC on a studio account",
+      id: "1840669811578100",
+      name: "仰天一笑",
+      videoType: "PPC",
+      userId: 7046685398243526,
+      duration: "01:29:56",
+      payMark: 1,
+      vipType: ["VIP_TYPE_COMMON_VIP"],
+    },
+    {
+      label: "free PPC on a studio account",
+      id: "1840669811578100",
+      name: "仰天一笑",
+      videoType: "PPC",
+      userId: 7046685398243526,
+      duration: "01:29:56",
+      payMark: 0,
+    },
+    {
+      label: "VIP UGC on a distributor account",
+      id: "5449613957826700",
+      name: "无间风暴",
+      videoType: "UGC",
+      userId: 1633683140,
+      duration: "01:28:20",
+      payMark: 1,
+      vipType: ["VIP_TYPE_COMMON_VIP"],
+    },
+  ])("studio-listed features are collections: $label", async ({ id, label: _, ...video }) => {
+    const outbound = createFakeOutboundClient({
+      fetchExternal(request) {
+        return jsonResponse(request.url, {
+          code: "A00000",
+          data: { albumId: Number(id), tvId: Number(id), channelId: 1, contentType: 1, ...video },
+        });
+      },
+    });
+    const result = await iqiyiAdapter.fetchCollection(id, outbound);
+    expect(result.status).toBe("found");
+    if (result.status !== "found") return;
+    expect(result.info.title).toBe(video.name);
+    expect(result.info.featureEpisodes[0]?.durationSeconds).toBeGreaterThan(3600);
   });
 });

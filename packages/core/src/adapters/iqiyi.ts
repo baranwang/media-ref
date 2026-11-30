@@ -1047,10 +1047,18 @@ async function fetchMovieVideoCollection(
     return { status: "transient_error", reason: "missing_title" };
   }
 
-  // User uploads (compilations, commentary clips) are not the work itself: official videos have
-  // userId 0 and a non-UGC videoType ("PPC"), uploads carry the uploader's id and "RUGC"/"UGC".
+  // User uploads (compilations, commentary clips) are not the work itself. They carry the
+  // uploader's id and "RUGC"/"UGC" — but so do features studios and distributors list on their
+  // own accounts, sometimes as "PPC". Only licensed content can sit behind VIP, so a paid video
+  // or a "PPC" one is never treated as an upload.
   const videoType = nonEmptyString(data.videoType)?.toUpperCase() ?? "";
-  if (videoType.includes("UGC") || parseQipuId(data.userId) !== null) {
+  const paid =
+    (typeof data.payMark === "number" && data.payMark > 0) ||
+    (Array.isArray(data.vipType) && data.vipType.length > 0);
+  if (
+    !paid &&
+    (videoType.includes("UGC") || (videoType !== "PPC" && parseQipuId(data.userId) !== null))
+  ) {
     return { status: "not_found", reason: "user_upload" };
   }
 
