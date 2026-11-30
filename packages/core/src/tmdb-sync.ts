@@ -1854,8 +1854,12 @@ interface RebaseMigratedChangeRequestsInput {
 function rebasedSourceBaseline(input: RebaseMigratedChangeRequestsInput): BaselineSource | null {
   const { sourceBaseline, targetBaseline, placement } = input;
   if (sourceBaseline !== "douban" && sourceBaseline !== "bangumi") return null;
-  if (sourceBaseline === targetBaseline && (placement === null || placement.season === 1)) {
+  if (
+    sourceBaseline === targetBaseline &&
+    (placement === null || (placement.season === 1 && placement.rule !== "split_episodes"))
+  ) {
     // Same baseline and the same season: the requests' coordinates are already the target's.
+    // Split parts still rewrite them: the season becomes whole and non-linear (#225).
     return null;
   }
   return sourceBaseline;
@@ -1980,9 +1984,11 @@ async function rebaseMigratedChangeRequestsInTx(
             rule: placement.rule,
             previousSegments: segments,
             note:
-              sourceBaseline === targetBaseline
-                ? `Segments moved from the merged ${sourceBaseline} entry's own season 1 onto season ${placement.season} of the target, which uses the same ${targetBaseline} baseline: the shared baseline does not make the entry the target's season 1.`
-                : `Segments moved from the merged ${sourceBaseline} entry's own season 1 onto season ${placement.season} of the target's ${targetBaseline} baseline.`,
+              placement.rule === "split_episodes"
+                ? `Segments moved from the merged ${sourceBaseline} entry's own season 1 onto the whole of season ${placement.season} of the target's ${targetBaseline} baseline, non-linear: the target lists each of the entry's episodes in parts.`
+                : sourceBaseline === targetBaseline
+                  ? `Segments moved from the merged ${sourceBaseline} entry's own season 1 onto season ${placement.season} of the target, which uses the same ${targetBaseline} baseline: the shared baseline does not make the entry the target's season 1.`
+                  : `Segments moved from the merged ${sourceBaseline} entry's own season 1 onto season ${placement.season} of the target's ${targetBaseline} baseline.`,
             ...(recheckEvidence
               ? {
                   evidenceRechecked: true,

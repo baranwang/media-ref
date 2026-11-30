@@ -1576,3 +1576,92 @@ describe("Douban per-season entries of a Douban-baseline TMDB parent (#225)", ()
     expect(await mergedInto(db, orphanId)).toBeNull();
   });
 });
+
+describe("Change requests moved with a split-parts entry (#225)", () => {
+  const handles: TestDbHandle[] = [];
+  afterEach(async () => {
+    while (handles.length > 0) await handles.pop()?.cleanup();
+  });
+
+  test("a same-baseline entry placed on the target's season 1 by split parts still rewrites and rechecks its requests", async () => {
+    const testDb = await createTestDb();
+    handles.push(testDb);
+    const db = testDb.writeDb;
+    // TMDB lists the 12 期 of season 1 as 23 上/下 parts; the parent keeps the Douban baseline.
+    const { parentId, orphanId, orphanDouban } = await seedDoubanParent(
+      db,
+      {
+        title: "某综艺",
+        year: 2022,
+        seasons: [
+          { season: 1, episodeCount: 23, airYear: 2022 },
+          { season: 2, episodeCount: 12, airYear: 2023 },
+        ],
+        tmdb: "tv:2",
+        douban: [],
+      },
+      { title: "某综艺 第一季", year: 2022, douban: "2000", episodes: 12 },
+    );
+    const submitter = await ensureReviewAgentUser(db);
+    const youkuSegments = [
+      { season: 1, episodeStart: 1, episodeEnd: 12, targetEpisodeStart: 1, baseline: "douban" },
+    ] as const;
+    const youku = await insertChangeRequest(db, {
+      mediaId: orphanId,
+      submitterUserId: submitter,
+      status: "needs_review",
+      namespace: "youku",
+      nativeId: "splitparts",
+      targetExternalKey: "douban:2000",
+      segments: [...youkuSegments],
+      evidence: { gate: { conflicts: [] }, catalog: DOUBAN_CATALOG },
+    });
+
+    const result = await mergeMedia(db, {
+      sourceMediaId: orphanId,
+      targetMediaId: parentId,
+      actorUserId: null,
+      now: new Date("2026-11-30T11:42:00Z"),
+    });
+    expect(result).toMatchObject({ reassignedSeason: 1, migratedChangeRequestCount: 1 });
+    expect(await segmentsOf(db, orphanDouban)).toEqual([
+      {
+        season: 1,
+        episode_start: 1,
+        episode_end: null,
+        target_episode_start: 1,
+        baseline: "douban",
+        non_linear: true,
+        needs_review: false,
+      },
+    ]);
+
+    const after = await readChangeRequest(db, youku);
+    expect(after.media_id).toBe(parentId);
+    expect(after.segments).toEqual([
+      {
+        season: 1,
+        episodeStart: 1,
+        episodeEnd: null,
+        targetEpisodeStart: 1,
+        baseline: "douban",
+        nonLinear: true,
+        needsReview: false,
+      },
+    ]);
+    expect(after.status).toBe("pending_evidence");
+    expect(after.evidence).not.toHaveProperty("catalog");
+    expect(await activeEvidenceChecks(db, youku)).toEqual([
+      { payload: { changeRequestId: youku }, status: "pending" },
+    ]);
+    expect(after.evidence).toMatchObject({
+      mediaMerge: {
+        seasonReassigned: true,
+        season: 1,
+        rule: "split_episodes",
+        evidenceRechecked: true,
+        previousStatus: "needs_review",
+      },
+    });
+  });
+});

@@ -2261,6 +2261,16 @@ function createTmdbLookup(
     },
   } satisfies TmdbGateway;
 
+  /** The season of `candidate` the merge would place this per-season entry on, if any (#225). */
+  const placeEntrySeason = (candidate: TmdbIdentityDetails) =>
+    placeCatalogEntrySeason(
+      {
+        baseline: ctx.media.baseline,
+        seasons: ctx.media.snapshot.seasons,
+        title: ctx.media.snapshot.title,
+      },
+      { baseline: "tmdb", seasons: candidate.snapshot.seasons },
+    );
   const submit = async (
     candidate: TmdbIdentityDetails,
     budget = taskBudget,
@@ -2274,7 +2284,9 @@ function createTmdbLookup(
     for (const [key, other] of candidates) {
       if (byTitle && other === undefined) return { reason: "incomplete_tmdb_search" };
       if (!other || key === candidate.externalIds.tmdb) continue;
-      const rival = evaluateTmdbIdentityMatch(ctx.media, source, finds, other);
+      // A rival the same placement rules reach has the same evidence the submission relied on.
+      const rivalPlaced = placedSeason && placeEntrySeason(other) !== null;
+      const rival = evaluateTmdbIdentityMatch(ctx.media, source, finds, other, rivalPlaced);
       if ("matchedBy" in rival && (byTitle || rival.matchedBy !== "title")) {
         return { reason: "ambiguous_tmdb_find" };
       }
@@ -2285,7 +2297,7 @@ function createTmdbLookup(
         : { [match.matchedBy]: source.externalIds[match.matchedBy]! };
     return writeTmdbExternalIdsInTx(ctx, candidate, source.externalIds, evidence, budget);
   };
-  return { tmdb, candidates, submit };
+  return { tmdb, candidates, submit, placeEntrySeason };
 }
 
 interface ExplorationTaskBudget {
@@ -2431,14 +2443,7 @@ async function runTmdbAgentFallback(
       const placedSeason = args.season !== undefined && args.season !== null;
       if (placedSeason) {
         // The merge places the target's season by these rules; a season they don't reach is a guess.
-        const placement = placeCatalogEntrySeason(
-          {
-            baseline: ctx.media.baseline,
-            seasons: ctx.media.snapshot.seasons,
-            title: ctx.media.snapshot.title,
-          },
-          { baseline: "tmdb", seasons: candidate.snapshot.seasons },
-        );
+        const placement = lookup.placeEntrySeason(candidate);
         if (placement === null || placement.season !== args.season) {
           return {
             ok: false,
