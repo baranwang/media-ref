@@ -1984,6 +1984,18 @@ export function createExplorationJobHandler(
         durationMs,
       },
       async onCommit(trx) {
+        const canonicalMediaId =
+          (await resolveCanonicalMediaIdInTx(trx, targetMedia.id)) ?? targetMedia.id;
+        // The platform_checks insert below takes this key-share lock through its foreign key.
+        // Taking it before the demand matches mergeMediaInTx (media FOR UPDATE, then its
+        // demands); the other way round each waits on the other (#187).
+        await trx
+          .selectFrom("media")
+          .select("id")
+          .where("id", "=", canonicalMediaId)
+          .forKeyShare()
+          .execute();
+
         const lockedDemand = await trx
           .selectFrom("demands")
           .selectAll()
@@ -1996,9 +2008,6 @@ export function createExplorationJobHandler(
         if (!lockedDemand) {
           return;
         }
-
-        const canonicalMediaId =
-          (await resolveCanonicalMediaIdInTx(trx, targetMedia.id)) ?? targetMedia.id;
 
         // Write platform_checks ONLY for genuinely searched & confirmed not_found platforms
         for (const outcome of outcomes) {

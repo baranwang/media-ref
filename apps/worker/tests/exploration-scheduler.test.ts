@@ -2160,6 +2160,42 @@ describe("Exploration scheduler (#28)", () => {
     });
   });
 
+  test("the exploration commit waits on a media merge before it holds its demand (#187)", async () => {
+    const f = await reviewFixture();
+    const job = await f.schedule();
+    const outcome = await f.handler({ db: f.db, outbound: f.outbound, now: f.now, job });
+    if (outcome.status !== "completed" || !outcome.onCommit)
+      throw new Error("missing exploration commit");
+    const mediaId = (await f.read()).mediaId!;
+
+    // mergeMediaInTx's order: the media row FOR UPDATE, then its demands.
+    let releaseMerge!: () => void;
+    const mergeMayFinish = new Promise<void>((resolve) => (releaseMerge = resolve));
+    let mediaLocked!: () => void;
+    const mergeHoldsMedia = new Promise<void>((resolve) => (mediaLocked = resolve));
+    const merge = f.db.transaction().execute(async (trx) => {
+      await trx.selectFrom("media").select("id").where("id", "=", mediaId).forUpdate().execute();
+      mediaLocked();
+      await mergeMayFinish;
+      // NOWAIT: fails at once if the exploration commit already holds the demand.
+      return trx
+        .selectFrom("demands")
+        .select("id")
+        .where("media_id", "=", mediaId)
+        .forUpdate()
+        .noWait()
+        .execute();
+    });
+    await mergeHoldsMedia;
+    const commit = f.db.transaction().execute((trx) => outcome.onCommit!(trx, job));
+    // Time for the commit to reach its first lock; the old order took the demand right away.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    releaseMerge();
+
+    expect(await merge).toEqual([{ id: f.demand.id }]);
+    await commit;
+  });
+
   test("a delisted approval no longer keeps a demand waiting after rejection", async () => {
     const f = await reviewFixture();
     const first = await f.submit("ss1001");
