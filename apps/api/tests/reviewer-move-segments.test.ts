@@ -35,7 +35,9 @@ afterEach(async () => {
   while (handles.length > 0) await handles.pop()!.cleanup();
 });
 
-async function setup(options: { season7EpisodeCount?: number } = {}) {
+async function setup(
+  options: { season7EpisodeCount?: number; bayAreaEpisodeEnd?: number | null } = {},
+) {
   const testDb = await createTestDb();
   handles.push(testDb);
   const db = testDb.writeDb;
@@ -113,7 +115,7 @@ async function setup(options: { season7EpisodeCount?: number } = {}) {
   const bayArea = await addDouban(db, orphan.id, BAY_AREA_DOUBAN, {
     season: 1,
     episodeStart: 1,
-    episodeEnd: 8,
+    episodeEnd: options.bayAreaEpisodeEnd === undefined ? 8 : options.bayAreaEpisodeEnd,
     baseline: "douban",
   });
 
@@ -146,7 +148,7 @@ async function addDouban(
   segment: {
     season: number;
     episodeStart: number;
-    episodeEnd: number;
+    episodeEnd: number | null;
     baseline: "tmdb" | "douban";
   },
 ): Promise<string> {
@@ -368,6 +370,40 @@ describe("ReviewerService.MoveAssociationSegments (#212)", () => {
     expect(await segmentsOf(db, bayArea)).toEqual([
       { season: 7, episode_start: 1, episode_end: 8, baseline: "tmdb", needs_review: true },
     ]);
+    const alerts = await db
+      .selectFrom("review_alerts")
+      .select("status")
+      .where("media_id", "=", parentId)
+      .where("alert_type", "=", "segments_needs_review")
+      .execute();
+    expect(alerts).toEqual([{ status: "open" }]);
+  });
+
+  test("keeps an open-ended segment flagged: its end is not verified by the season's count", async () => {
+    const { db, bayArea, reviewerRpc, readRpc, parentId } = await setup({
+      bayAreaEpisodeEnd: null,
+    });
+    expect(await segmentsOf(db, bayArea)).toEqual([
+      { season: 1, episode_start: 1, episode_end: null, baseline: "douban", needs_review: true },
+    ]);
+
+    const moved = await reviewerRpc.reviewer.moveAssociationSegments({
+      associationId: bayArea,
+      fromSeason: 1,
+      toSeason: 7,
+      reason: "#212 whole-season entry belongs on season 7",
+    });
+    expect(moved.resolvedAlertCount).toBe(0);
+    expect(
+      moved.segments.map((s) => [s.season, s.episodeStart, s.episodeEnd, s.needsReview]),
+    ).toEqual([[7, 1, undefined, true]]);
+    expect(await segmentsOf(db, bayArea)).toEqual([
+      { season: 7, episode_start: 1, episode_end: null, baseline: "tmdb", needs_review: true },
+    ]);
+    expect(await doubanOnSeason(readRpc, 7)).toEqual([BAY_AREA_DOUBAN]);
+
+    const flagged = await reviewerRpc.reviewer.listNeedsReviewSegments({ mediaId: parentId });
+    expect(flagged.total).toBe(1);
     const alerts = await db
       .selectFrom("review_alerts")
       .select("status")

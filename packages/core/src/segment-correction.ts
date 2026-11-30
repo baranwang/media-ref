@@ -142,8 +142,8 @@ function sameSegment(a: NormalizedSegment, b: NormalizedSegment): boolean {
  * media's baseline, and records the result as a new revision (#212). It is the reviewers' formal
  * correction path for coordinates a merge or baseline switch left wrong, so nobody has to write
  * `segments` directly. Episode positions and the page mapping are kept; only season and baseline
- * change. A moved segment stays flagged `needs_review` unless it lies within the season's known
- * episode count. The same overlap rules as approval apply, so a move can't take another
+ * change. A moved segment stays flagged `needs_review` unless it has an explicit end that lies
+ * within the season's known episode count; an open-ended segment always stays flagged. The same overlap rules as approval apply, so a move can't take another
  * association's episodes.
  */
 export async function moveAssociationSegments(
@@ -285,7 +285,9 @@ export async function moveAssociationSegments(
       }
       // Confident only when the whole run lies inside the episodes the catalog lists; an airing
       // season that hasn't listed them all yet keeps the flag, so clients trust only the page.
-      const fits = knownCount !== null && (seg.episodeEnd ?? seg.episodeStart) <= knownCount;
+      // An open end (`episodeEnd === null`) runs past any known count, so it is never verified
+      // here and keeps the flag; otherwise episodes after the count would resolve as mapped.
+      const fits = knownCount !== null && seg.episodeEnd !== null && seg.episodeEnd <= knownCount;
       return { ...seg, season: input.toSeason, baseline, needsReview: !fits };
     });
     const kept = previousSegments.filter((seg) => seg.season !== input.fromSeason);
