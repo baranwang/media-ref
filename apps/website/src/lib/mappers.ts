@@ -556,6 +556,7 @@ export function apiKeyFromProto(
     name: key.name ?? "未命名密钥",
     prefix: `${key.start ?? key.prefix ?? ""}••••`,
     canSubmit: key.canSubmit,
+    canReview: key.canReview,
     createdAt: key.createdAt,
     expiresAt: key.expiresAt ?? null,
     lastUsedAt: lastUsed.get(key.id) ?? null,

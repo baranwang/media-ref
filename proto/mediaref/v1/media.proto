@@ -29,6 +29,12 @@ message GetMediaResponse {
   // One entry per title when the ref matches more than one (for example a platform collection
   // holding two seasons that are separate titles).
   repeated MediaQueryItem items = 4;
+  // Set when `ref` is a MediaRef media id: the id you sent.
+  optional string requested_media_id = 5;
+  // Set when `ref` is a MediaRef media id: the id it resolves to. It differs from
+  // `requested_media_id` when that media was merged into another one; `document` is then the
+  // record of this media. Use this id from then on, for example to redirect old links to it.
+  optional string canonical_media_id = 6;
 }
 
 message BatchGetMediaRequest {

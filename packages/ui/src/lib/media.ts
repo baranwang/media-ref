@@ -95,6 +95,11 @@ export interface MediaItem {
   platformRows: PlatformVariantRow[];
   catalogRows: CatalogDirectoryRow[];
   catalogNote?: string;
+  /**
+   * Set when the route id is a media id that was merged into another media: the canonical media
+   * id, whose record this item shows.
+   */
+  mergedIntoMediaId?: string;
 }
 
 /** "第 1–12 集" / "第 3 集" / "第 5 集起". */

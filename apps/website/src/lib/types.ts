@@ -177,6 +177,7 @@ export interface ApiKeyItem {
   name: string;
   prefix: string;
   canSubmit: boolean;
+  canReview: boolean;
   createdAt: string;
   expiresAt: string | null;
   lastUsedAt: string | null;

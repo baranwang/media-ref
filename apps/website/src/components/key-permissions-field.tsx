@@ -10,15 +10,20 @@ import {
 /**
  * The permissions of an API key: read is always on, submit is the choice. Used when creating a
  * key and on the MCP OAuth consent page, whose grant is an API key. `name` puts the submit
- * checkbox into a native form post.
+ * checkbox into a native form post. The review checkbox shows only when `onCanReviewChange` is
+ * given, which the API keys page does for reviewers and owners.
  */
 export function KeyPermissionsField({
   canSubmit,
   onCanSubmitChange,
+  canReview = false,
+  onCanReviewChange,
   name,
 }: {
   canSubmit: boolean;
   onCanSubmitChange: (canSubmit: boolean) => void;
+  canReview?: boolean;
+  onCanReviewChange?: (canReview: boolean) => void;
   name?: string;
 }) {
   return (
@@ -46,6 +51,23 @@ export function KeyPermissionsField({
             <FieldDescription>让脚本替你提交变更单，补充或修正集数</FieldDescription>
           </FieldContent>
         </Field>
+        {onCanReviewChange && (
+          <Field orientation="horizontal">
+            <Checkbox
+              id="perm-review"
+              checked={canReview}
+              onCheckedChange={(checked) => onCanReviewChange(Boolean(checked))}
+            />
+            <FieldContent>
+              <FieldLabel htmlFor="perm-review" className="cursor-pointer">
+                调用审核接口
+              </FieldLabel>
+              <FieldDescription>
+                让脚本以你的审核员身份调用合并媒体、切换基准等接口；你不再是审核员时自动失效
+              </FieldDescription>
+            </FieldContent>
+          </Field>
+        )}
       </div>
     </Field>
   );

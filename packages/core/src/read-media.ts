@@ -53,8 +53,17 @@ export interface MediaQueryItem {
   matchedAssociationId: string | null;
 }
 
+/**
+ * Set when a lookup names a MediaRef media id: the id asked for and the id it resolves to after
+ * following `merged_into_media_id`. They differ when the requested media was merged into another.
+ */
+export interface MediaIdResolution {
+  requestedMediaId: string;
+  canonicalMediaId: string;
+}
+
 export type QueryMediaByKeyResult =
-  | { kind: "ok"; key: string; items: MediaQueryItem[] }
+  | ({ kind: "ok"; key: string; items: MediaQueryItem[] } & Partial<MediaIdResolution>)
   | { kind: "not_found"; key: string }
   | { kind: "invalid_key"; key: string; message: string };
 
@@ -64,7 +73,7 @@ export interface BatchMediaQueryInput {
 }
 
 export type BatchMediaQueryResult =
-  | { key: string; ok: true; items: MediaQueryItem[] }
+  | ({ key: string; ok: true; items: MediaQueryItem[] } & Partial<MediaIdResolution>)
   | { key: string; ok: false; error: "INVALID_KEY" | "NOT_FOUND"; message: string };
 
 interface ResolvedMediaRow {
@@ -1114,10 +1123,18 @@ async function resolveKeysBatch(
       };
     }
 
+    const canonicalForMediaId =
+      entry.parsed.kind === "media_id"
+        ? canonicalByOriginalId.get(entry.parsed.mediaId)
+        : undefined;
+
     return {
       key: entry.rawKey,
       ok: true,
       items,
+      ...(entry.parsed.kind === "media_id" && canonicalForMediaId
+        ? { requestedMediaId: entry.parsed.mediaId, canonicalMediaId: canonicalForMediaId.id }
+        : {}),
     };
   });
 }
@@ -1147,6 +1164,9 @@ export async function queryMediaByKey(
     kind: "ok",
     key: result.key,
     items: result.items,
+    ...(result.requestedMediaId !== undefined && result.canonicalMediaId !== undefined
+      ? { requestedMediaId: result.requestedMediaId, canonicalMediaId: result.canonicalMediaId }
+      : {}),
   };
 }
 

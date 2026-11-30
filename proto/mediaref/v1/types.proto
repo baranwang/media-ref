@@ -78,6 +78,9 @@ enum ApiKeyAction {
   API_KEY_ACTION_REPORT = 2;
   // Submit change requests.
   API_KEY_ACTION_SUBMIT = 3;
+  // Call the internal reviewer RPCs. Only reviewers and owners can hold it, and it stops working
+  // when the owner loses that role.
+  API_KEY_ACTION_REVIEW = 4;
 }
 
 // A video platform, for PlatformRef.
