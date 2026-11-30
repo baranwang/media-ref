@@ -9,6 +9,11 @@ import {
   type SeasonEpisode,
 } from "../src/season-coverage.ts";
 import type { SegmentInput } from "@media-ref/client";
+import { createAdapterRegistry } from "../src/adapters/index.ts";
+import { DOUBAN_API } from "../src/adapters/douban-api.ts";
+import { tencentAdapter } from "../src/adapters/tencent.ts";
+import { youkuAdapter } from "../src/adapters/youku.ts";
+import { createFakeOutboundClient } from "../src/outbound.ts";
 
 const collection = (episodes: number): CollectionInfo => ({
   namespace: "bilibili",
@@ -663,5 +668,78 @@ describe("get_catalog_season stillAiring", () => {
     expect(await runQueryTool(undated, "get_catalog_season", { season: 2 })).not.toHaveProperty(
       "stillAiring",
     );
+  });
+});
+
+describe("Douban vendor deep links (#197)", () => {
+  DOUBAN_API.minIntervalMs = 0;
+  // Vendors as frodo returned them for 缅北电诈覆灭纪实 (38923469) on 2026-11-30, trimmed.
+  const vendors = [
+    {
+      id: "youku",
+      title: "优酷视频",
+      uri: "youku://play?source=00003036&showid=deff47b51a51465d9774&refer=esfhz_operation.xuka.xj_00003036_000000_FNZfau_19010900",
+      url: "douban://douban.com/goToWXMiniProgram?path=/pages/play/play%3FshowId%3Ddeff47b51a51465d9774%26refer%3Desfhz_operation.xuka.xj_00003036_000000_FNZfau_19010900%26ug_from%3Ddouban&id=gh_e548b8705c95",
+    },
+    {
+      id: "qq",
+      title: "腾讯视频",
+      uri: "txvideo://v.qq.com/VideoDetailActivity?universalStyle=true&cid=mzc00200udv3iao&vid=n3334l1p1ek&from=newdouban.doc2000024-mzc00200udv3iao-",
+      url: "douban://douban.com/goToWXMiniProgram?path=preload_play/play/index?cid=mzc00200udv3iao&vid=n3334l1p1ek&type=0&id=gh_fce17bb0518f&ptag=douban",
+    },
+    {
+      id: "miguvideo",
+      title: "咪咕视频",
+      url: "https://m.miguvideo.com/mgs/msite/prd/detail.html?cid=968142393",
+    },
+  ];
+  const ctxWith = (vendorList: unknown[]) =>
+    ({
+      outbound: createFakeOutboundClient({
+        fetchExternal: (request) => ({
+          url: request.url,
+          status: 200,
+          headers: {},
+          body: JSON.stringify({ title: "缅北电诈覆灭纪实", vendors: vendorList }),
+        }),
+      }),
+      registry: createAdapterRegistry([youkuAdapter, tencentAdapter]),
+      collectionNamespaces: ["youku", "tencent"],
+    }) as unknown as ToolContext;
+  const links = async (vendorList: unknown[]) =>
+    (
+      (await runQueryTool(ctxWith(vendorList), "get_catalog_entry", {
+        source: "douban",
+        id: "38923469",
+      })) as { platformLinks: Array<Record<string, unknown>> }
+    ).platformLinks;
+
+  test("mini-program and app links resolve to the Youku showId and Tencent cid", async () => {
+    const [youku, qq, migu] = await links(vendors);
+    expect(youku).toMatchObject({ namespace: "youku", id: "deff47b51a51465d9774" });
+    expect(qq).toMatchObject({ namespace: "tencent", id: "mzc00200udv3iao" });
+    expect(migu).not.toHaveProperty("namespace");
+  });
+
+  test("the mini-program link alone is enough", async () => {
+    const [youku, qq] = await links(vendors.slice(0, 2).map(({ uri: _uri, ...v }) => v));
+    expect(youku).toMatchObject({ namespace: "youku", id: "deff47b51a51465d9774" });
+    expect(qq).toMatchObject({ namespace: "tencent", id: "mzc00200udv3iao" });
+  });
+
+  test("a platform link without an ID stays an unresolved lead, not a collection", async () => {
+    // 古乐风华录 is qjw2nif9f1sfbwb on WeTV but mzc002001plkc0p on Tencent: no deterministic map.
+    const [wetv] = await links([{ id: "qq", url: "https://wetv.vip/zh-cn/play/qjw2nif9f1sfbwb" }]);
+    expect(wetv).toMatchObject({ namespace: "tencent", unresolved: expect.any(String) });
+    expect(wetv).not.toHaveProperty("id");
+  });
+
+  test("resolve_link still rejects WeTV links, with a search hint", async () => {
+    const ctx = ctxWith([]);
+    expect(
+      await runQueryTool(ctx, "resolve_link", {
+        url: "https://wetv.vip/zh-cn/play/qjw2nif9f1sfbwb",
+      }),
+    ).toMatchObject({ error: "UNSUPPORTED_LINK", hint: expect.stringContaining("title and year") });
   });
 });
