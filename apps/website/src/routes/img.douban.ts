@@ -36,10 +36,16 @@ function refused(target: URL, reason: string) {
 async function fetchUpstream(target: URL): Promise<Response | Error> {
   for (let attempt = 0; ; attempt++) {
     let result: Response | Error;
+    // Time out waiting for headers only: aborting later would break a 200 already streaming out.
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => controller.abort(new DOMException("upstream timed out", "TimeoutError")),
+      FETCH_TIMEOUT_MS,
+    );
     try {
       result = await fetch(target.toString(), {
         redirect: "manual",
-        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        signal: controller.signal,
         headers: {
           referer: "https://movie.douban.com/",
           "user-agent":
@@ -49,6 +55,8 @@ async function fetchUpstream(target: URL): Promise<Response | Error> {
       });
     } catch (error) {
       result = error instanceof Error ? error : new Error(String(error));
+    } finally {
+      clearTimeout(timer);
     }
     const transient = result instanceof Error || TRANSIENT_STATUSES.has(result.status);
     if (!transient || attempt >= 1) {

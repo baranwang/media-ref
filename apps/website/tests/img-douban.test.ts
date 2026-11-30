@@ -117,6 +117,20 @@ test.each([
   expect(cache.put).not.toHaveBeenCalled();
 });
 
+test("does not abort the image body once headers have arrived", async () => {
+  vi.useFakeTimers();
+  try {
+    fetchImage.mockResolvedValue(
+      new Response("poster", { headers: { "content-type": "image/jpeg" } }),
+    );
+    expect((await requestImage()).status).toBe(200);
+    vi.advanceTimersByTime(60_000);
+    expect(fetchImage.mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("does not retry a permanent upstream failure", async () => {
   fetchImage.mockResolvedValue(new Response(null, { status: 418 }));
   expect((await requestImage()).status).toBe(404);
