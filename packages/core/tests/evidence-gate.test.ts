@@ -314,6 +314,9 @@ describe("Evidence Gate Step 1", () => {
     );
     expect(missingYear.decision).toBe("needs_review");
     expect(missingYear.fieldChecks.year).toBe("missing");
+    // An unknown year (Bilibili without its premiere date, #196) is not a conflicting one.
+    expect(missingYear.conflicts.map((c) => c.code)).toContain("year_missing");
+    expect(missingYear.conflicts.map((c) => c.code)).not.toContain("year_mismatch");
 
     // 3. title conflict
     const badTitle = evaluateEvidenceGateStep1(

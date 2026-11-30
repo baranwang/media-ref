@@ -122,11 +122,12 @@ const EPISODE_COUNT_CONFLICT_CODES: ReadonlySet<string> = new Set([
 /**
  * Step 1 conflicts a correction may keep when the submission already had them and the model
  * explained them: they come from how the platform labels the collection (「斗破苍穹年番」, an upload
- * year), not from the season or episodes the correction changes.
+ * year, no year at all), not from the season or episodes the correction changes.
  */
 const CARRIED_IDENTITY_CONFLICT_CODES: ReadonlySet<string> = new Set([
   "title_mismatch",
   "year_mismatch",
+  "year_missing",
 ]);
 
 /**
@@ -668,7 +669,7 @@ const REPLY_PROPERTY = {
 const CORRECTION_REASONS_PROPERTY = {
   type: "array",
   description:
-    "One reason per title_mismatch / year_mismatch conflict the collection itself has (its platform title or upload year), saying why it does not make the corrected mapping wrong.",
+    "One reason per title_mismatch / year_mismatch / year_missing conflict the collection itself has (its platform title, upload year or missing year), saying why it does not make the corrected mapping wrong.",
   items: {
     type: "object",
     properties: { code: { type: "string" }, reason: { type: "string" } },
@@ -1994,8 +1995,10 @@ async function correctionBlocker(
   if (identity.length > 0) {
     return `correction_failed_step1: ${[...new Set(identity.map((c) => c.code))].join(", ")}`;
   }
-  // A collection year that matches no season of the catalog says nothing about the season either.
-  const yearUninformative = step1.conflicts.some((c) => c.code === "year_mismatch");
+  // A collection year that matches no season of the catalog, or no year, says nothing about the season.
+  const yearUninformative = step1.conflicts.some(
+    (c) => c.code === "year_mismatch" || c.code === "year_missing",
+  );
   const step2 = evaluateEvidenceGateStep2({
     catalog,
     collection,
@@ -2008,7 +2011,11 @@ async function correctionBlocker(
   const blocking = step2.conflicts.filter(
     (c) =>
       !(misfit === null && POSITION_GAP_CONFLICT_CODES.has(c.code)) &&
-      !(yearUninformative && c.code === "segment_year_mismatch"),
+      !(
+        yearUninformative &&
+        (c.code === "segment_year_mismatch" ||
+          (c.code === "segment_year_missing" && collection.year === null))
+      ),
   );
   if (blocking.length > 0) {
     return `correction_failed_step2: ${[...new Set(blocking.map((c) => c.code))].join(", ")}`;

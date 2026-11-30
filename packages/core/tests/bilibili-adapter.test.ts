@@ -253,7 +253,8 @@ describe("Bilibili Tier 1 & Tier 2 adapter", () => {
     expect(result.info.canonicalId).toBe("ss34430");
     expect(result.info.title).toBe("咒术回战");
     expect(result.info.originalTitle).toBe("呪術廻戦");
-    expect(result.info.year).toBe(2020);
+    // No media_id to look up the premiere: the season's listing time is not a year.
+    expect(result.info.year).toBeNull();
     expect(result.info.mediaType).toBe("tv");
     expect(result.info.featureEpisodeCount).toBe(3);
     expect(result.info.featureEpisodes.map((ep) => ep.nativeEpisodeId)).toEqual([
@@ -316,7 +317,7 @@ describe("Bilibili Tier 1 & Tier 2 adapter", () => {
         canonicalId: "ss28281",
         title: "哈利·波特与魔法石",
         mediaType: "movie",
-        year: 2001,
+        year: null,
         featureEpisodeCount: 1,
       },
     });
@@ -334,44 +335,79 @@ describe("Bilibili Tier 1 & Tier 2 adapter", () => {
     expect(timedOut.status).toBe("transient_error");
   });
 
-  test("takes the year from the media's premiere date, not the season's listing time", async () => {
-    const season = (seasonId: number, mediaId: number) => ({
-      code: 0,
-      message: "success",
-      result: {
-        season_id: seasonId,
-        media_id: mediaId,
-        title: "死侍2",
-        type: 2,
-        publish: { pub_time: "2023-10-05 18:00:00" },
-        episodes: [{ id: 1, title: "正片", badge_type: 0, section_type: 0 }],
-      },
+  test("takes the year from the media's premiere date, never the season's listing time (#196)", async () => {
+    // Recorded on 2026-11-30: the season's pub_time is when Bilibili listed the film.
+    const seasons: Record<string, { mediaId: number; title: string; pubTime: string }> = {
+      "28274": { mediaId: 28221956, title: "肖申克的救赎", pubTime: "2019-09-21 18:00:00" },
+      "32523": { mediaId: 28227820, title: "功夫", pubTime: "2020-02-22 18:00:00" },
+    };
+    const premieres: Record<string, string> = {
+      "28221956": "1994-09-23",
+      "28227820": "2004-12-23",
+    };
+    const buildOutbound = (mediaDetailUp: boolean) =>
+      createFakeOutboundClient({
+        fetchExternal(request) {
+          const seasonId = request.url.match(/season\?season_id=(\d+)$/)?.[1];
+          const season = seasonId ? seasons[seasonId] : undefined;
+          if (season) {
+            return jsonResponse(request.url, {
+              code: 0,
+              message: "success",
+              result: {
+                season_id: Number(seasonId),
+                media_id: season.mediaId,
+                title: season.title,
+                type: 2,
+                show_season_type: 2,
+                publish: {
+                  is_finish: 1,
+                  is_started: 1,
+                  pub_time: season.pubTime,
+                  pub_time_show: season.pubTime.slice(0, 10),
+                  unknow_pub_date: 0,
+                },
+                episodes: [
+                  { id: 284310, title: "正片", badge: "会员", badge_type: 0, section_type: 0 },
+                ],
+              },
+            });
+          }
+          const mediaId = request.url.match(/media\?media_id=(\d+)$/)?.[1];
+          if (mediaId && premieres[mediaId]) {
+            if (!mediaDetailUp) {
+              return { status: 412, headers: {}, body: "risk control", url: request.url };
+            }
+            return jsonResponse(request.url, {
+              code: 0,
+              message: "success",
+              result: { media_id: Number(mediaId), publish: { pub_date: premieres[mediaId] } },
+            });
+          }
+          throw new Error(`Unexpected URL: ${request.url}`);
+        },
+      });
+
+    const up = buildOutbound(true);
+    expect(await bilibiliAdapter.fetchCollection("ss28274", up)).toMatchObject({
+      status: "found",
+      info: { title: "肖申克的救赎", year: 1994, mediaType: "movie" },
     });
-    const outbound = createFakeOutboundClient({
-      fetchExternal(request) {
-        if (request.url.endsWith("season_id=46072"))
-          return jsonResponse(request.url, season(46072, 28339032));
-        if (request.url.endsWith("season_id=46073"))
-          return jsonResponse(request.url, season(46073, 1));
-        if (request.url.endsWith("media?media_id=28339032")) {
-          return jsonResponse(request.url, {
-            code: 0,
-            result: { media_id: 28339032, publish: { pub_date: "2018-05-18" } },
-          });
-        }
-        if (request.url.endsWith("media?media_id=1")) {
-          return { status: 412, headers: {}, body: "risk control", url: request.url };
-        }
-        throw new Error(`Unexpected URL: ${request.url}`);
-      },
+    expect(await bilibiliAdapter.fetchCollection("ss32523", up)).toMatchObject({
+      status: "found",
+      info: { title: "功夫", year: 2004, mediaType: "movie" },
     });
 
-    const premiere = await bilibiliAdapter.fetchCollection("ss46072", outbound);
-    expect(premiere).toMatchObject({ status: "found", info: { year: 2018, mediaType: "movie" } });
-
-    // The media lookup is best effort: when it fails, the season's own year stays.
-    const fallback = await bilibiliAdapter.fetchCollection("ss46073", outbound);
-    expect(fallback).toMatchObject({ status: "found", info: { year: 2023 } });
+    // The media lookup is best effort: when it fails the year is unknown, not the listing year.
+    const down = buildOutbound(false);
+    expect(await bilibiliAdapter.fetchCollection("ss28274", down)).toMatchObject({
+      status: "found",
+      info: { year: null },
+    });
+    expect(await bilibiliAdapter.fetchCollection("ss32523", down)).toMatchObject({
+      status: "found",
+      info: { year: null },
+    });
   });
 
   test("reads the display type, not the channel: a film listed under 番剧 is a movie", async () => {

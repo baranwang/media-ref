@@ -1,7 +1,6 @@
 import type { Message, MessageBatch, ScheduledController } from "@cloudflare/workers-types";
 import { createApiApp } from "@media-ref/api/app";
 import {
-  createFakeOutboundClient,
   importBangumiDataSeeds,
   importWikidataMovieSeeds,
   SEED_EVIDENCE_CHECK_JOB_TYPE,
@@ -10,6 +9,7 @@ import {
   type ExternalHttpResponse,
   type JobQueueMessage,
 } from "@media-ref/core";
+import { createFakeOutboundClient, premieredOn } from "./bilibili-premiere.ts";
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
 import { afterEach, describe, expect, test } from "vite-plus/test";
 import { createBackgroundWorker } from "../src/index.ts";
@@ -354,7 +354,7 @@ describe("seed first-read evidence check end-to-end (#32)", () => {
               title: "吹响！上低音号 第三季",
               jp_title: "響け！ユーフォニアム",
               type: 1,
-              publish: { pub_time: "2024-04-07 20:00:00" },
+              ...premieredOn("2024-04-07 20:00:00"),
               episodes: makeBilibiliEpisodes(13),
             },
           });
@@ -810,7 +810,7 @@ describe("seed first-read evidence check end-to-end (#32)", () => {
               title: "咒术回战",
               jp_title: "呪術廻戦",
               type: 1,
-              publish: { pub_time: "2020-10-03 01:25:00" },
+              ...premieredOn("2020-10-03 01:25:00"),
               episodes: makeBilibiliEpisodes(24),
             },
           });
