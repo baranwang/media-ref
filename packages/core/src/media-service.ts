@@ -1840,6 +1840,14 @@ export async function approveChangeRequestInTransaction(
     );
   }
 
+  // Seed evidence commits take these locks and then insert the catalog's external IDs; writing
+  // those IDs first and locking after makes each wait on the other (#192).
+  const lockMediaNamespaces = async (mediaId: string, namespaces: readonly string[]) => {
+    for (const ns of new Set(namespaces)) {
+      await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.MEDIA_NAMESPACE, `${mediaId}:${ns}`);
+    }
+  };
+
   // 1. Resolve or create target media under media-key advisory lock
   let media: ResolvedMediaRow | null = null;
   if (cr.media_id) {
@@ -1855,6 +1863,7 @@ export async function approveChangeRequestInTransaction(
         aliases: prefetchedCatalog.evidence.aliases,
       })
     ) {
+      await lockMediaNamespaces(media.id, [cr.namespace]);
       const { insertedKeys } = await backfillMissingExternalIdsInTx(trx, {
         mediaId: media.id,
         externalIds: prefetchedCatalog.externalIds,
@@ -1923,6 +1932,9 @@ export async function approveChangeRequestInTransaction(
 
     if (prefetchedCatalog) {
       const catalog = { ...prefetchedCatalog, aliases: prefetchedCatalog.evidence.aliases };
+      // Same order as ensureInitialCatalogAssociationInTx, then step 2 below.
+      const namespacesToLock = [...(initAssoc ? [initAssoc.namespace] : []), cr.namespace];
+      await lockMediaNamespaces(resolvedOrCreatedMedia.id, namespacesToLock);
       if (reusedExisting) {
         const snapshot = await loadMediaMergeCandidateSnapshotInTx(trx, resolvedOrCreatedMedia.id);
         if (!snapshot || !doesCatalogTargetMatchMediaSnapshot(snapshot, [], catalog)) {
@@ -1977,6 +1989,7 @@ export async function approveChangeRequestInTransaction(
             );
           resolvedOrCreatedMedia = canonical;
           reusedExisting = true;
+          await lockMediaNamespaces(canonical.id, namespacesToLock);
         }
       }
       const { ownedKeys, hasConflict } = await backfillMissingExternalIdsInTx(trx, {
