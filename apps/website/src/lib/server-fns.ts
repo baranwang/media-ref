@@ -8,6 +8,7 @@ import {
 import { createServerFn } from "@tanstack/react-start";
 import type { BrowseSlug } from "./catalogs";
 import { cardFromProto, demandFromProto, explorationFromProto, mediaItemFrom } from "./mappers";
+import { mergedIntoMediaIdFrom } from "./merged-media";
 import type { CardItem, DemandItem, ExplorationItem, ExplorationPage, MediaItem } from "./types";
 
 // Public reads, run on the website server and sent to the API over the service binding.
@@ -95,17 +96,35 @@ export const fetchSearch = createServerFn({ method: "GET" })
     return { items: res.items.map(cardFromProto), matchedAsLink: res.matchedAsLink };
   });
 
-async function loadDocument(
+interface LoadedMedia {
+  document: MediaDocument;
+  /** Set when the ref was a media id merged into another: the canonical media id. */
+  mergedIntoMediaId?: string;
+}
+
+async function loadMedia(
   media: Awaited<ReturnType<typeof clients>>["media"],
   ref: proto.MediaRef,
-): Promise<MediaDocument | null> {
+): Promise<LoadedMedia | null> {
   try {
     const res = await media.getMedia({ ref, includeUnconfirmed: true });
-    return res.document ? fromProtoMediaDocument(res.document) : null;
+    if (!res.document) return null;
+    const mergedIntoMediaId = mergedIntoMediaIdFrom(res);
+    return {
+      document: fromProtoMediaDocument(res.document),
+      ...(mergedIntoMediaId ? { mergedIntoMediaId } : {}),
+    };
   } catch (error) {
     if (isNotFound(error)) return null;
     throw error;
   }
+}
+
+async function loadDocument(
+  media: Awaited<ReturnType<typeof clients>>["media"],
+  ref: proto.MediaRef,
+): Promise<MediaDocument | null> {
+  return (await loadMedia(media, ref))?.document ?? null;
 }
 
 /** Catalog key to fetch presentation for a library title: its TMDB id, else a Douban/Bangumi entry. */
@@ -129,7 +148,8 @@ export const fetchMediaDetail = createServerFn({ method: "GET" })
     const id = data.id.trim();
     // Accepts a media UUID or any catalog key (`tmdb:tv:1429`, `douban:123`, ...).
     const ref = toProtoMediaRefFromKey(id);
-    const document = ref ? await loadDocument(media, ref) : null;
+    const loaded = ref ? await loadMedia(media, ref) : null;
+    const document = loaded?.document ?? null;
     const detailKey = document ? presentationKey(document) : UUID_PATTERN.test(id) ? null : id;
 
     let detail: proto.CatalogDetail | null = null;
@@ -140,7 +160,10 @@ export const fetchMediaDetail = createServerFn({ method: "GET" })
         if (!isNotFound(error)) throw error;
       }
     }
-    return mediaItemFrom(id, document, detail);
+    const item = mediaItemFrom(id, document, detail);
+    return item && loaded?.mergedIntoMediaId
+      ? { ...item, mergedIntoMediaId: loaded.mergedIntoMediaId }
+      : item;
   });
 
 /**
