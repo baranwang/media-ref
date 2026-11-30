@@ -437,6 +437,62 @@ describe("ReviewerService.MoveAssociationSegments (#212)", () => {
     expect(await revisionCount(db, holder)).toBe(1);
   });
 
+  test("moves one of several entries a merge left overlapping on season 1, one at a time", async () => {
+    const { db, bayArea, reviewerRpc, parentId } = await setup();
+    // 黄河篇 rightly on season 1, plus another merged per-season entry stuck there too: three
+    // Douban entries now overlap on season 1, as mergeMedia allows.
+    const yellowRiver = await addDouban(db, parentId, "35000001", {
+      season: 1,
+      episodeStart: 1,
+      episodeEnd: 12,
+      baseline: "tmdb",
+    });
+    const sixth = await addDouban(db, parentId, "36000006", {
+      season: 1,
+      episodeStart: 1,
+      episodeEnd: 10,
+      baseline: "douban",
+    });
+
+    // The others still overlapping each other on season 1 doesn't block moving one to a free season.
+    const movedSixth = await reviewerRpc.reviewer.moveAssociationSegments({
+      associationId: sixth,
+      fromSeason: 1,
+      toSeason: 6,
+      reason: "#212 season 6 entry merged onto season 1",
+    });
+    expect(movedSixth.segments.map((s) => [s.season, s.episodeStart, s.episodeEnd])).toEqual([
+      [6, 1, 10],
+    ]);
+
+    // Moving onto episodes that entry now holds is still refused, without writing.
+    const err = await expectRpcError(
+      reviewerRpc.reviewer.moveAssociationSegments({
+        associationId: bayArea,
+        fromSeason: 1,
+        toSeason: 6,
+        reason: "#212 wrong target",
+      }),
+    );
+    expect(err.connectError.code).toBe(Code.Aborted);
+    expect(err.code).toBe("SEGMENT_OVERLAP");
+    expect((await segmentsOf(db, bayArea))[0]).toMatchObject({ season: 1, baseline: "douban" });
+    expect(await revisionCount(db, bayArea)).toBe(1);
+
+    await reviewerRpc.reviewer.moveAssociationSegments({
+      associationId: bayArea,
+      fromSeason: 1,
+      toSeason: 7,
+      reason: "#212 大湾区篇 is season 7",
+    });
+    expect(await segmentsOf(db, bayArea)).toEqual([
+      { season: 7, episode_start: 1, episode_end: 8, baseline: "tmdb", needs_review: false },
+    ]);
+    expect(await segmentsOf(db, yellowRiver)).toEqual([
+      { season: 1, episode_start: 1, episode_end: 12, baseline: "tmdb", needs_review: false },
+    ]);
+  });
+
   test("validates the request and needs a reviewer", async () => {
     const { db, bayArea, reviewerRpc, userRpc } = await setup();
 

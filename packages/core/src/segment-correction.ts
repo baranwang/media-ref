@@ -1,7 +1,6 @@
 import {
   getNamespaceCapabilities,
   validateSharedCollectionSegments,
-  validateVariantSegments,
   type BaselineSource,
   type NormalizedSegment,
   type SegmentValidationError,
@@ -137,14 +136,30 @@ function sameSegment(a: NormalizedSegment, b: NormalizedSegment): boolean {
   );
 }
 
+function episodeRange(seg: NormalizedSegment): string {
+  return seg.episodeEnd === null
+    ? `${seg.episodeStart}..`
+    : `${seg.episodeStart}..${seg.episodeEnd}`;
+}
+
+/** Same season and intersecting episode runs; an open end runs to infinity. */
+function segmentsOverlap(a: NormalizedSegment, b: NormalizedSegment): boolean {
+  return (
+    a.season === b.season &&
+    a.episodeStart <= (b.episodeEnd ?? Number.POSITIVE_INFINITY) &&
+    b.episodeStart <= (a.episodeEnd ?? Number.POSITIVE_INFINITY)
+  );
+}
+
 /**
  * Moves an association's segments from one season onto a season the media already has, in the
  * media's baseline, and records the result as a new revision (#212). It is the reviewers' formal
  * correction path for coordinates a merge or baseline switch left wrong, so nobody has to write
  * `segments` directly. Episode positions and the page mapping are kept; only season and baseline
  * change. A moved segment stays flagged `needs_review` unless it has an explicit end that lies
- * within the season's known episode count; an open-ended segment always stays flagged. The same overlap rules as approval apply, so a move can't take another
- * association's episodes.
+ * within the season's known episode count; an open-ended segment always stays flagged. A move
+ * can't take episodes another association (or the association's other seasons) already holds;
+ * overlaps that were there before the move, among untouched entries, don't block it.
  */
 export async function moveAssociationSegments(
   db: Db,
@@ -303,7 +318,9 @@ export async function moveAssociationSegments(
       );
     }
 
-    // Exclusive scopes: a platform variant, or the catalog namespace on this media.
+    // Exclusive scopes: a platform variant, or the catalog namespace on this media. Only overlaps
+    // the move introduces count: a merge can leave several entries on the same season, and each
+    // has to be movable on its own while the others still overlap there.
     const siblings = association.variant_id
       ? await loadActiveAssociationsWithSegments(trx, {
           variantId: association.variant_id,
@@ -314,43 +331,48 @@ export async function moveAssociationSegments(
           catalogNamespace: association.namespace,
           excludeAssociationId: association.id,
         });
-    const scopeCheck = validateVariantSegments(
-      [
-        ...siblings.map((a) => ({ associationId: a.id, segments: a.segments })),
-        { associationId: association.id, segments: nextSegments },
-      ],
-      {
-        baseline,
-        allowHierarchicalScopes: getNamespaceCapabilities(association.namespace)
-          .allowHierarchicalScopes,
-      },
-    );
-    if (!scopeCheck.valid) {
-      throw new SegmentCorrectionError(
-        "SEGMENT_OVERLAP",
-        409,
-        scopeCheck.errors[0]!.message,
-        scopeCheck.errors,
-      );
+    const hierarchical = getNamespaceCapabilities(association.namespace).allowHierarchicalScopes;
+    const others = [
+      { associationId: association.id, segments: kept },
+      ...(hierarchical ? [] : siblings.map((a) => ({ associationId: a.id, segments: a.segments }))),
+    ];
+    const overlaps: SegmentValidationError[] = [];
+    for (const [segmentIndex, seg] of moved.entries()) {
+      for (const other of others) {
+        const hit = other.segments.find((o) => segmentsOverlap(seg, o));
+        if (!hit) continue;
+        overlaps.push({
+          code: "OVERLAPPING_VARIANT_SEGMENTS",
+          message: `Overlapping segments in season ${seg.season}: [${episodeRange(hit)}] of association ${other.associationId} overlaps [${episodeRange(seg)}]`,
+          associationId: association.id,
+          segmentIndex,
+        });
+      }
     }
+    if (overlaps.length > 0) {
+      throw new SegmentCorrectionError("SEGMENT_OVERLAP", 409, overlaps[0]!.message, overlaps);
+    }
+    // Shared collections compare page ranges, which a move keeps; still refuse to make them invalid.
     const sameCollection = await loadActiveAssociationsWithSegments(trx, {
       collection: { namespace: association.namespace, nativeId: association.native_id },
       excludeAssociationId: association.id,
     });
-    const collectionCheck = validateSharedCollectionSegments([
-      ...sameCollection.map((a) => ({
-        mediaId: a.mediaId,
-        associationId: a.id,
-        segments: a.segments,
-      })),
-      { mediaId: association.media_id, associationId: association.id, segments: nextSegments },
-    ]);
-    if (!collectionCheck.valid) {
+    const collectionCheck = (segments: NormalizedSegment[]) =>
+      validateSharedCollectionSegments([
+        ...sameCollection.map((a) => ({
+          mediaId: a.mediaId,
+          associationId: a.id,
+          segments: a.segments,
+        })),
+        { mediaId: association.media_id, associationId: association.id, segments },
+      ]);
+    const collectionAfter = collectionCheck(nextSegments);
+    if (!collectionAfter.valid && collectionCheck(previousSegments).valid) {
       throw new SegmentCorrectionError(
         "SEGMENT_OVERLAP",
         409,
-        collectionCheck.errors[0]!.message,
-        collectionCheck.errors,
+        collectionAfter.errors[0]!.message,
+        collectionAfter.errors,
       );
     }
 
