@@ -17,6 +17,7 @@ import {
 } from "./adapters/index.ts";
 import { fetchBangumiSubjectMetadata } from "./adapters/bangumi.ts";
 import { fetchDoubanFrodo } from "./adapters/douban-api.ts";
+import { PLATFORM_KEYS, idHints } from "./discovery/candidates.ts";
 import type { ModelToolDefinition, OutboundClient } from "./outbound.ts";
 import { parseTmdbNativeId, type TmdbGateway } from "./tmdb.ts";
 import { lastAiredEpisode } from "./season-coverage.ts";
@@ -25,6 +26,8 @@ const MAX_EPISODES_IN_TOOL_RESULT = 80;
 const KAN360_INDEX_API = "https://api.so.360kan.com/index";
 const SEARCH_SOURCES = ["tmdb", "trakt", "douban", "360kan"] as const;
 const LOOKUP_SOURCES = ["tmdb", "trakt", "douban", "bangumi"] as const;
+const UNRESOLVED_LINK_HINT =
+  "No collection ID could be read from this link (WeTV IDs are not Tencent cids). It is a lead, not a sign the platform lacks the title: search the platform by title and year (search_platform, 360kan or web_search) before mark_not_found.";
 
 export interface ToolContext {
   outbound: OutboundClient;
@@ -73,7 +76,7 @@ export function buildQueryTools(ctx: ToolContext): ModelToolDefinition[] {
     {
       name: "get_catalog_entry",
       description:
-        'One catalog entry by ID: tmdb "tv:123"/"movie:123" (translations, aliases, credits, seasons, IMDb/TVDB IDs), trakt "show:123"/"movie:123", douban subject ID (aliases, directors, "where to watch" links), bangumi subject ID (aliases, directors, studios).',
+        'One catalog entry by ID: tmdb "tv:123"/"movie:123" (translations, aliases, credits, seasons, IMDb/TVDB IDs), trakt "show:123"/"movie:123", douban subject ID (aliases, directors, "where to watch" links, each with the namespace and id get_collection takes when the link carries one), bangumi subject ID (aliases, directors, studios).',
       parameters: {
         type: "object",
         properties: {
@@ -209,7 +212,7 @@ export async function runQueryTool(
         return await getCatalogEntry(ctx, str("source"), str("id"));
       case "resolve_link": {
         const resolved = await resolveLink(ctx, str("url"));
-        return resolved ?? { error: "UNSUPPORTED_LINK" };
+        return resolved ?? { error: "UNSUPPORTED_LINK", hint: UNRESOLVED_LINK_HINT };
       }
       case "get_collection":
         return await getCollection(
@@ -333,7 +336,13 @@ async function getCatalogEntry(ctx: ToolContext, source: string, id: string): Pr
       platformLinks: (Array.isArray(d.vendors) ? d.vendors : []).flatMap((v: unknown) => {
         const vendor = v as Record<string, unknown> | null;
         return vendor?.url || vendor?.uri
-          ? [{ platform: vendor.id ?? vendor.title, url: vendor.url ?? vendor.uri }]
+          ? [
+              {
+                platform: vendor.id ?? vendor.title,
+                url: vendor.url ?? vendor.uri,
+                ...vendorCollection(ctx, vendor),
+              },
+            ]
           : [];
       }),
     };
@@ -371,6 +380,36 @@ async function getCatalogSeason(
     episodes,
     ...(next ? { episodesTruncated: { total: all.length, nextFromEpisode: next.episode } } : {}),
   };
+}
+
+/**
+ * The collection a Douban vendor links to. Its `url` / `uri` are mostly WeChat mini-program and
+ * app deep links (`douban://…goToWXMiniProgram?path=…showId%3D…`, `txvideo://…?cid=…`) that no
+ * adapter parses, but they carry the platform's ID in the query.
+ */
+function vendorCollection(
+  ctx: ToolContext,
+  vendor: Record<string, unknown>,
+): { namespace?: Namespace; id?: string; unresolved?: string } {
+  const key = typeof vendor.id === "string" ? vendor.id.toLowerCase() : "";
+  const namespace = Object.hasOwn(PLATFORM_KEYS, key) ? PLATFORM_KEYS[key]! : null;
+  const adapter =
+    namespace && ctx.collectionNamespaces.includes(namespace)
+      ? ctx.registry.get(namespace)
+      : undefined;
+  if (!namespace || !adapter) {
+    return {};
+  }
+  const links = [vendor.url, vendor.uri].filter((x): x is string => typeof x === "string");
+  const parsed = [...idHints(namespace, links.join(" ")), ...links].flatMap((input) => {
+    const p = adapter.parseInput(input);
+    return p ? [{ input, canonicalId: p.canonicalId }] : [];
+  });
+  // Prefer an ID over a link get_collection must canonicalize online (a Youku video).
+  const chosen = parsed.find((p) => p.canonicalId !== null) ?? parsed[0];
+  return chosen
+    ? { namespace, id: chosen.canonicalId ?? chosen.input }
+    : { namespace, unresolved: UNRESOLVED_LINK_HINT };
 }
 
 async function resolveLink(

@@ -100,7 +100,7 @@ const PLATFORM_ADAPTERS: readonly PlatformAdapter[] = [
 ];
 
 /** 360kan `playlinks` keys and Douban `vendors[].id` values → our namespace. */
-const PLATFORM_KEYS: Record<string, PlatformNamespace> = {
+export const PLATFORM_KEYS: Record<string, PlatformNamespace> = {
   qiyi: "iqiyi",
   iqiyi: "iqiyi",
   qq: "tencent",
@@ -269,7 +269,12 @@ async function resolveLink(
 }
 
 /** Platform IDs carried in query strings of app URIs / redirect links (Douban vendors, 360 youku). */
-function idHints(namespace: PlatformNamespace, text: string): string[] {
+export function idHints(namespace: PlatformNamespace, raw: string): string[] {
+  // Douban's Youku mini-program link percent-encodes its query (`play%3FshowId%3D…`).
+  let text = raw;
+  try {
+    text = `${raw} ${decodeURIComponent(raw)}`;
+  } catch {}
   const param = (name: string): string[] =>
     [...text.matchAll(new RegExp(`[?&]${name}=([A-Za-z0-9=_-]+)`, "g"))].map((m) => m[1]!);
   switch (namespace) {
