@@ -211,6 +211,19 @@ function createDefaultIqiyiAndTmdbStub() {
         );
       }
 
+      // The share page's own episode qipuId -> its album via video/video/baseinfo
+      if (request.url === "https://pcw-api.iqiyi.com/video/video/baseinfo/3493131456125200") {
+        return jsonResponse(request.url, {
+          code: "A00000",
+          data: {
+            tvId: 3493131456125200,
+            albumId: 5328486914190101,
+            name: "狂飙第1集",
+            channelId: 2,
+          },
+        });
+      }
+
       // TV album baseinfo + avlistinfo (39 feature episodes + trailers)
       if (request.url === "https://pcw-api.iqiyi.com/album/album/baseinfo/5328486914190101") {
         return jsonResponse(request.url, {
