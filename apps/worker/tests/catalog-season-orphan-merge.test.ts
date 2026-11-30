@@ -1,6 +1,10 @@
 import {
   areMediaSnapshotsCompatibleForAutoMerge,
   catalogEntrySeasonInTarget,
+  ensureReviewAgentUser,
+  mergeMedia,
+  MediaSyncError,
+  placeCatalogEntrySeason,
   verifyAndAutoMergeDuplicateMedia,
 } from "@media-ref/core";
 import type { Db } from "@media-ref/db";
@@ -95,6 +99,40 @@ const MUSHEN: Sample = {
   },
   parentDouban: [{ id: "36576581", season: 1, episodeEnd: null }],
   orphan: { title: "牧神记 年番2", year: 2025, douban: "37449251", episodes: 52 },
+};
+
+// #211: 《奔跑吧·大湾区篇》 is 特别篇 (tmdb:tv:239870) season 7, still airing when merged: Douban
+// lists 8 episodes, TMDB had 3. Earlier seasons here are a stand-in season structure.
+const RUNNING_MAN_SPECIAL: Sample = {
+  name: "奔跑吧·大湾区篇",
+  parent: {
+    title: "奔跑吧·特别篇",
+    year: 2020,
+    tmdb: "tv:239870",
+    seasons: [
+      { season: 0, episodeCount: 2, airYear: 2026 },
+      { season: 1, episodeCount: 6, airYear: 2020 },
+      { season: 2, episodeCount: 4, airYear: 2021 },
+      { season: 3, episodeCount: 5, airYear: 2022 },
+      { season: 4, episodeCount: 4, airYear: 2023 },
+      { season: 5, episodeCount: 6, airYear: 2024 },
+      { season: 6, episodeCount: 4, airYear: 2025 },
+      { season: 7, episodeCount: 3, airYear: 2026 },
+    ],
+  },
+  parentDouban: [],
+  orphan: { title: "奔跑吧·大湾区篇", year: 2026, douban: "38993119", episodes: 8 },
+};
+// The same, but with a second regular season airing the same year: nothing tells them apart.
+const RUNNING_MAN_TWO_IN_A_YEAR: Sample = {
+  ...RUNNING_MAN_SPECIAL,
+  name: "奔跑吧·大湾区篇 (two 2026 seasons)",
+  parent: {
+    ...RUNNING_MAN_SPECIAL.parent,
+    seasons: RUNNING_MAN_SPECIAL.parent.seasons.map((s) =>
+      s.season === 6 ? { ...s, airYear: 2026 } : s,
+    ),
+  },
 };
 
 const orphanSeasons = (s: Sample) => [
@@ -293,4 +331,368 @@ describe("Douban per-season entries built as their own media (#201)", () => {
       expect(segments).toEqual([{ season: 1, baseline: "douban" }]);
     },
   );
+});
+
+async function mergedSegments(db: Db, associationId: string) {
+  return db
+    .selectFrom("segments")
+    .select(["season", "episode_start", "episode_end", "baseline", "needs_review"])
+    .where("association_id", "=", associationId)
+    .execute();
+}
+
+async function insertChangeRequest(
+  db: Db,
+  input: {
+    mediaId: string;
+    submitterUserId: string;
+    status: "pending_evidence" | "needs_review" | "approved" | "rejected";
+    namespace: "youku" | "tencent";
+    nativeId: string;
+    targetExternalKey: string;
+    segments: Array<{
+      season: number;
+      episodeStart: number;
+      episodeEnd: number | null;
+      targetEpisodeStart: number;
+      baseline: "douban" | "tmdb";
+    }>;
+    conflictReason?: string;
+  },
+) {
+  const row = await db
+    .insertInto("change_requests")
+    .values({
+      status: input.status,
+      submitter_user_id: input.submitterUserId,
+      media_id: input.mediaId,
+      target_external_key: input.targetExternalKey,
+      namespace: input.namespace,
+      raw_native_id: input.nativeId,
+      native_id: input.nativeId,
+      segments: JSON.stringify(
+        input.segments.map((s) => ({ ...s, nonLinear: false, needsReview: false })),
+      ),
+      evidence: JSON.stringify({ gate: { conflicts: [] } }),
+      conflict_reason: input.conflictReason ?? null,
+      updated_at: new Date("2026-11-29T00:00:00Z"),
+    })
+    .returning("id")
+    .executeTakeFirstOrThrow();
+  return row.id;
+}
+
+async function readChangeRequest(db: Db, id: string) {
+  return db
+    .selectFrom("change_requests")
+    .select(["media_id", "segments", "evidence", "updated_at"])
+    .where("id", "=", id)
+    .executeTakeFirstOrThrow();
+}
+
+describe("Merging a Douban entry for a season still airing (#211, #213)", () => {
+  const handles: TestDbHandle[] = [];
+  afterEach(async () => {
+    while (handles.length > 0) await handles.pop()?.cleanup();
+  });
+
+  async function setup(sample: Sample) {
+    const testDb = await createTestDb();
+    handles.push(testDb);
+    const db = testDb.writeDb;
+    return { db, ...(await seed(db, sample)) };
+  }
+
+  test("an airing season with fewer TMDB episodes than Douban is the only same-year regular season", () => {
+    const place = (s: Sample) =>
+      placeCatalogEntrySeason(
+        { baseline: "douban", seasons: orphanSeasons(s) },
+        { baseline: "tmdb", seasons: s.parent.seasons },
+      );
+    expect(place(RUNNING_MAN_SPECIAL)).toEqual({ season: 7, rule: "airing_same_year" });
+    // Two regular seasons in 2026 and neither has 8 episodes: no guess. Season 0 (2026) never counts.
+    expect(place(RUNNING_MAN_TWO_IN_A_YEAR)).toBeNull();
+    // Completed seasons keep matching on year and count (#201).
+    expect(place(GOT)).toEqual({ season: 3, rule: "same_year_and_count" });
+    // TMDB listing more episodes than the entry is not an airing season of it.
+    expect(
+      placeCatalogEntrySeason(
+        { baseline: "douban", seasons: [{ season: 1, episodeCount: 2, airYear: 2026 }] },
+        { baseline: "tmdb", seasons: RUNNING_MAN_SPECIAL.parent.seasons },
+      ),
+    ).toBeNull();
+    // An exact count still picks one of two same-year seasons.
+    expect(
+      placeCatalogEntrySeason(
+        { baseline: "douban", seasons: [{ season: 1, episodeCount: 4, airYear: 2026 }] },
+        { baseline: "tmdb", seasons: RUNNING_MAN_TWO_IN_A_YEAR.parent.seasons },
+      ),
+    ).toEqual({ season: 6, rule: "same_year_and_count" });
+    expect(
+      catalogEntrySeasonInTarget(
+        { baseline: "bangumi", seasons: orphanSeasons(RUNNING_MAN_SPECIAL) },
+        { baseline: "tmdb", seasons: RUNNING_MAN_SPECIAL.parent.seasons },
+      ),
+    ).toBe(7);
+  });
+
+  test.each([
+    [RUNNING_MAN_SPECIAL.name, 7, RUNNING_MAN_SPECIAL],
+    [GOT.name, 3, GOT],
+  ] as const)(
+    "MergeMedia puts %s on season %i without a target season",
+    async (_, season, sample) => {
+      const { db, parentId, orphanId, orphanDouban } = await setup(sample);
+      const result = await mergeMedia(db, {
+        sourceMediaId: orphanId,
+        targetMediaId: parentId,
+        actorUserId: null,
+        reason: "test_211",
+      });
+      expect(result).toMatchObject({
+        movedAssociationCount: 1,
+        flaggedSegmentCount: 0,
+        reassignedSeason: season,
+        alreadyMerged: false,
+      });
+      expect(await mergedSegments(db, orphanDouban)).toEqual([
+        {
+          season,
+          episode_start: 1,
+          episode_end: sample.orphan.episodes,
+          baseline: "tmdb",
+          needs_review: false,
+        },
+      ]);
+    },
+  );
+
+  test("two same-year seasons leave the entry flagged on its own season 1 unless the reviewer names one", async () => {
+    const guessed = await setup(RUNNING_MAN_TWO_IN_A_YEAR);
+    const result = await mergeMedia(guessed.db, {
+      sourceMediaId: guessed.orphanId,
+      targetMediaId: guessed.parentId,
+      actorUserId: null,
+    });
+    expect(result).toMatchObject({ reassignedSeason: null, flaggedSegmentCount: 1 });
+    expect(await mergedSegments(guessed.db, guessed.orphanDouban)).toEqual([
+      { season: 1, episode_start: 1, episode_end: 8, baseline: "douban", needs_review: true },
+    ]);
+
+    const named = await setup(RUNNING_MAN_TWO_IN_A_YEAR);
+    const forced = await mergeMedia(named.db, {
+      sourceMediaId: named.orphanId,
+      targetMediaId: named.parentId,
+      actorUserId: null,
+      targetSeason: 7,
+    });
+    expect(forced).toMatchObject({ reassignedSeason: 7, flaggedSegmentCount: 0 });
+    expect(await mergedSegments(named.db, named.orphanDouban)).toEqual([
+      { season: 7, episode_start: 1, episode_end: 8, baseline: "tmdb", needs_review: false },
+    ]);
+  });
+
+  test("a target season overrides the automatic placement", async () => {
+    const { db, parentId, orphanId, orphanDouban } = await setup(RUNNING_MAN_SPECIAL);
+    const result = await mergeMedia(db, {
+      sourceMediaId: orphanId,
+      targetMediaId: parentId,
+      actorUserId: null,
+      targetSeason: 6,
+    });
+    expect(result.reassignedSeason).toBe(6);
+    expect(await mergedSegments(db, orphanDouban)).toMatchObject([{ season: 6, baseline: "tmdb" }]);
+  });
+
+  test("a target season the target doesn't have, or a source that isn't one catalog entry, merges nothing", async () => {
+    const { db, parentId, orphanId, orphanDouban } = await setup(RUNNING_MAN_SPECIAL);
+    const missing = await mergeMedia(db, {
+      sourceMediaId: orphanId,
+      targetMediaId: parentId,
+      actorUserId: null,
+      targetSeason: 9,
+    }).catch((error: unknown) => error);
+    expect(missing).toBeInstanceOf(MediaSyncError);
+    expect(missing).toMatchObject({ code: "INVALID_TARGET_SEASON", status: 400 });
+    const negative = await mergeMedia(db, {
+      sourceMediaId: orphanId,
+      targetMediaId: parentId,
+      actorUserId: null,
+      targetSeason: -1,
+    }).catch((error: unknown) => error);
+    expect(negative).toMatchObject({ code: "INVALID_TARGET_SEASON", status: 400 });
+
+    const orphan = await db
+      .selectFrom("media")
+      .select("merged_into_media_id")
+      .where("id", "=", orphanId)
+      .executeTakeFirstOrThrow();
+    expect(orphan.merged_into_media_id).toBeNull();
+    expect(await mergedSegments(db, orphanDouban)).toMatchObject([
+      { season: 1, baseline: "douban" },
+    ]);
+
+    // Merging the TMDB-baseline parent into the orphan: the source isn't one catalog entry.
+    const reversed = await mergeMedia(db, {
+      sourceMediaId: parentId,
+      targetMediaId: orphanId,
+      actorUserId: null,
+      targetSeason: 1,
+    }).catch((error: unknown) => error);
+    expect(reversed).toMatchObject({ code: "TARGET_SEASON_NOT_APPLICABLE", status: 409 });
+  });
+
+  test("unresolved change requests moved from the source follow the entry onto its season (#213)", async () => {
+    const { db, parentId, orphanId } = await setup(RUNNING_MAN_SPECIAL);
+    const submitter = await ensureReviewAgentUser(db);
+    // 优酷 324faeb8: two segments on the Douban entry's season 1, targetEpisodeStart 4 and 9.
+    const youkuSegments = [
+      { season: 1, episodeStart: 1, episodeEnd: 4, targetEpisodeStart: 4, baseline: "douban" },
+      { season: 1, episodeStart: 5, episodeEnd: 8, targetEpisodeStart: 9, baseline: "douban" },
+    ] as const;
+    const youku = await insertChangeRequest(db, {
+      mediaId: orphanId,
+      submitterUserId: submitter,
+      status: "needs_review",
+      namespace: "youku",
+      nativeId: "cdbf205f0dfd463da835",
+      targetExternalKey: "douban:38993119",
+      segments: [...youkuSegments],
+      conflictReason: "target_episode_start_mismatch",
+    });
+    const pending = await insertChangeRequest(db, {
+      mediaId: orphanId,
+      submitterUserId: submitter,
+      status: "pending_evidence",
+      namespace: "tencent",
+      nativeId: "mzc00200orphan",
+      targetExternalKey: "douban:38993119",
+      segments: [
+        { season: 1, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1, baseline: "douban" },
+      ],
+    });
+    const decided = await insertChangeRequest(db, {
+      mediaId: orphanId,
+      submitterUserId: submitter,
+      status: "rejected",
+      namespace: "youku",
+      nativeId: "decidedyouku",
+      targetExternalKey: "douban:38993119",
+      segments: [
+        { season: 1, episodeStart: 1, episodeEnd: 8, targetEpisodeStart: 1, baseline: "douban" },
+      ],
+    });
+    // Already the parent's: its season 1 is 黄河篇 and stays that way.
+    const parentOwn = await insertChangeRequest(db, {
+      mediaId: parentId,
+      submitterUserId: submitter,
+      status: "needs_review",
+      namespace: "tencent",
+      nativeId: "mzc00200parent",
+      targetExternalKey: "tmdb:tv:239870",
+      segments: [
+        { season: 1, episodeStart: 1, episodeEnd: 6, targetEpisodeStart: 1, baseline: "tmdb" },
+      ],
+    });
+    const parentBefore = await readChangeRequest(db, parentOwn);
+
+    const result = await mergeMedia(db, {
+      sourceMediaId: orphanId,
+      targetMediaId: parentId,
+      actorUserId: null,
+      now: new Date("2026-11-30T11:42:00Z"),
+    });
+    expect(result).toMatchObject({ reassignedSeason: 7, migratedChangeRequestCount: 2 });
+
+    const youkuAfter = await readChangeRequest(db, youku);
+    expect(youkuAfter.media_id).toBe(parentId);
+    expect(youkuAfter.segments).toEqual([
+      {
+        season: 7,
+        episodeStart: 1,
+        episodeEnd: 4,
+        targetEpisodeStart: 4,
+        baseline: "tmdb",
+        nonLinear: false,
+        needsReview: false,
+      },
+      {
+        season: 7,
+        episodeStart: 5,
+        episodeEnd: 8,
+        targetEpisodeStart: 9,
+        baseline: "tmdb",
+        nonLinear: false,
+        needsReview: false,
+      },
+    ]);
+    expect(youkuAfter.evidence).toMatchObject({
+      gate: { conflicts: [] },
+      mediaMerge: {
+        sourceMediaId: orphanId,
+        targetMediaId: parentId,
+        mergedAt: "2026-11-30T11:42:00.000Z",
+        sourceBaseline: "douban",
+        targetBaseline: "tmdb",
+        seasonReassigned: true,
+        season: 7,
+        rule: "airing_same_year",
+        previousSegments: youkuSegments.map((s) => ({
+          ...s,
+          nonLinear: false,
+          needsReview: false,
+        })),
+      },
+    });
+    expect((await readChangeRequest(db, pending)).segments).toMatchObject([
+      { season: 7, baseline: "tmdb", episodeEnd: null },
+    ]);
+
+    // A decided request keeps the coordinates it was decided on.
+    const decidedAfter = await readChangeRequest(db, decided);
+    expect(decidedAfter.media_id).toBe(parentId);
+    expect(decidedAfter.segments).toMatchObject([{ season: 1, baseline: "douban" }]);
+    expect(decidedAfter.evidence).not.toHaveProperty("mediaMerge");
+
+    expect(await readChangeRequest(db, parentOwn)).toEqual(parentBefore);
+  });
+
+  test("when the entry can't be placed, moved requests say they are in its own season 1 (#213)", async () => {
+    const { db, parentId, orphanId } = await setup(RUNNING_MAN_TWO_IN_A_YEAR);
+    const submitter = await ensureReviewAgentUser(db);
+    const youku = await insertChangeRequest(db, {
+      mediaId: orphanId,
+      submitterUserId: submitter,
+      status: "needs_review",
+      namespace: "youku",
+      nativeId: "cdbf205f0dfd463da835",
+      targetExternalKey: "douban:38993119",
+      segments: [
+        { season: 1, episodeStart: 1, episodeEnd: 4, targetEpisodeStart: 4, baseline: "douban" },
+      ],
+    });
+
+    const result = await mergeMedia(db, {
+      sourceMediaId: orphanId,
+      targetMediaId: parentId,
+      actorUserId: null,
+    });
+    expect(result).toMatchObject({ reassignedSeason: null, migratedChangeRequestCount: 1 });
+
+    const after = await readChangeRequest(db, youku);
+    expect(after.media_id).toBe(parentId);
+    expect(after.segments).toMatchObject([{ season: 1, baseline: "douban" }]);
+    expect(after.evidence).toMatchObject({
+      mediaMerge: {
+        sourceMediaId: orphanId,
+        targetMediaId: parentId,
+        sourceBaseline: "douban",
+        targetBaseline: "tmdb",
+        seasonReassigned: false,
+      },
+    });
+    expect((after.evidence as { mediaMerge: { note: string } }).mediaMerge.note).toContain(
+      "not the target's season 1",
+    );
+  });
 });

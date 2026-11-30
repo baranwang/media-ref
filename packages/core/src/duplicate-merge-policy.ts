@@ -157,33 +157,99 @@ function toDate(value: unknown): Date {
   return Number.isNaN(parsed.getTime()) ? new Date(0) : parsed;
 }
 
+interface SeasonPlacementSide {
+  baseline: BaselineSource | null;
+  seasons: readonly SeasonSnapshot[];
+}
+
 /**
- * A Douban/Bangumi entry calls itself season 1. When media built from one such entry merges into a
- * show with exactly one regular season of the same air year and episode count, its season-1
- * positions are that season's (「权力的游戏 第三季」 → S3). Season 0 never matches.
+ * How a catalog entry's own season 1 found its season in the target: the same air year and
+ * episode count (#201), the only same-year season while it is still airing (#211), or a season a
+ * reviewer named on `MergeMedia` (#211).
  */
-export function catalogEntrySeasonInTarget(
-  source: { baseline: BaselineSource | null; seasons: readonly SeasonSnapshot[] },
-  target: { baseline: BaselineSource | null; seasons: readonly SeasonSnapshot[] },
-): number | null {
+export type CatalogEntrySeasonRule = "same_year_and_count" | "airing_same_year" | "requested";
+
+export interface CatalogEntrySeasonPlacement {
+  season: number;
+  rule: CatalogEntrySeasonRule;
+}
+
+/**
+ * The source's own season 1 when the source is media built from one Douban/Bangumi entry and the
+ * target has a baseline to move it onto; otherwise null.
+ */
+function catalogEntryOwnSeason(
+  source: SeasonPlacementSide,
+  target: SeasonPlacementSide,
+): SeasonSnapshot | null {
   if ((source.baseline !== "douban" && source.baseline !== "bangumi") || !target.baseline)
     return null;
   const own = source.seasons.filter((s) => s.season > 0);
-  const only = own.length === 1 && own[0]!.season === 1 ? own[0]! : null;
+  return own.length === 1 && own[0]!.season === 1 ? own[0]! : null;
+}
+
+/**
+ * A Douban/Bangumi entry calls itself season 1. When media built from one such entry merges into a
+ * show, its season-1 positions are one regular season of that show:
+ *
+ * - the only regular season with the same air year and episode count (「权力的游戏 第三季」 → S3);
+ * - failing that, the only regular season with the same air year at all, when TMDB lists fewer
+ *   episodes than the entry: a season still airing (「奔跑吧·大湾区篇」, 8 on Douban, 3 aired on
+ *   TMDB → 特别篇 S7).
+ *
+ * Season 0 never matches, and two same-year regular seasons that the episode count can't tell
+ * apart place nothing: a wrong season is worse than a flagged one.
+ */
+export function placeCatalogEntrySeason(
+  source: SeasonPlacementSide,
+  target: SeasonPlacementSide,
+): CatalogEntrySeasonPlacement | null {
+  const only = catalogEntryOwnSeason(source, target);
   if (!only || only.episodeCount <= 0 || only.airYear == null) return null;
-  const matches = target.seasons.filter(
-    (s) => s.season > 0 && s.airYear === only.airYear && s.episodeCount === only.episodeCount,
-  );
-  return matches.length === 1 ? matches[0]!.season : null;
+  const sameYear = target.seasons.filter((s) => s.season > 0 && s.airYear === only.airYear);
+  const exact = sameYear.filter((s) => s.episodeCount === only.episodeCount);
+  if (exact.length === 1) return { season: exact[0]!.season, rule: "same_year_and_count" };
+  if (exact.length === 0 && sameYear.length === 1 && sameYear[0]!.episodeCount < only.episodeCount)
+    return { season: sameYear[0]!.season, rule: "airing_same_year" };
+  return null;
+}
+
+export function catalogEntrySeasonInTarget(
+  source: SeasonPlacementSide,
+  target: SeasonPlacementSide,
+): number | null {
+  return placeCatalogEntrySeason(source, target)?.season ?? null;
+}
+
+export type RequestedCatalogEntrySeasonResult =
+  | { ok: true; placement: CatalogEntrySeasonPlacement }
+  | { ok: false; reason: "source_not_catalog_entry_season" | "season_not_in_target" };
+
+/**
+ * A season a reviewer confirmed for the source's own season 1 (#211). It must already be in the
+ * target's season structure, and the source must be media built from one Douban/Bangumi entry.
+ */
+export function requestedCatalogEntrySeason(
+  source: SeasonPlacementSide,
+  target: SeasonPlacementSide,
+  season: number,
+): RequestedCatalogEntrySeasonResult {
+  if (!catalogEntryOwnSeason(source, target)) {
+    return { ok: false, reason: "source_not_catalog_entry_season" };
+  }
+  if (!target.seasons.some((s) => s.season === season)) {
+    return { ok: false, reason: "season_not_in_target" };
+  }
+  return { ok: true, placement: { season, rule: "requested" } };
 }
 
 /** Moves the source's own-baseline season-1 segments onto `season` of the target's baseline. */
-export function rebaseCatalogEntrySegments(
-  segments: readonly NormalizedSegment[],
+export function rebaseCatalogEntrySegments<S extends { season: number; baseline: BaselineSource }>(
+  segments: readonly S[],
   sourceBaseline: BaselineSource,
   season: number,
   targetBaseline: BaselineSource,
-): NormalizedSegment[] {
+): S[] {
   return segments.map((s) =>
     s.season === 1 && s.baseline === sourceBaseline
       ? { ...s, season, baseline: targetBaseline }

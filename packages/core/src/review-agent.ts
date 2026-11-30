@@ -632,6 +632,8 @@ function requestPayload(
     catalog: evidence.catalog ?? null,
     collection: evidence.collection ?? null,
     status: cr.status,
+    // Moved here by a media merge: whether its segments were moved off the merged entry's own season 1.
+    ...(evidence.mediaMerge ? { mediaMerge: evidence.mediaMerge } : {}),
     ...(comments.length > 0
       ? {
           comments: comments.map((c) => ({

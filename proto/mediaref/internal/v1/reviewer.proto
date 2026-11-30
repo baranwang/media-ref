@@ -131,6 +131,10 @@ message MergeMediaRequest {
   string source_media_id = 1;
   string target_media_id = 2;
   optional string reason = 3;
+  // For a source built from one Douban/Bangumi entry: the target season its own season 1 is, as
+  // confirmed by the reviewer. Must already be in the target's season structure. Absent: the merge
+  // places it only when the air year (and episode count) single out one regular season.
+  optional int32 target_season = 4;
 }
 
 message MergeMediaResponse {
@@ -142,6 +146,11 @@ message MergeMediaResponse {
   int32 flagged_segment_count = 6;
   int32 resolved_alert_count = 7;
   bool already_merged = 8;
+  // The target season the source's own season 1 moved onto; absent when it didn't move.
+  optional int32 reassigned_season = 9;
+  // Unresolved change requests moved from the source whose segments were in its own season 1:
+  // rewritten onto reassigned_season, or marked in evidence.mediaMerge when nothing moved.
+  int32 migrated_change_request_count = 10;
 }
 
 message SwitchMediaBaselineRequest {
