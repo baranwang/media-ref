@@ -1,6 +1,6 @@
 import { proto } from "@media-ref/client";
 import * as internalProto from "@media-ref/client/internal";
-import { queryOptions } from "@tanstack/react-query";
+import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 import { createBrowserClients } from "./api-client";
 import type { BrowseSlug } from "./catalogs";
 import {
@@ -10,6 +10,11 @@ import {
   REVIEW_AGENT_USER_ID,
   reviewAlertFromProto,
 } from "./mappers";
+import {
+  NEEDS_REVIEW_SEGMENTS_PAGE_SIZE,
+  nextNeedsReviewSegmentsOffset,
+  type NeedsReviewSegmentsPage,
+} from "./needs-review-segments";
 import {
   fetchCardsByKey,
   fetchDemands,
@@ -149,12 +154,17 @@ export const reviewAlertsQuery = () =>
 
 /** Segments a merge, baseline switch or TMDB season change left for checking, newest first. */
 export const needsReviewSegmentsQuery = () =>
-  queryOptions({
+  infiniteQueryOptions({
     queryKey: ["needs-review-segments"],
-    queryFn: async () => {
-      const res = await browserClients().reviewer.listNeedsReviewSegments({ limit: 100 });
+    queryFn: async ({ pageParam }): Promise<NeedsReviewSegmentsPage> => {
+      const res = await browserClients().reviewer.listNeedsReviewSegments({
+        limit: NEEDS_REVIEW_SEGMENTS_PAGE_SIZE,
+        offset: pageParam,
+      });
       return { segments: res.segments, total: res.total };
     },
+    initialPageParam: 0,
+    getNextPageParam: nextNeedsReviewSegmentsOffset,
   });
 
 export interface ApiUsageData {

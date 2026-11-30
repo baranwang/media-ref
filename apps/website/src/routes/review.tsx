@@ -27,11 +27,10 @@ import { Skeleton } from "@media-ref/ui/components/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@media-ref/ui/components/tabs";
 import { cn } from "@media-ref/ui/lib/utils";
 import { RiArrowRightUpLine } from "@remixicon/react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState, type FormEvent, type ReactNode } from "react";
 import type { Namespace } from "@media-ref/client";
-import type * as internalProto from "@media-ref/client/internal";
 import { NAMESPACE_LABELS, NamespaceLogo } from "@media-ref/ui/components/brand-logos";
 import { CheckItemRow } from "#/components/check-item-row";
 import { CommentComposer, CommentThread } from "#/components/comment-thread";
@@ -44,6 +43,7 @@ import { TopNav } from "#/components/top-nav";
 import { useAppStore } from "#/lib/app-store";
 import { formatEpisodeRange, formatRelativeTime, formatSegmentEpisodeLabel } from "#/lib/format";
 import { conflictTagFor } from "#/lib/mappers";
+import { groupNeedsReviewSegments, type NeedsReviewGroup } from "#/lib/needs-review-segments";
 import { buildReviewCoveragePreview } from "#/lib/review-preview";
 import {
   agentApprovalsQuery,
@@ -106,42 +106,6 @@ function GateMessage({
 }
 
 type ReviewTab = "queue" | "alerts" | "agent" | "segments";
-
-interface NeedsReviewGroup {
-  key: string;
-  associationId: string;
-  mediaId: string;
-  mediaTitle: string;
-  mediaBaseline: string | undefined;
-  namespace: string;
-  nativeId: string;
-  season: number;
-  segments: internalProto.NeedsReviewSegment[];
-}
-
-/** One row per association and season: MoveAssociationSegments moves a whole season's segments. */
-function groupNeedsReviewSegments(
-  segments: internalProto.NeedsReviewSegment[],
-): NeedsReviewGroup[] {
-  const groups = new Map<string, NeedsReviewGroup>();
-  for (const seg of segments) {
-    const key = `${seg.associationId}:${seg.season}`;
-    const group = groups.get(key) ?? {
-      key,
-      associationId: seg.associationId,
-      mediaId: seg.mediaId,
-      mediaTitle: seg.mediaTitle,
-      mediaBaseline: seg.mediaBaseline,
-      namespace: seg.namespace,
-      nativeId: seg.nativeId,
-      season: seg.season,
-      segments: [],
-    };
-    group.segments.push(seg);
-    groups.set(key, group);
-  }
-  return [...groups.values()];
-}
 
 function SegmentSeasonMover({ group }: { group: NeedsReviewGroup }) {
   const queryClient = useQueryClient();
@@ -258,8 +222,11 @@ function ReviewWorkbenchPage() {
   const queueQuery = useQuery({ ...reviewQueueQuery(), enabled: canReview });
   const alertsQuery = useQuery({ ...reviewAlertsQuery(), enabled: canReview });
   const agentQuery = useQuery({ ...agentApprovalsQuery(), enabled: canReview });
-  const segmentsQuery = useQuery({ ...needsReviewSegmentsQuery(), enabled: canReview });
-  const segmentGroups = groupNeedsReviewSegments(segmentsQuery.data?.segments ?? []);
+  const segmentsQuery = useInfiniteQuery({ ...needsReviewSegmentsQuery(), enabled: canReview });
+  const segmentGroups = groupNeedsReviewSegments(
+    segmentsQuery.data?.pages.flatMap((page) => page.segments) ?? [],
+  );
+  const segmentsTotal = segmentsQuery.data?.pages.at(-1)?.total;
   const pendingQueue = queueQuery.data ?? [];
   const openAlerts = alertsQuery.data ?? [];
   const agentApprovals = agentQuery.data ?? [];
@@ -324,9 +291,7 @@ function ReviewWorkbenchPage() {
           </TabsTrigger>
           <TabsTrigger value="segments" className="shrink-0 gap-1.5 px-3">
             <span>段待核对</span>
-            <span className="font-mono text-2xs text-muted-foreground">
-              {segmentsQuery.data?.total}
-            </span>
+            <span className="font-mono text-2xs text-muted-foreground">{segmentsTotal}</span>
           </TabsTrigger>
         </TabsList>
 
@@ -645,6 +610,17 @@ function ReviewWorkbenchPage() {
                     <SegmentSeasonMover key={group.key} group={group} />
                   ))}
                 </div>
+              </div>
+            )}
+            {segmentsQuery.hasNextPage && (
+              <div className="flex justify-center">
+                <Button
+                  variant="ghost"
+                  disabled={segmentsQuery.isFetchingNextPage}
+                  onClick={() => void segmentsQuery.fetchNextPage()}
+                >
+                  {segmentsQuery.isFetchingNextPage ? "加载中…" : "显示更多"}
+                </Button>
               </div>
             )}
           </div>
