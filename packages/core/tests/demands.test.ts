@@ -1,11 +1,13 @@
 import { describe, expect, test } from "vite-plus/test";
 import { createTestDb } from "@media-ref/db/testing";
+import { sql } from "kysely";
 import {
   computeDemandTargetsForRead,
   mergeExternalKeyDemandsIntoMedia,
   missingListedPlatforms,
   scheduleExplorationJobs,
 } from "../src/index.ts";
+import { lockDemandWithExternalKeyDemandsInTx } from "../src/demands.ts";
 import type { QueryMediaByKeyResult } from "../src/read-media.ts";
 
 // Only the fields demand targeting reads.
@@ -287,6 +289,85 @@ describe("external-key demand merge", () => {
       const scheduled = await scheduleExplorationJobs(db);
       expect(scheduled.jobs).toMatchObject([
         { payload: { demandId: demand.id, demandLeaseGeneration: 1 } },
+      ]);
+    } finally {
+      await handle.cleanup();
+    }
+  });
+});
+
+describe("lockDemandWithExternalKeyDemandsInTx", () => {
+  test("two explorations of one key's seasons queue instead of deadlocking (#187)", async () => {
+    const handle = await createTestDb();
+    try {
+      const db = handle.writeDb;
+      const media = await db
+        .insertInto("media")
+        .values({ type: "tv", title: "Two seasons", baseline: "tmdb" })
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      const [first, second] = await db
+        .insertInto("demands")
+        .values(
+          [1, 2].map((season) => ({
+            external_key: "tmdb:tv:187",
+            season,
+            namespace_group: "platform",
+            status: "leased",
+          })),
+        )
+        .returning("id")
+        .execute();
+
+      let releaseFirst!: () => void;
+      const firstMayMerge = new Promise<void>((resolve) => (releaseFirst = resolve));
+      let firstLocked!: () => void;
+      const firstHoldsLocks = new Promise<void>((resolve) => (firstLocked = resolve));
+
+      const firstTx = db.transaction().execute(async (trx) => {
+        const locked = await lockDemandWithExternalKeyDemandsInTx(trx, {
+          demandId: first!.id,
+          externalKeys: ["tmdb:tv:187"],
+        });
+        firstLocked();
+        await firstMayMerge;
+        await mergeExternalKeyDemandsIntoMedia(trx, {
+          mediaId: media.id,
+          externalKeys: ["tmdb:tv:187"],
+          seasons: [1, 2],
+          mediaType: "tv",
+        });
+        return locked.map((row) => row.id);
+      });
+      await firstHoldsLocks;
+
+      // The sibling must wait before it holds its own demand, or the merge above waits on it.
+      const secondTx = handle.readDb.transaction().execute((trx) =>
+        lockDemandWithExternalKeyDemandsInTx(trx, {
+          demandId: second!.id,
+          externalKeys: ["tmdb:tv:187"],
+        }),
+      );
+      for (;;) {
+        const waiting = await sql<{ n: number }>`
+          select count(*)::int as n from pg_stat_activity
+          where datname = current_database() and wait_event_type = 'Lock'
+        `.execute(db);
+        if (waiting.rows[0]!.n > 0) break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      releaseFirst();
+
+      expect(await firstTx).toEqual([first!.id, second!.id].sort());
+      expect(await secondTx).toEqual([]);
+      const remaining = await db
+        .selectFrom("demands")
+        .select(["media_id", "season"])
+        .orderBy("season")
+        .execute();
+      expect(remaining).toEqual([
+        { media_id: media.id, season: 1 },
+        { media_id: media.id, season: 2 },
       ]);
     } finally {
       await handle.cleanup();
