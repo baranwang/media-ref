@@ -13,6 +13,7 @@ import {
   createFakeOutboundClient,
   createTier1Adapter,
   EVIDENCE_CHECK_JOB_TYPE,
+  EXPLORATION_AGENT_USER_ID,
   EXPLORATION_JOB_TYPE,
   getJobById,
   listDemands,
@@ -457,6 +458,87 @@ describe("Exploration scheduler (#28)", () => {
 
     const demand = (await listDemands(testDb.readDb, { mediaId: media.id }))[0]!;
     expect(demand).toMatchObject({ status: "open", nextEligibleAt: "2026-11-23T11:00:00.000Z" });
+  });
+
+  test("a run whose demand a media merge deletes ends as a stale lease, not a failed attempt (#180)", async () => {
+    const testDb = await createTestDb();
+    handles.push(testDb);
+
+    const t0 = new Date("2026-11-29T05:08:00.000Z");
+    const media = await testDb.writeDb
+      .insertInto("media")
+      .values({
+        type: "movie",
+        baseline: "tmdb",
+        title: "Merged Away",
+        original_title: "Merged Away",
+        year: 2026,
+        seasons: JSON.stringify([]),
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await testDb.writeDb
+      .insertInto("demands")
+      .values({
+        media_id: media.id,
+        season: null,
+        namespace_group: "platform",
+        demand_count: 1,
+        status: "open",
+        next_eligible_at: t0,
+        last_demanded_at: t0,
+      })
+      .execute();
+
+    const emitted: JobQueueMessage[] = [];
+    const worker = createBackgroundWorker({
+      db: testDb.writeDb,
+      outbound: createFakeOutboundClient(),
+      queue: {
+        async send(message) {
+          emitted.push(message);
+        },
+      },
+      adapterRegistry: createTier3PlatformRegistry(),
+      explorationExecutor: async (ctx) => {
+        // The merge into another media lands while the run is still exploring.
+        await ctx.db.deleteFrom("demands").where("id", "=", ctx.demandId).execute();
+        await ensureExplorationAgentUser(ctx.db);
+        await ctx.db
+          .insertInto("change_requests")
+          .values({
+            status: "pending_evidence",
+            submitter_user_id: EXPLORATION_AGENT_USER_ID,
+            submitter_type: "agent",
+            demand_id: ctx.demandId,
+            media_id: ctx.media.id,
+            target_external_key: "tmdb:movie:1",
+            namespace: "bilibili",
+            raw_native_id: "ss1",
+            native_id: "ss1",
+          })
+          .execute();
+        throw new Error("unreachable: the insert above must fail");
+      },
+      config: {
+        enableDailyTmdbSync: false,
+        exploration: { dailyBudget: 10, jobMaxAttempts: 3 },
+      },
+      now: () => t0,
+    });
+
+    await worker.scheduled(createScheduledController(t0));
+    expect(emitted).toHaveLength(1);
+    const summary = await worker.queue(createQueueBatch(emitted, t0).batch);
+    expect(summary).toMatchObject({ completed: 1, rescheduled: 0, failed: 0 });
+
+    const job = await getJobById(testDb.readDb, emitted[0]!.jobId);
+    expect(job).toMatchObject({
+      status: "completed",
+      attempts: 1,
+      errorMessage: null,
+      result: { skipped: true, reason: "stale_demand_lease" },
+    });
   });
 
   test("a job that fails for good after binding an external-key demand releases the media demand it leased", async () => {
