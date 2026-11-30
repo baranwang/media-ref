@@ -1914,24 +1914,40 @@ export function createExplorationJobHandler(
     }
 
     const execStartMs = Date.now();
-    const execResult = await options.executor({
-      db: ctx.db,
-      outbound: ctx.outbound,
-      adapterRegistry,
-      jobId: ctx.job.id,
-      jobLeaseGeneration: ctx.job.leaseGeneration,
-      demandId: activeDemandId,
-      demandLeaseGeneration: activeDemandLeaseGeneration,
-      media: targetMedia,
-      season: activeSeason,
-      namespaceGroup: payload.namespaceGroup,
-      targetNamespaces: effectiveTargetNamespaces,
-      tmdbGateway:
-        options.tmdbGateway ??
-        options.catalogConfig?.tmdbGateway ??
-        createTmdbGateway(ctx.outbound, options.catalogConfig?.tmdb ?? options.tmdbConfig),
-      now: ctx.now,
-    });
+    let execResult: ExplorationExecutionResult;
+    try {
+      execResult = await options.executor({
+        db: ctx.db,
+        outbound: ctx.outbound,
+        adapterRegistry,
+        jobId: ctx.job.id,
+        jobLeaseGeneration: ctx.job.leaseGeneration,
+        demandId: activeDemandId,
+        demandLeaseGeneration: activeDemandLeaseGeneration,
+        media: targetMedia,
+        season: activeSeason,
+        namespaceGroup: payload.namespaceGroup,
+        targetNamespaces: effectiveTargetNamespaces,
+        tmdbGateway:
+          options.tmdbGateway ??
+          options.catalogConfig?.tmdbGateway ??
+          createTmdbGateway(ctx.outbound, options.catalogConfig?.tmdb ?? options.tmdbConfig),
+        now: ctx.now,
+      });
+    } catch (error) {
+      // A media merge deletes the source media's demands; a run still writing for one of them
+      // hits this foreign key. The demand lives on in the merge target, so end like a stale lease.
+      if (
+        (error as { code?: unknown })?.code === "23503" &&
+        (error as { constraint?: unknown }).constraint === "change_requests_demand_id_fkey"
+      ) {
+        return {
+          status: "completed",
+          result: { demandId: activeDemandId, skipped: true, reason: "stale_demand_lease" },
+        };
+      }
+      throw error;
+    }
     const durationMs = execResult.durationMs ?? Math.max(0, Date.now() - execStartMs);
 
     const outcomes = execResult.platformOutcomes;
