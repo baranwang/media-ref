@@ -16,10 +16,14 @@ function requestImage() {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.stubGlobal("fetch", fetchImage);
   vi.stubGlobal("caches", { open: async () => cache });
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 test.each(["image/jpeg", "image/png", "image/webp", "image/avif", "image/gif"])(
   "serves and caches %s with restrictive headers",
@@ -38,9 +42,9 @@ test.each(["image/jpeg", "image/png", "image/webp", "image/avif", "image/gif"])(
 test.each([
   new Headers({ "content-type": "image/svg+xml" }),
   new Headers({ "content-type": "image/png", "content-length": String(5 * 1024 * 1024 + 1) }),
-])("rejects an unsupported type or oversized declared length", async (headers) => {
+])("refuses an unsupported type or oversized declared length", async (headers) => {
   fetchImage.mockResolvedValue(new Response(null, { headers }));
-  expect((await requestImage()).status).toBe(502);
+  expect((await requestImage()).status).toBe(403);
   expect(cache.put).not.toHaveBeenCalled();
 });
 
@@ -66,7 +70,7 @@ test.each(["https://example.test/poster", "http://img.doubanio.com/poster"])(
   "rejects a disallowed redirect target before fetching it",
   async (location) => {
     fetchImage.mockResolvedValueOnce(new Response(null, { status: 302, headers: { location } }));
-    expect((await requestImage()).status).toBe(502);
+    expect((await requestImage()).status).toBe(403);
     expect(fetchImage).toHaveBeenCalledTimes(1);
     expect(cache.put).not.toHaveBeenCalled();
   },
@@ -74,7 +78,48 @@ test.each(["https://example.test/poster", "http://img.doubanio.com/poster"])(
 
 test("stops before following a fourth redirect", async () => {
   fetchImage.mockResolvedValue(new Response(null, { status: 302, headers: { location: "/next" } }));
-  expect((await requestImage()).status).toBe(502);
+  expect((await requestImage()).status).toBe(403);
   expect(fetchImage).toHaveBeenCalledTimes(4);
+  expect(cache.put).not.toHaveBeenCalled();
+});
+
+test.each([429, 503])(
+  "retries a transient upstream %i once and serves the retry",
+  async (status) => {
+    fetchImage.mockResolvedValueOnce(new Response(null, { status }));
+    fetchImage.mockResolvedValueOnce(
+      new Response("poster", { headers: { "content-type": "image/jpeg" } }),
+    );
+    expect((await requestImage()).status).toBe(200);
+    expect(fetchImage).toHaveBeenCalledTimes(2);
+    expect(cache.put).toHaveBeenCalledOnce();
+  },
+);
+
+test("retries a thrown fetch once", async () => {
+  fetchImage.mockRejectedValueOnce(new TypeError("network"));
+  fetchImage.mockResolvedValueOnce(
+    new Response("poster", { headers: { "content-type": "image/jpeg" } }),
+  );
+  expect((await requestImage()).status).toBe(200);
+  expect(fetchImage).toHaveBeenCalledTimes(2);
+});
+
+test.each([
+  () => fetchImage.mockResolvedValue(new Response(null, { status: 502 })),
+  () => fetchImage.mockRejectedValue(new DOMException("timed out", "TimeoutError")),
+])("answers a short-cached 404 when the retry still fails", async (arrange) => {
+  arrange();
+  const response = await requestImage();
+  expect(response.status).toBe(404);
+  expect(response.headers.get("cache-control")).toBe("public, max-age=60");
+  expect(fetchImage).toHaveBeenCalledTimes(2);
+  expect(cache.put).not.toHaveBeenCalled();
+});
+
+test("does not retry a permanent upstream failure", async () => {
+  fetchImage.mockResolvedValue(new Response(null, { status: 418 }));
+  expect((await requestImage()).status).toBe(404);
+  expect(fetchImage).toHaveBeenCalledTimes(1);
   expect(cache.put).not.toHaveBeenCalled();
 });
