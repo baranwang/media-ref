@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.3.0](https://github.com/baranwang/media-ref/compare/client-v1.2.0...client-v1.3.0) (2026-11-30)
+
+
+### Features
+
+* **api,client,website:** redirect merged media URLs to the canonical media ([#214](https://github.com/baranwang/media-ref/issues/214)) ([#219](https://github.com/baranwang/media-ref/issues/219)) ([96ece5d](https://github.com/baranwang/media-ref/commit/96ece5d68d941017c44ec916cfbeba37246a45b7))
+* **api,website:** let reviewers and owners call ReviewerService with a review API key ([#215](https://github.com/baranwang/media-ref/issues/215)) ([#220](https://github.com/baranwang/media-ref/issues/220)) ([3b2b4ed](https://github.com/baranwang/media-ref/commit/3b2b4ed0d751b730af5f36ba02611006fa2da95c))
+
 ## [1.2.0](https://github.com/baranwang/media-ref/compare/client-v1.1.2...client-v1.2.0) (2026-11-28)
 
 
