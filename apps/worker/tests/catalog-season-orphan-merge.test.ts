@@ -725,6 +725,8 @@ describe("Merging a Douban entry for a season still airing (#211, #213)", () => 
       payload: { changeRequestId: tencent },
       dedupeKey: `${EVIDENCE_CHECK_JOB_TYPE}:${tencent}`,
       runAfter: new Date("2026-11-30T11:00:00Z"),
+      // Its last attempt: the run the merge discards must not use it up.
+      maxAttempts: 1,
     });
     // A worker took the check and is evaluating the Douban season-1 snapshot.
     const [leased] = await claimDueJobs(db, {
@@ -733,7 +735,7 @@ describe("Merging a Douban entry for a season still airing (#211, #213)", () => 
       leaseDurationMs: 5 * 60_000,
       jobTypes: [EVIDENCE_CHECK_JOB_TYPE],
     });
-    expect(leased).toMatchObject({ status: "leased" });
+    expect(leased).toMatchObject({ status: "leased", attempts: 1, maxAttempts: 1 });
 
     await mergeMedia(db, {
       sourceMediaId: orphanId,
@@ -762,15 +764,27 @@ describe("Merging a Douban entry for a season still airing (#211, #213)", () => 
     expect(after.status).toBe("pending_evidence");
     expect(after.segments).toMatchObject([{ season: 7, baseline: "tmdb" }]);
     expect(after.evidence).toHaveProperty("mediaMerge");
-    // The same job is queued again and checks the moved request.
+    // The same job is queued again, its discarded attempt refunded, and checks the moved request.
     const rerun = await db
       .selectFrom("background_jobs")
-      .select(["id", "status", "lease_generation"])
+      .select(["id", "status", "lease_generation", "attempts"])
       .where("dedupe_key", "=", `${EVIDENCE_CHECK_JOB_TYPE}:${tencent}`)
       .execute();
     expect(rerun).toEqual([
-      { id: leased!.id, status: "pending", lease_generation: leased!.leaseGeneration + 1 },
+      {
+        id: leased!.id,
+        status: "pending",
+        lease_generation: leased!.leaseGeneration + 1,
+        attempts: 0,
+      },
     ]);
+    const [reclaimed] = await claimDueJobs(db, {
+      now: new Date("2026-11-30T11:44:00Z"),
+      batchSize: 1,
+      leaseDurationMs: 5 * 60_000,
+      jobTypes: [EVIDENCE_CHECK_JOB_TYPE],
+    });
+    expect(reclaimed).toMatchObject({ id: leased!.id, status: "leased", attempts: 1 });
   });
 
   test("a same-baseline target still moves requests when the entry lands on another season", async () => {

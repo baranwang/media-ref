@@ -1137,8 +1137,27 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
     for (const m of unreviewable) {
       outcomes.set(m.cr.id, { verdict: "reject", fallback: m.reason });
     }
-    const rejectUnreviewable = async (trx: Transaction<Database>) => {
+    // Requests that changed since this session read them: locked, and left to a later review.
+    const changedSinceRead = async (trx: Transaction<Database>): Promise<Set<string>> => {
+      const changed = new Set<string>();
+      for (const m of group) {
+        if (await unchangedSinceReadInTx(trx, m.cr)) continue;
+        changed.add(m.cr.id);
+        outcomes.set(m.cr.id, { verdict: null, fallback: "changed_during_review" });
+      }
+      if (changed.size > 0) {
+        // The fenced job row was written before onCommit; record what actually took effect.
+        await trx
+          .updateTable("background_jobs")
+          .set({ result: JSON.stringify(result()) })
+          .where("id", "=", ctx.job.id)
+          .execute();
+      }
+      return changed;
+    };
+    const rejectUnreviewable = async (trx: Transaction<Database>, changed: ReadonlySet<string>) => {
       for (const m of unreviewable) {
+        if (changed.has(m.cr.id)) continue;
         const reviewAgent: JsonObject = {
           verdict: "reject",
           concluded: null,
@@ -1168,7 +1187,13 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
     const reviewable = group.filter((m) => !outcomes.has(m.cr.id)).slice(0, MAX_REVIEW_GROUP);
     if (reviewable.length === 0) {
       await ensureReviewAgentUser(ctx.db);
-      return { status: "completed", result: result(), onCommit: rejectUnreviewable };
+      return {
+        status: "completed",
+        result: result(),
+        async onCommit(trx) {
+          await rejectUnreviewable(trx, await changedSinceRead(trx));
+        },
+      };
     }
 
     const leaseLeftMs = ctx.job.leaseExpiresAt
@@ -1483,6 +1508,7 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
         status: "completed",
         result: result(),
         async onCommit(trx) {
+          if ((await changedSinceRead(trx)).size > 0) return;
           if (verdict === "keep") {
             await keepInTx(trx, cr, { ...evidence, reviewAgent }, ctx.now);
             await reply(trx, member, reviewAgent);
@@ -1602,6 +1628,7 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
     }
 
     const applies = decisions.map(({ member, concluded, correction, fallback, endorsed }) => {
+      const id = member.cr.id;
       const record = recordFor(member);
       const memberCr = member.cr;
       const memberEvidence = memberCr.evidence ?? {};
@@ -1639,7 +1666,7 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
         }
       };
 
-      return async (trx: Transaction<Database>) => {
+      const apply = async (trx: Transaction<Database>) => {
         if (rejected) {
           await sql`savepoint sp_review_agent_correct`.execute(trx);
           if (!(await claimCorrectionInTx(trx, memberCr))) {
@@ -1702,19 +1729,47 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
         }
         await reply(trx, member, reviewAgent);
       };
+      return { id, apply };
     });
 
     return {
       status: "completed",
       result: result(),
       async onCommit(trx) {
-        await rejectUnreviewable(trx);
-        for (const apply of applies) {
-          await apply(trx);
+        const changed = await changedSinceRead(trx);
+        await rejectUnreviewable(trx, changed);
+        for (const { id, apply } of applies) {
+          if (!changed.has(id)) await apply(trx);
         }
       },
     };
   };
+}
+
+/**
+ * Whether a request still says what the session judged: the same media and segments. Status alone
+ * can't tell: a media merge moves a `needs_review` request's segments onto another season and sends
+ * it back through evidence (#211, #213), and it can be `needs_review` again before this session
+ * commits. A verdict on the old coordinates must not land on the new ones; the request keeps its
+ * new state and `enqueuePendingReviews` queues its next review. Locks the row for the transaction.
+ */
+async function unchangedSinceReadInTx(
+  trx: Transaction<Database>,
+  read: ChangeRequestRecord,
+): Promise<boolean> {
+  const locked = await trx
+    .selectFrom("change_requests")
+    .select("id")
+    .where("id", "=", read.id)
+    .forUpdate()
+    .executeTakeFirst();
+  if (!locked) return false;
+  const current = await getChangeRequestById(trx, read.id);
+  return (
+    current !== null &&
+    current.mediaId === read.mediaId &&
+    JSON.stringify(current.segments) === JSON.stringify(read.segments)
+  );
 }
 
 /** A request the review agent may approve or reject: awaiting review, or rejected and commented on. */

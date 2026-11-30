@@ -1827,6 +1827,8 @@ async function supersedeEvidenceChecksInTx(
     .set({
       status: "pending",
       lease_generation: sql<number>`lease_generation + 1`,
+      // The discarded run is not an attempt: refunded, so a check on its last attempt still runs.
+      attempts: sql<number>`greatest(attempts - 1, 0)`,
       leased_at: null,
       lease_expires_at: null,
       run_after: now,
