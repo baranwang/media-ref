@@ -1812,16 +1812,17 @@ async function coalesceMediaDemandsInTx(
  * already running on a moved request read it before the merge: it is fenced off and runs again.
  */
 /**
- * Puts the active `evidence_check` jobs of these change requests back in the queue under a new
- * lease generation. A check already running read the request before the caller rewrote it, and
+ * Puts these `evidence_check` jobs, when leased, back in the queue under a new lease generation. A
+ * check already running read the request before the caller rewrote it, and
  * `completeJobWithFencing` now discards its result; the job runs again on the request as it is.
+ * The caller holds the job rows.
  */
 async function supersedeEvidenceChecksInTx(
   trx: Transaction<Database>,
-  changeRequestIds: readonly string[],
+  jobIds: readonly string[],
   now: Date,
 ): Promise<void> {
-  if (changeRequestIds.length === 0) return;
+  if (jobIds.length === 0) return;
   await trx
     .updateTable("background_jobs")
     .set({
@@ -1834,12 +1835,7 @@ async function supersedeEvidenceChecksInTx(
       run_after: now,
       updated_at: now,
     })
-    .where("job_type", "=", EVIDENCE_CHECK_JOB_TYPE)
-    .where(
-      "dedupe_key",
-      "in",
-      changeRequestIds.map((id) => `${EVIDENCE_CHECK_JOB_TYPE}:${id}`),
-    )
+    .where("id", "in", [...jobIds])
     .where("status", "=", "leased")
     .execute();
 }
@@ -1871,39 +1867,86 @@ const inSeason1Of = (
 ) => (segments ?? []).some((s) => s.season === 1 && s.baseline === baseline);
 
 /**
- * Fences the evidence checks of the requests `rebaseMigratedChangeRequestsInTx` will rewrite. Call
- * it before the merge writes any change request row (the variant remap included): a job's commit
+ * Fences the evidence checks of the requests `rebaseMigratedChangeRequestsInTx` will rewrite, and
+ * takes those requests' rows. Call it before the merge writes any change request row (the variant
+ * remap included): a job's commit (`completeJobWithFencing`, then `changeRequestUnchangedInTx`)
  * takes its job row and then the request row, so the merge takes them in that order too.
+ *
+ * Every active check is held, `pending` ones included (#229): `claimDueJobs` skips locked rows, so
+ * none is leased, run and committed while the merge holds its request. Otherwise its commit would
+ * hold the job row and wait on the request row, while the merge, queueing the check again, waits on
+ * the job row through the active dedupe index. A check leased before the merge is superseded.
+ *
+ * A check queued between taking the job rows and the request rows is held too when no one else
+ * holds it. One that someone does (a worker committing it, now waiting on the request row) is left
+ * alone and its request returned: the merge must not queue a check for it. That commit finds the
+ * request changed and discards its result, and `enqueuePendingEvidenceChecks` queues a fresh check.
  */
 async function fenceMigratedEvidenceChecksInTx(
   trx: Transaction<Database>,
   input: RebaseMigratedChangeRequestsInput,
-): Promise<void> {
+): Promise<ReadonlySet<string>> {
   const baseline = rebasedSourceBaseline(input);
-  if (!baseline) return;
-  const requests = await trx
-    .selectFrom("change_requests")
-    .select(["id", "segments"])
-    .where("media_id", "=", input.sourceMediaId)
-    .where("status", "in", ["pending_evidence", "needs_review"])
-    .execute();
-  await supersedeEvidenceChecksInTx(
-    trx,
-    requests.filter((r) => inSeason1Of(r.segments, baseline)).map((r) => r.id),
-    input.now,
+  if (!baseline) return new Set();
+  const requestIds = (
+    await trx
+      .selectFrom("change_requests")
+      .select(["id", "segments"])
+      .where("media_id", "=", input.sourceMediaId)
+      .where("status", "in", ["pending_evidence", "needs_review"])
+      .execute()
+  )
+    .filter((r) => inSeason1Of(r.segments, baseline))
+    .map((r) => r.id);
+  if (requestIds.length === 0) return new Set();
+
+  const requestIdByDedupeKey = new Map(
+    requestIds.map((id) => [`${EVIDENCE_CHECK_JOB_TYPE}:${id}`, id]),
   );
+  const activeChecks = () =>
+    trx
+      .selectFrom("background_jobs")
+      .select(["id", "dedupe_key"])
+      .where("job_type", "=", EVIDENCE_CHECK_JOB_TYPE)
+      .where("dedupe_key", "in", [...requestIdByDedupeKey.keys()])
+      .where("status", "in", ["pending", "leased"])
+      .orderBy("id");
+
+  // Job rows first: this waits for a check that is committing to finish.
+  const held = await activeChecks().forUpdate().execute();
+  // Then the request rows. From here on the sweep, which takes a request row before queueing its
+  // check, can't queue one for them.
+  await trx
+    .selectFrom("change_requests")
+    .select("id")
+    .where("id", "in", requestIds)
+    .orderBy("id")
+    .forUpdate()
+    .execute();
+  // A check queued in between: taken without waiting, since its holder may be waiting on us.
+  const late = await activeChecks().forUpdate().skipLocked().execute();
+  const heldIds = new Set([...held, ...late].map((job) => job.id));
+  const heldElsewhere = new Set<string>();
+  for (const job of await activeChecks().execute()) {
+    const requestId = job.dedupe_key ? requestIdByDedupeKey.get(job.dedupe_key) : undefined;
+    if (!heldIds.has(job.id) && requestId) heldElsewhere.add(requestId);
+  }
+
+  await supersedeEvidenceChecksInTx(trx, [...heldIds], input.now);
+  return heldElsewhere;
 }
 
 async function rebaseMigratedChangeRequestsInTx(
   trx: Transaction<Database>,
   input: RebaseMigratedChangeRequestsInput,
+  checksHeldElsewhere: ReadonlySet<string>,
 ): Promise<number> {
   const { targetBaseline, placement } = input;
   const sourceBaseline = rebasedSourceBaseline(input);
   if (!sourceBaseline) return 0;
 
-  // Their evidence checks were fenced before the merge wrote any request row. One that turned up
-  // since and runs on the pre-merge request is discarded at commit by the evidence check itself.
+  // `fenceMigratedEvidenceChecksInTx` took their evidence checks' rows and then their own before
+  // the merge wrote any request row: these are rows the merge already holds.
   const requests = (
     await trx
       .selectFrom("change_requests")
@@ -1970,8 +2013,13 @@ async function rebaseMigratedChangeRequestsInTx(
       })
       .where("id", "=", request.id)
       .execute();
-    // A check that read the request before the merge was fenced above: a fresh one reads it now.
-    if (recheckEvidence || request.status === "pending_evidence") {
+    // A check that read the request before the merge was fenced: it runs again on the request as it
+    // is now. The merge holds the request's active check, so this returns it without waiting; one
+    // that a committing worker holds is left to discard its result (see the fence).
+    if (
+      (recheckEvidence || request.status === "pending_evidence") &&
+      !checksHeldElsewhere.has(request.id)
+    ) {
       await enqueueJob(trx, {
         jobType: EVIDENCE_CHECK_JOB_TYPE,
         payload: { changeRequestId: request.id },
@@ -1984,6 +2032,28 @@ async function rebaseMigratedChangeRequestsInTx(
   return count;
 }
 
+/**
+ * Merges the source media into the target's canonical media.
+ *
+ * Lock order. Every step takes its locks in this order, so the merge can't deadlock with another
+ * merge, a sync or a job commit:
+ *
+ * 1. `MEDIA_MERGE` advisory locks on both media ids, sorted, then on the canonical target when the
+ *    target redirects: two merges touching the same media queue up instead of crossing;
+ * 2. media rows: the source, then the target's redirect chain;
+ * 3. the active `evidence_check` job rows, `pending` and `leased`, of the change requests the merge
+ *    rewrites (#229);
+ * 4. those change request rows. An evidence check's commit takes its job row and then its request
+ *    row (`completeJobWithFencing`, `changeRequestUnchangedInTx`): the same order, so neither side
+ *    holds what the other is waiting for;
+ * 5. everything else the merge moves: external ids, segments, variants, associations and their
+ *    revisions, the source's other change requests (variant remap, media), review corrections,
+ *    platform checks, demands, review alerts.
+ *
+ * After step 4 the merge waits on no job row another transaction may hold: the checks it queues
+ * again are the ones it took in step 3 (see `fenceMigratedEvidenceChecksInTx`). A job committing on
+ * a request taken in step 5 waits for the merge, which doesn't wait for it.
+ */
 export async function mergeMediaInTx(
   trx: Transaction<Database>,
   input: MergeMediaInput,
@@ -2012,7 +2082,7 @@ export async function mergeMediaInTx(
   const now = input.now ?? new Date();
   const reason = input.reason?.trim() || null;
 
-  // Deterministic lock ordering avoids deadlocks across concurrent merges
+  // Lock order step 1 (see above): sorted, so concurrent merges never cross.
   for (const id of [input.sourceMediaId, input.targetMediaId].sort()) {
     await acquireMergeAdvisoryLock(trx, id);
   }
@@ -2105,7 +2175,7 @@ export async function mergeMediaInTx(
     placement = placeCatalogEntrySeason(sourceSide, targetSide);
   }
 
-  // Job rows before request rows, like an evidence check's commit: before any request is written.
+  // Lock order steps 3 and 4: job rows, then request rows, before any request is written.
   const rebaseInput: RebaseMigratedChangeRequestsInput = {
     sourceMediaId: source.id,
     sourceBaseline: source.baseline,
@@ -2115,7 +2185,7 @@ export async function mergeMediaInTx(
     actorUserId: input.actorUserId,
     now,
   };
-  await fenceMigratedEvidenceChecksInTx(trx, rebaseInput);
+  const checksHeldElsewhere = await fenceMigratedEvidenceChecksInTx(trx, rebaseInput);
 
   // 1. Mark source redirected to canonicalTarget and flatten any chains pointing to source
   await trx
@@ -2458,7 +2528,11 @@ export async function mergeMediaInTx(
     }
   }
 
-  const migratedChangeRequestCount = await rebaseMigratedChangeRequestsInTx(trx, rebaseInput);
+  const migratedChangeRequestCount = await rebaseMigratedChangeRequestsInTx(
+    trx,
+    rebaseInput,
+    checksHeldElsewhere,
+  );
 
   await trx
     .updateTable("change_requests")

@@ -794,6 +794,145 @@ describe("Merging a Douban entry for a season still airing (#211, #213)", () => 
     expect(variant.variant_id).not.toBe(sourceVariant!.id);
   });
 
+  test("a pending evidence check can't be claimed while the merge rewrites its request, so its commit can't deadlock the merge (#229)", async () => {
+    const { db, parentId, orphanId } = await setup(RUNNING_MAN_SPECIAL);
+    const submitter = await ensureReviewAgentUser(db);
+    // Both media have a 腾讯 原声 variant: the merge remaps the request onto the target's, taking
+    // its row, before it rewrites the request's segments and queues its check.
+    const variants = await db
+      .insertInto("variants")
+      .values([
+        { media_id: orphanId, platform: "tencent", description: "原声" },
+        { media_id: parentId, platform: "tencent", description: "原声" },
+      ])
+      .returning(["id", "media_id"])
+      .execute();
+    const sourceVariantId = variants.find((v) => v.media_id === orphanId)!.id;
+    const tencent = await insertChangeRequest(db, {
+      mediaId: orphanId,
+      submitterUserId: submitter,
+      status: "pending_evidence",
+      namespace: "tencent",
+      nativeId: "mzc00200pending",
+      targetExternalKey: "douban:38993119",
+      segments: [
+        { season: 1, episodeStart: 1, episodeEnd: 8, targetEpisodeStart: 1, baseline: "douban" },
+      ],
+    });
+    await db
+      .updateTable("change_requests")
+      .set({ variant_id: sourceVariantId })
+      .where("id", "=", tencent)
+      .execute();
+    // A revision row on the source variant: the merge remaps it right after the request's variant.
+    // Holding it pauses the merge at that point, its request row already taken.
+    const parentAssociation = await db
+      .selectFrom("associations")
+      .select("id")
+      .where("media_id", "=", parentId)
+      .executeTakeFirstOrThrow();
+    const revision = await db
+      .insertInto("association_revisions")
+      .values({
+        association_id: parentAssociation.id,
+        revision_number: 99,
+        variant_id: sourceVariantId,
+        status: "confirmed",
+        segments: JSON.stringify([]),
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    // Not leased yet when the merge starts: the check is still waiting in the queue.
+    await enqueueJob(db, {
+      jobType: EVIDENCE_CHECK_JOB_TYPE,
+      payload: { changeRequestId: tencent },
+      dedupeKey: `${EVIDENCE_CHECK_JOB_TYPE}:${tencent}`,
+      runAfter: new Date("2026-11-30T11:00:00Z"),
+    });
+
+    const waitForLockWaits = async (trx: typeof db, count: number) => {
+      for (let i = 0; ; i += 1) {
+        // pg_stat_activity is read once per transaction unless its snapshot is cleared.
+        await sql`select pg_stat_clear_snapshot()`.execute(trx);
+        const { rows } = await sql<{ waiting: number }>`
+          select count(*)::int as waiting from pg_stat_activity
+          where datname = current_database() and wait_event_type = 'Lock'`.execute(trx);
+        if (rows[0]!.waiting >= count) return;
+        if (i > 200) throw new Error(`fewer than ${count} sessions ever waited on a lock`);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+    };
+
+    const running: { merge?: Promise<unknown>; commits: Promise<unknown>[]; claimed: unknown[] } = {
+      commits: [],
+      claimed: [],
+    };
+    await db.transaction().execute(async (blocker) => {
+      await blocker
+        .selectFrom("association_revisions")
+        .select("id")
+        .where("id", "=", revision.id)
+        .forUpdate()
+        .execute();
+      running.merge = mergeMedia(db, {
+        sourceMediaId: orphanId,
+        targetMediaId: parentId,
+        actorUserId: null,
+        now: new Date("2026-11-30T11:42:00Z"),
+      });
+      await waitForLockWaits(blocker, 1);
+
+      // A worker polls the queue mid-merge.
+      const claimed = await claimDueJobs(db, {
+        now: new Date("2026-11-30T11:41:00Z"),
+        batchSize: 1,
+        leaseDurationMs: 5 * 60_000,
+        jobTypes: [EVIDENCE_CHECK_JOB_TYPE],
+      });
+      running.claimed = claimed;
+      // Had it got the check, its commit holds the job row and waits on the request row, as an
+      // evidence check's does; the merge then waits on the job row to queue the check again.
+      running.commits = claimed.map((job) =>
+        completeJobWithFencing(db, {
+          jobId: job.id,
+          leaseGeneration: job.leaseGeneration,
+          result: { decision: "approved" },
+          now: new Date("2026-11-30T11:41:30Z"),
+          onCommit: async (trx) => {
+            await trx
+              .selectFrom("change_requests")
+              .select("id")
+              .where("id", "=", tencent)
+              .forUpdate()
+              .execute();
+          },
+        }),
+      );
+      await waitForLockWaits(blocker, 1 + running.commits.length);
+    });
+
+    const settled = await Promise.allSettled([running.merge!, ...running.commits]);
+    expect(settled.filter((s) => s.status === "rejected")).toEqual([]);
+    // The merge held the check: the worker skipped it.
+    expect(running.claimed).toEqual([]);
+
+    const after = await readChangeRequest(db, tencent);
+    expect(after.media_id).toBe(parentId);
+    expect(after.status).toBe("pending_evidence");
+    expect(after.segments).toMatchObject([{ season: 7, baseline: "tmdb" }]);
+    // One check, still queued, runs on the moved request.
+    expect(await activeEvidenceChecks(db, tencent)).toEqual([
+      { payload: { changeRequestId: tencent }, status: "pending" },
+    ]);
+    const [job] = await claimDueJobs(db, {
+      now: new Date("2026-11-30T11:43:00Z"),
+      batchSize: 1,
+      leaseDurationMs: 5 * 60_000,
+      jobTypes: [EVIDENCE_CHECK_JOB_TYPE],
+    });
+    expect(job).toMatchObject({ status: "leased", attempts: 1 });
+  });
+
   test("an evidence check running when the merge moves its request can't commit its result", async () => {
     const { db, parentId, orphanId } = await setup(RUNNING_MAN_SPECIAL);
     const submitter = await ensureReviewAgentUser(db);
