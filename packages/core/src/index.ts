@@ -332,6 +332,7 @@ export {
   type BatchMediaQueryErrorCode,
   type BatchMediaQueryInput,
   type BatchMediaQueryResult,
+  type MediaIdResolution,
   type MediaQueryItem,
   type QueryMediaByKeyResult,
   type ReadMediaOptions,
