@@ -1,7 +1,9 @@
 import {
   areMediaSnapshotsCompatibleForAutoMerge,
   catalogEntrySeasonInTarget,
+  enqueuePendingEvidenceChecks,
   ensureReviewAgentUser,
+  EVIDENCE_CHECK_JOB_TYPE,
   mergeMedia,
   MediaSyncError,
   placeCatalogEntrySeason,
@@ -358,6 +360,8 @@ async function insertChangeRequest(
       baseline: "douban" | "tmdb";
     }>;
     conflictReason?: string;
+    evidence?: Record<string, unknown>;
+    createdAt?: Date;
   },
 ) {
   const row = await db
@@ -373,8 +377,9 @@ async function insertChangeRequest(
       segments: JSON.stringify(
         input.segments.map((s) => ({ ...s, nonLinear: false, needsReview: false })),
       ),
-      evidence: JSON.stringify({ gate: { conflicts: [] } }),
+      evidence: JSON.stringify(input.evidence ?? { gate: { conflicts: [] } }),
       conflict_reason: input.conflictReason ?? null,
+      ...(input.createdAt ? { created_at: input.createdAt } : {}),
       updated_at: new Date("2026-11-29T00:00:00Z"),
     })
     .returning("id")
@@ -382,10 +387,28 @@ async function insertChangeRequest(
   return row.id;
 }
 
+async function activeEvidenceChecks(db: Db, changeRequestId: string) {
+  return db
+    .selectFrom("background_jobs")
+    .select(["payload", "status"])
+    .where("job_type", "=", EVIDENCE_CHECK_JOB_TYPE)
+    .where("dedupe_key", "=", `${EVIDENCE_CHECK_JOB_TYPE}:${changeRequestId}`)
+    .where("status", "in", ["pending", "leased"])
+    .execute();
+}
+
+// What a Douban evidence check cached on a request: the entry's own season 1, no TMDB id.
+const DOUBAN_CATALOG = {
+  namespace: "douban",
+  canonicalId: "38993119",
+  mediaType: "tv",
+  seasons: [{ season: 1, episodeCount: 8 }],
+};
+
 async function readChangeRequest(db: Db, id: string) {
   return db
     .selectFrom("change_requests")
-    .select(["media_id", "segments", "evidence", "updated_at"])
+    .select(["media_id", "status", "segments", "evidence", "conflict_reason", "updated_at"])
     .where("id", "=", id)
     .executeTakeFirstOrThrow();
 }
@@ -559,6 +582,9 @@ describe("Merging a Douban entry for a season still airing (#211, #213)", () => 
       targetExternalKey: "douban:38993119",
       segments: [...youkuSegments],
       conflictReason: "target_episode_start_mismatch",
+      evidence: { gate: { conflicts: [] }, catalog: DOUBAN_CATALOG },
+      // Older than the evidence deadline: the requeued check gets a deadline of its own.
+      createdAt: new Date("2026-11-01T00:00:00Z"),
     });
     const pending = await insertChangeRequest(db, {
       mediaId: orphanId,
@@ -595,6 +621,7 @@ describe("Merging a Douban entry for a season still airing (#211, #213)", () => 
       ],
     });
     const parentBefore = await readChangeRequest(db, parentOwn);
+    const pendingJobsBefore = await activeEvidenceChecks(db, pending);
 
     const result = await mergeMedia(db, {
       sourceMediaId: orphanId,
@@ -626,9 +653,19 @@ describe("Merging a Douban entry for a season still airing (#211, #213)", () => 
         needsReview: false,
       },
     ]);
+    // Its cached catalog was the Douban entry's: it is checked again against the target's.
+    expect(youkuAfter.status).toBe("pending_evidence");
+    expect(youkuAfter.conflict_reason).toBeNull();
+    expect(youkuAfter.evidence).not.toHaveProperty("catalog");
+    expect(await activeEvidenceChecks(db, youku)).toEqual([
+      { payload: { changeRequestId: youku }, status: "pending" },
+    ]);
     expect(youkuAfter.evidence).toMatchObject({
       gate: { conflicts: [] },
+      evidenceRequeuedAt: "2026-11-30T11:42:00.000Z",
       mediaMerge: {
+        evidenceRechecked: true,
+        previousStatus: "needs_review",
         sourceMediaId: orphanId,
         targetMediaId: parentId,
         mergedAt: "2026-11-30T11:42:00.000Z",
@@ -644,9 +681,13 @@ describe("Merging a Douban entry for a season still airing (#211, #213)", () => 
         })),
       },
     });
-    expect((await readChangeRequest(db, pending)).segments).toMatchObject([
+    const pendingAfter = await readChangeRequest(db, pending);
+    expect(pendingAfter.segments).toMatchObject([
       { season: 7, baseline: "tmdb", episodeEnd: null },
     ]);
+    // Its check hasn't run yet; when it does, it reads the target's catalog.
+    expect(pendingAfter.status).toBe("pending_evidence");
+    expect(await activeEvidenceChecks(db, pending)).toEqual(pendingJobsBefore);
 
     // A decided request keeps the coordinates it was decided on.
     const decidedAfter = await readChangeRequest(db, decided);
@@ -655,6 +696,59 @@ describe("Merging a Douban entry for a season still airing (#211, #213)", () => 
     expect(decidedAfter.evidence).not.toHaveProperty("mediaMerge");
 
     expect(await readChangeRequest(db, parentOwn)).toEqual(parentBefore);
+
+    // The sweep leaves the requeued check alone although the request is weeks old.
+    await enqueuePendingEvidenceChecks(db, { now: new Date("2026-11-30T12:00:00Z") });
+    expect((await readChangeRequest(db, youku)).status).toBe("pending_evidence");
+  });
+
+  test("a same-baseline target still moves requests when the entry lands on another season", async () => {
+    const { db, parentId, orphanId, orphanDouban } = await setup(RUNNING_MAN_SPECIAL);
+    // The parent is itself in Douban coordinates: both sides share the baseline, not the season.
+    await db.updateTable("media").set({ baseline: "douban" }).where("id", "=", parentId).execute();
+    const submitter = await ensureReviewAgentUser(db);
+    const youku = await insertChangeRequest(db, {
+      mediaId: orphanId,
+      submitterUserId: submitter,
+      status: "needs_review",
+      namespace: "youku",
+      nativeId: "cdbf205f0dfd463da835",
+      targetExternalKey: "douban:38993119",
+      segments: [
+        { season: 1, episodeStart: 1, episodeEnd: 8, targetEpisodeStart: 1, baseline: "douban" },
+      ],
+      evidence: { catalog: DOUBAN_CATALOG },
+    });
+
+    const result = await mergeMedia(db, {
+      sourceMediaId: orphanId,
+      targetMediaId: parentId,
+      actorUserId: null,
+      now: new Date("2026-11-30T11:42:00Z"),
+    });
+    expect(result).toMatchObject({ reassignedSeason: 7, migratedChangeRequestCount: 1 });
+    expect(await mergedSegments(db, orphanDouban)).toMatchObject([
+      { season: 7, baseline: "douban" },
+    ]);
+
+    const after = await readChangeRequest(db, youku);
+    expect(after.media_id).toBe(parentId);
+    expect(after.segments).toMatchObject([{ season: 7, baseline: "douban", episodeEnd: 8 }]);
+    expect(after.status).toBe("pending_evidence");
+    expect(after.evidence).not.toHaveProperty("catalog");
+    expect(after.evidence).toMatchObject({
+      mediaMerge: {
+        sourceBaseline: "douban",
+        targetBaseline: "douban",
+        seasonReassigned: true,
+        season: 7,
+        previousSegments: [{ season: 1, baseline: "douban" }],
+      },
+    });
+    expect((after.evidence as { mediaMerge: { note: string } }).mediaMerge.note).toContain(
+      "same douban baseline",
+    );
+    expect(await activeEvidenceChecks(db, youku)).toHaveLength(1);
   });
 
   test("when the entry can't be placed, moved requests say they are in its own season 1 (#213)", async () => {
@@ -670,6 +764,7 @@ describe("Merging a Douban entry for a season still airing (#211, #213)", () => 
       segments: [
         { season: 1, episodeStart: 1, episodeEnd: 4, targetEpisodeStart: 4, baseline: "douban" },
       ],
+      evidence: { catalog: DOUBAN_CATALOG },
     });
 
     const result = await mergeMedia(db, {
@@ -682,7 +777,11 @@ describe("Merging a Douban entry for a season still airing (#211, #213)", () => 
     const after = await readChangeRequest(db, youku);
     expect(after.media_id).toBe(parentId);
     expect(after.segments).toMatchObject([{ season: 1, baseline: "douban" }]);
+    // Still in the entry's coordinates, so the entry's catalog still describes it.
+    expect(after.status).toBe("needs_review");
+    expect(await activeEvidenceChecks(db, youku)).toEqual([]);
     expect(after.evidence).toMatchObject({
+      catalog: DOUBAN_CATALOG,
       mediaMerge: {
         sourceMediaId: orphanId,
         targetMediaId: parentId,

@@ -61,7 +61,7 @@ import {
 } from "./demands.ts";
 import { backfillMissingExternalIdsInTx } from "./external-ids.ts";
 export { backfillMissingExternalIdsInTx } from "./external-ids.ts";
-import { enqueueJob } from "./jobs.ts";
+import { enqueueJob, EVIDENCE_CHECK_JOB_TYPE } from "./jobs.ts";
 import { MAX_LEAD_VARIANT_DESCRIPTION_LENGTH } from "./leads.ts";
 import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
 import type { OutboundClient } from "./outbound.ts";
@@ -70,7 +70,7 @@ import { type TmdbGateway, type TmdbGatewayConfig, type TmdbMediaFetchResult } f
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export const EVIDENCE_CHECK_JOB_TYPE = "evidence_check";
+export { EVIDENCE_CHECK_JOB_TYPE };
 export const TIER1_MANUAL_REVIEW_REASON = "adapter_tier_1_manual_review";
 
 export type AssociationNamespace = AssociationNamespaceRow;

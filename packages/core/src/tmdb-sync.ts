@@ -37,7 +37,12 @@ import {
   verifyAutoMergeEligibilityInTx,
   type CatalogEntrySeasonPlacement,
 } from "./duplicate-merge-policy.ts";
-import { enqueueJob, type BackgroundJob, type JobHandler } from "./jobs.ts";
+import {
+  enqueueJob,
+  EVIDENCE_CHECK_JOB_TYPE,
+  type BackgroundJob,
+  type JobHandler,
+} from "./jobs.ts";
 import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
 import type { OutboundClient } from "./outbound.ts";
 import {
@@ -1798,6 +1803,12 @@ async function coalesceMediaDemandsInTx(
  * segments move with it (#213); when it doesn't, they keep the source's coordinates and say so in
  * `evidence.mediaMerge`, so nobody reads them as the target's season 1. Runs before the requests
  * are moved, so requests that already belonged to the target are untouched.
+ *
+ * A same-baseline target (two Douban entries) still moves them when the placement is another
+ * season: a shared baseline is not a shared season. A `needs_review` request whose segments moved
+ * goes back to `pending_evidence` with a fresh evidence check: its cached catalog evidence is the
+ * merged entry's (its seasons, its namespace), and the review agent must judge the new segments
+ * against the target's catalog, which the check fetches from the request's media.
  */
 async function rebaseMigratedChangeRequestsInTx(
   trx: Transaction<Database>,
@@ -1812,16 +1823,15 @@ async function rebaseMigratedChangeRequestsInTx(
   },
 ): Promise<number> {
   const { sourceBaseline, targetBaseline, placement } = input;
-  if (
-    (sourceBaseline !== "douban" && sourceBaseline !== "bangumi") ||
-    sourceBaseline === targetBaseline
-  ) {
+  if (sourceBaseline !== "douban" && sourceBaseline !== "bangumi") return 0;
+  if (sourceBaseline === targetBaseline && (placement === null || placement.season === 1)) {
+    // Same baseline and the same season: the requests' coordinates are already the target's.
     return 0;
   }
 
   const requests = await trx
     .selectFrom("change_requests")
-    .select(["id", "segments", "evidence"])
+    .select(["id", "status", "segments", "evidence"])
     .where("media_id", "=", input.sourceMediaId)
     .where("status", "in", ["pending_evidence", "needs_review"])
     .forUpdate()
@@ -1836,6 +1846,7 @@ async function rebaseMigratedChangeRequestsInTx(
       placement && targetBaseline
         ? rebaseCatalogEntrySegments(segments, sourceBaseline, placement.season, targetBaseline)
         : null;
+    const recheckEvidence = rebased !== null && request.status === "needs_review";
     const mediaMerge: JsonObject = {
       sourceMediaId: input.sourceMediaId,
       targetMediaId: input.targetMediaId,
@@ -1849,22 +1860,48 @@ async function rebaseMigratedChangeRequestsInTx(
             season: placement.season,
             rule: placement.rule,
             previousSegments: segments,
-            note: `Segments moved from the merged ${sourceBaseline} entry's own season 1 onto season ${placement.season} of the target's ${targetBaseline} baseline.`,
+            note:
+              sourceBaseline === targetBaseline
+                ? `Segments moved from the merged ${sourceBaseline} entry's own season 1 onto season ${placement.season} of the target, which uses the same ${targetBaseline} baseline: the shared baseline does not make the entry the target's season 1.`
+                : `Segments moved from the merged ${sourceBaseline} entry's own season 1 onto season ${placement.season} of the target's ${targetBaseline} baseline.`,
+            ...(recheckEvidence
+              ? {
+                  evidenceRechecked: true,
+                  previousStatus: request.status,
+                }
+              : {}),
           }
         : {
             note: `Segments are still in the merged ${sourceBaseline} entry's own coordinates (its season 1), not the target's season 1: the merge could not place that entry on a target season.`,
           }),
     };
 
+    // The merged entry's catalog evidence no longer describes the request's coordinates.
+    const { catalog: _staleCatalog, ...keptEvidence } = request.evidence ?? {};
+    const evidence: JsonObject = recheckEvidence
+      ? { ...keptEvidence, mediaMerge, evidenceRequeuedAt: input.now.toISOString() }
+      : { ...request.evidence, mediaMerge };
+
     await trx
       .updateTable("change_requests")
       .set({
         ...(rebased ? { segments: JSON.stringify(rebased) } : {}),
-        evidence: JSON.stringify({ ...request.evidence, mediaMerge }),
+        ...(recheckEvidence
+          ? { status: "pending_evidence", conflict_reason: null, decision_reason: null }
+          : {}),
+        evidence: JSON.stringify(evidence),
         updated_at: input.now,
       })
       .where("id", "=", request.id)
       .execute();
+    if (recheckEvidence) {
+      await enqueueJob(trx, {
+        jobType: EVIDENCE_CHECK_JOB_TYPE,
+        payload: { changeRequestId: request.id },
+        dedupeKey: `${EVIDENCE_CHECK_JOB_TYPE}:${request.id}`,
+        runAfter: input.now,
+      });
+    }
     count += 1;
   }
   return count;
