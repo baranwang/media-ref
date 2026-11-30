@@ -1229,6 +1229,24 @@ describe("Exploration agent: discover → judge → gate", () => {
     expect(checks).toHaveLength(platformCount);
   });
 
+  test("a turn without a tool call is nudged to conclude instead of ending the job as transient", async () => {
+    const invokeModel = (request: ModelInvocationRequest): ModelInvocationResponse =>
+      request.messages.at(-1)?.content.includes("You stopped before concluding")
+        ? markAllNotFound(request)
+        : { content: "I will look further.", toolCalls: [], model: "test-model" };
+    const { testDb, outbound, explore } = await setup({ kan360Rows: [] }, invokeModel);
+
+    await explore();
+
+    expect(outbound.modelRequests).toHaveLength(2);
+    expect(outbound.modelRequests[1]!.tools?.map((t) => t.name)).toEqual([
+      "submit_mapping",
+      "mark_not_found",
+    ]);
+    const checks = await testDb.readDb.selectFrom("platform_checks").select("platform").execute();
+    expect(checks).toHaveLength(platformCount);
+  });
+
   test("a slow search cannot eat the wrap-up reserve: it is cut off and the session concludes", async () => {
     const invokeModel = (request: ModelInvocationRequest): ModelInvocationResponse => {
       if (request.tools?.some((t) => t.name === "web_search")) {
