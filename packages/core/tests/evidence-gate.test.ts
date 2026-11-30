@@ -1881,3 +1881,87 @@ describe("Evidence Gate Step 2: extras between feature episodes", () => {
     );
   });
 });
+
+describe("Evidence Gate: a film in a genre channel (#227)", () => {
+  // 徒手攀岩 (Free Solo, 2018): Bilibili files it under 纪录片 (type 3), one 100-minute entry.
+  const freeSolo: CatalogEvidence = {
+    namespace: "tmdb",
+    canonicalId: "movie:515042",
+    mediaType: "movie",
+    title: "徒手攀岩",
+    originalTitle: "Free Solo",
+    year: 2018,
+    seasons: [],
+    externalIds: { tmdb: "movie:515042" },
+  };
+  const film = (overrides: Partial<CollectionInfo> = {}): CollectionInfo => ({
+    namespace: "bilibili",
+    canonicalId: "ss48252",
+    title: "徒手攀岩",
+    year: 2018,
+    mediaType: "tv",
+    mediaTypeFromGenre: true,
+    featureEpisodeCount: 1,
+    featureEpisodes: [{ index: 1, title: "1", durationSeconds: 6005 }],
+    ...overrides,
+  });
+  const codes = (collection: CollectionInfo) =>
+    evaluateEvidenceGateStep1(freeSolo, collection).conflicts.map((c) => c.code);
+
+  test("one feature-length entry, tv only by its channel: a conflict the review agent may weigh", () => {
+    expect(codes(film())).toEqual(["media_type_genre_channel"]);
+    // 萤火之森 runs 45 minutes.
+    expect(codes(film({ featureEpisodes: [{ index: 1, durationSeconds: 2699 }] }))).toEqual([
+      "media_type_genre_channel",
+    ]);
+  });
+
+  test.each([
+    {
+      name: "the platform itself calls it a series",
+      collection: film({ mediaTypeFromGenre: undefined }),
+    },
+    {
+      name: "a documentary series of several episodes",
+      collection: film({
+        featureEpisodeCount: 3,
+        featureEpisodes: [1, 2, 3].map((index) => ({ index, durationSeconds: 3000 })),
+      }),
+    },
+    {
+      // Tencent lists only a chaptered collection's first chapter and leaves the total unknown.
+      name: "one listed entry of an unknown total",
+      collection: film({ featureEpisodeCount: null }),
+    },
+    {
+      name: "one entry of episode length",
+      collection: film({ featureEpisodes: [{ index: 1, durationSeconds: 1500 }] }),
+    },
+    {
+      name: "one entry of unknown length",
+      collection: film({ featureEpisodes: [{ index: 1 }] }),
+    },
+    {
+      name: "a recap",
+      collection: film({ title: "徒手攀岩 总集篇" }),
+    },
+    {
+      name: "a TV edit",
+      collection: film({
+        featureEpisodes: [{ index: 1, title: "徒手攀岩 TV版", durationSeconds: 6005 }],
+      }),
+    },
+  ])("$name keeps the media_type_mismatch no review overrides", ({ collection }) => {
+    expect(codes(collection)).toContain("media_type_mismatch");
+    expect(codes(collection)).not.toContain("media_type_genre_channel");
+  });
+
+  test("a tv catalog still matches a genre channel's series", () => {
+    expect(
+      evaluateEvidenceGateStep1(
+        makeTvCatalog(),
+        makeBilibiliCollection({ mediaTypeFromGenre: true }),
+      ).fieldChecks.mediaType,
+    ).toBe("matched");
+  });
+});

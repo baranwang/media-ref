@@ -113,6 +113,8 @@ export {
   enqueueJob,
   failJobWithFencing,
   getJobById,
+  inJobPhase,
+  jobPhaseOf,
   releaseLeaseOnDispatchFailure,
   rescheduleJobWithFencing,
   type BackgroundJob,
@@ -129,6 +131,7 @@ export {
   type JobQueueMessage,
   type JobQueueSender,
   type JobStatus,
+  type JobWriteBack,
   type ReleaseLeaseOnDispatchFailureInput,
   type RescheduleJobWithFencingInput,
 } from "./jobs.ts";

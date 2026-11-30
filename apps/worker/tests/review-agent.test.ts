@@ -27,6 +27,7 @@ import {
   type ModelInvocationResponse,
   type ModelToolCall,
 } from "@media-ref/core";
+import { DOUBAN_API } from "@media-ref/core";
 import { createFakeOutboundClient, premieredOn } from "./bilibili-premiere.ts";
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
 import { afterEach, describe, expect, test } from "vite-plus/test";
@@ -39,6 +40,11 @@ import {
 
 // Review agent (ADR 0003 §1–3, §6): a change request the Evidence Gate sent to needs_review gets
 // one model session before a human sees it. Only approve and keep-for-human so far (#75).
+
+// A test key, and no pacing delays against the fake Douban.
+DOUBAN_API.apiKey = "test-douban-key";
+DOUBAN_API.minIntervalMs = 0;
+DOUBAN_API.retryDelayMs = 0;
 
 const T0 = new Date("2026-11-26T08:00:00.000Z");
 const REVIEW_AGENT_USER_ID = "system:review-agent";
@@ -3930,4 +3936,272 @@ describe("review agent: people comment, the agent verifies and replies (amendmen
       ]);
     },
   );
+});
+
+// 无悔追踪 (#226): Douban 2238727 is the 1996 series of 20 episodes; Bilibili ss23653 lists the same
+// 20 episodes as a 1995 release. Douban has no episode list, so get_catalog_season answers with
+// the season's count and year only.
+const WUHUI_KEY = "douban:2238727";
+const wuhuiSegments = (episodeEnd = 20): SegmentInput[] => [
+  { season: 1, episodeStart: 1, episodeEnd, targetEpisodeStart: 1, baseline: "douban" },
+];
+
+function wuhuiStub(request: ExternalHttpRequest): ExternalHttpResponse {
+  if (request.namespace === "douban" && new URL(request.url).pathname.endsWith("/2238727")) {
+    return jsonResponse(request.url, {
+      id: "2238727",
+      title: "无悔追踪",
+      original_title: "无悔追踪",
+      year: "1996",
+      type: "tv",
+      is_tv: true,
+      episodes_count: 20,
+    });
+  }
+  if (request.namespace === "bilibili" && request.url.includes("season_id=23653")) {
+    return jsonResponse(request.url, {
+      code: 0,
+      message: "success",
+      result: {
+        season_id: 23653,
+        title: "无悔追踪",
+        type: 5,
+        ...premieredOn("1995-01-01 00:00:00"),
+        episodes: Array.from({ length: 20 }, (_, i) => ({
+          id: 600000 + i,
+          title: String(i + 1),
+          long_title: "",
+          badge: "",
+          badge_type: 0,
+          section_type: 0,
+          duration: 2800000,
+        })),
+      },
+    });
+  }
+  return httpStub(request);
+}
+
+describe("review agent: a baseline catalog that lists no episodes (#226)", () => {
+  const handles: TestDbHandle[] = [];
+  const track = <T extends { testDb: TestDbHandle }>(ctx: T) => {
+    handles.push(ctx.testDb);
+    return ctx;
+  };
+
+  afterEach(async () => {
+    while (handles.length > 0) {
+      await handles.pop()!.cleanup();
+    }
+  });
+
+  type Call = [string, ModelToolCall["arguments"]];
+  const fetchesThen =
+    (queries: Call[], conclusion: (request: ModelInvocationRequest) => Call): ScriptedModel =>
+    (request) => {
+      const turn = turnOf(request);
+      return turn === 0 ? reply(turn, queries) : reply(turn, [conclusion(request)]);
+    };
+  const fetchesBoth: Call[] = [
+    ["get_collection", { namespace: "bilibili", id: "ss23653" }],
+    ["get_catalog_season", { season: 1 }],
+  ];
+  const explained = (request: ModelInvocationRequest) =>
+    conflictCodes(request).map((code) => ({
+      code,
+      reason: "1995 是平台的上架年份，豆瓣记作 1996 年首播；20 集、主演都一致",
+    }));
+  const approves = (request: ModelInvocationRequest): Call => [
+    "approve",
+    { reasons: explained(request) },
+  ];
+
+  const run = async (model: ScriptedModel, segments = wuhuiSegments()) => {
+    const ctx = track(await setup(model, {}, createDefaultAdapterRegistry(), {}, wuhuiStub));
+    const id = await ctx.submit("ss23653", { targetExternalKey: WUHUI_KEY, segments });
+    await ctx.drain();
+    return { ctx, cr: await ctx.changeRequest(id) };
+  };
+
+  test("无悔追踪: the season the catalog answered without episodes counts as fetched, so the approval holds", async () => {
+    const { ctx, cr } = await run(fetchesThen(fetchesBoth, approves));
+
+    expect(conflictCodes(ctx.outbound.modelRequests[0]!)).toContain("year_mismatch");
+    const replies = ctx.outbound.modelRequests[1]!.messages.filter((m) => m.role === "tool");
+    expect(JSON.parse(replies[1]!.content)).toEqual({
+      season: 1,
+      episodeCount: 20,
+      airYear: 1996,
+      live: false,
+      episodesUnavailable: true,
+    });
+    expect(cr.status).toBe("approved");
+    expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({
+      verdict: "approve",
+      fallback: null,
+    });
+  });
+
+  test("approving without get_catalog_season still does not count", async () => {
+    const { cr } = await run(fetchesThen(fetchesBoth.slice(0, 1), approves));
+    expect(cr).toMatchObject({
+      status: "rejected",
+      evidence: { reviewAgent: { concluded: "approve", fallback: "season_not_fetched: 1" } },
+    });
+  });
+
+  test("segments past the season's end still cannot be approved", async () => {
+    const { ctx, cr } = await run(fetchesThen(fetchesBoth, approves), wuhuiSegments(22));
+    expect(conflictCodes(ctx.outbound.modelRequests[0]!)).toContain("segment_episode_out_of_range");
+    expect(cr).toMatchObject({
+      status: "rejected",
+      evidence: {
+        reviewAgent: {
+          concluded: "approve",
+          fallback: expect.stringContaining("non_overridable_conflict"),
+        },
+      },
+    });
+  });
+
+  test("a model that rejects keeps the request rejected", async () => {
+    const { cr } = await run(
+      fetchesThen(fetchesBoth, () => ["reject", { opinion: "不是同一部作品" }]),
+    );
+    expect(cr).toMatchObject({
+      status: "rejected",
+      evidence: { reviewAgent: { verdict: "reject", concluded: "reject" } },
+    });
+  });
+
+  test("a correction is checked on the season the catalog answered without episodes", async () => {
+    // Submitted one position off; the correction maps all 20 episodes from position 1.
+    const { cr } = await run(
+      fetchesThen(fetchesBoth, (request) => [
+        "reject_with_correction",
+        {
+          opinion: "平台第 1 个位置就是第 1 集",
+          season: 1,
+          segments: [{ season: 1, episodeStart: 1, episodeEnd: 20, targetEpisodeStart: 1 }],
+          reasons: explained(request),
+        },
+      ]),
+      [{ season: 1, episodeStart: 1, episodeEnd: 19, targetEpisodeStart: 2, baseline: "douban" }],
+    );
+    expect(cr.status).toBe("rejected");
+    expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({
+      verdict: "reject_with_correction",
+      fallback: null,
+    });
+  });
+});
+
+// 徒手攀岩 (#227): TMDB movie 515042 (Free Solo, 2018). Bilibili files it under 纪录片 (type 3), as
+// one 100-minute entry, so its type reads tv; ss48253 is a three-part documentary series instead.
+function freeSoloStub(request: ExternalHttpRequest): ExternalHttpResponse {
+  const url = request.url;
+  if (request.namespace === "tmdb" && url.includes("/movie/515042")) {
+    return jsonResponse(url, {
+      id: 515042,
+      title: "徒手攀岩",
+      original_title: "Free Solo",
+      release_date: "2018-08-31",
+      external_ids: { imdb_id: "tt7775622" },
+    });
+  }
+  const parts = url.includes("season_id=48252") ? 1 : url.includes("season_id=48253") ? 3 : 0;
+  if (request.namespace === "bilibili" && parts > 0) {
+    return jsonResponse(url, {
+      code: 0,
+      message: "success",
+      result: {
+        season_id: parts === 1 ? 48252 : 48253,
+        title: "徒手攀岩",
+        type: 3,
+        show_season_type: 3,
+        ...premieredOn("2018-08-31 00:00:00"),
+        episodes: Array.from({ length: parts }, (_, i) => ({
+          id: 831099 + i,
+          title: String(i + 1),
+          long_title: "",
+          badge: "",
+          badge_type: 0,
+          section_type: 0,
+          duration: parts === 1 ? 6005000 : 3000000,
+        })),
+      },
+    });
+  }
+  return httpStub(request);
+}
+
+describe("review agent: a film the platform files under a genre channel (#227)", () => {
+  const handles: TestDbHandle[] = [];
+  const track = <T extends { testDb: TestDbHandle }>(ctx: T) => {
+    handles.push(ctx.testDb);
+    return ctx;
+  };
+
+  afterEach(async () => {
+    while (handles.length > 0) {
+      await handles.pop()!.cleanup();
+    }
+  });
+
+  const approvesTheFilm =
+    (nativeId: string): ScriptedModel =>
+    (request) => {
+      const turn = turnOf(request);
+      if (turn === 0) {
+        return reply(turn, [["get_collection", { namespace: "bilibili", id: nativeId }]]);
+      }
+      return reply(turn, [
+        [
+          "approve",
+          {
+            reasons: conflictCodes(request).map((code) => ({
+              code,
+              reason: "纪录片频道只说明题材；唯一正片 6005 秒，就是 2018 年的整部电影",
+            })),
+          },
+        ],
+      ]);
+    };
+
+  const run = async (nativeId: string) => {
+    const ctx = track(
+      await setup(approvesTheFilm(nativeId), {}, createDefaultAdapterRegistry(), {}, freeSoloStub),
+    );
+    const id = await ctx.submit(nativeId, {
+      targetExternalKey: "tmdb:movie:515042",
+      segments: [],
+    });
+    await ctx.drain();
+    return { ctx, cr: await ctx.changeRequest(id) };
+  };
+
+  test("徒手攀岩: one feature-length entry in 纪录片 is a conflict the model may explain, so its approval holds", async () => {
+    const { ctx, cr } = await run("ss48252");
+    expect(conflictCodes(ctx.outbound.modelRequests[0]!)).toEqual(["media_type_genre_channel"]);
+    expect(cr.status).toBe("approved");
+    expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({
+      verdict: "approve",
+      fallback: null,
+    });
+  });
+
+  test("a documentary series of three episodes against the film stays a media_type_mismatch no approval overrides", async () => {
+    const { ctx, cr } = await run("ss48253");
+    expect(conflictCodes(ctx.outbound.modelRequests[0]!)).toContain("media_type_mismatch");
+    expect(cr).toMatchObject({
+      status: "rejected",
+      evidence: {
+        reviewAgent: {
+          verdict: "reject",
+          concluded: "approve",
+          fallback: expect.stringContaining("non_overridable_conflict: media_type_mismatch"),
+        },
+      },
+    });
+  });
 });

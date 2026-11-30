@@ -265,6 +265,15 @@ function parseDurationSeconds(raw: unknown): number | null {
   return null;
 }
 
+/** 纪录片, 动漫 and 儿童 hold films as well as series: their tv names the channel, not the form. */
+const IQIYI_GENRE_CHANNELS: ReadonlySet<number> = new Set([3, 4, 15]);
+
+function isIqiyiGenreChannel(rawChannelId: unknown): boolean {
+  const channelId =
+    typeof rawChannelId === "number" ? rawChannelId : parsePositiveInt(rawChannelId);
+  return channelId !== null && IQIYI_GENRE_CHANNELS.has(channelId);
+}
+
 function mapIqiyiMediaType(rawChannelId: unknown): MediaType | null {
   const channelId =
     typeof rawChannelId === "number" ? rawChannelId : parsePositiveInt(rawChannelId);
@@ -997,6 +1006,7 @@ async function fetchAlbumCollection(
       ...(aliases.length > 0 ? { aliases } : {}),
       year,
       mediaType,
+      ...(isIqiyiGenreChannel(data.channelId) ? { mediaTypeFromGenre: true } : {}),
       featureEpisodeCount,
       featureEpisodes,
     },
@@ -1102,6 +1112,7 @@ async function fetchMovieVideoCollection(
       ...(aliases.length > 0 ? { aliases } : {}),
       year,
       mediaType,
+      ...(isIqiyiGenreChannel(data.channelId) ? { mediaTypeFromGenre: true } : {}),
       featureEpisodeCount,
       featureEpisodes,
     },

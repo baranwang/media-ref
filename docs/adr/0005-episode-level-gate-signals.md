@@ -2,6 +2,16 @@
 
 状态：草案（2026-11-28）
 
+## 2026-12-01 修订：题材频道里的电影（#227）
+
+爱奇艺纪录片、动漫、儿童频道，哔哩哔哩番剧、纪录片、国创，优酷动漫、纪录片、少儿，腾讯和芒果 TV 的动漫、纪录片，都把电影和剧集放在一起。adapter 只能从频道推出 tv，这个 tv 说的是题材，不是形态。原来证据门把它对 TMDB 电影一律判 `media_type_mismatch`，模型核实了也不能推翻，柯南、龙珠剧场版和徒手攀岩这类正确的电影映射全被驳回。平台本身没有可靠的电影标记（哔哩哔哩纪录片电影的 `show_season_type` 也是 3），所以不在 adapter 里改判类型，只标明来源：
+
+- adapter 在类型来自题材频道时记 `mediaTypeFromGenre`。平台明说「电影」「电视剧」「综艺」的不记。
+- 目录是电影、合集只因题材频道才是 tv，并且只有一条正片、片长至少 40 分钟、标题里没有总集篇、特别篇、TV 版这类标记时，第一步改报 `media_type_genre_channel`。它可以由审核 agent 写理由推翻，但证据门不会自动放行。
+- 其余情况照旧是 `media_type_mismatch`，不能推翻：多集的动漫或纪录片剧集、片长不够或不知道片长的单条、平台明说是剧集的、总集篇和 TV 版。
+
+这里用了片长，和第 3b 节「不用片长判断类型」不冲突：片长不决定类型，只决定这条冲突交不交给审核 agent。
+
 ## 2026-11-29 修订：额外内容让位置跳过时，按首尾条目核对
 
 生产库 2026-11-29：探索 agent 在平台上的提交里，同一季拆成多段的有 21 条，每条都确实要拆（中章、特别篇、番外 MV 夹在正片中间，或一条合了两集）。第二步只认连续位置，20 条进了审核 agent。现在第二步在报 `target_episode_start_mismatch`、`segment_episode_count_mismatch` 之前先核对（`unmappedPositionsAreExtras`），全部满足就不报这两个：
@@ -35,7 +45,7 @@
 
 第二步核对段：季存在，段起始集的播出年与合集年份严格相等，集号不越界，线性段的平台位置从 1 起连续，总条数与段的集数一致。季覆盖（`seasonCoverageConflict`）只检查非线性段和只覆盖一季开头的线性段，用分集副标题和「第N期上/下」核实是否播到了大结局，或者有没有超出前缀。
 
-两步任何一项对不上都会标成 `needs_review`，由审核 agent 判定（[ADR 0003](0003-review-agent.md)）。`shared_id_conflict`、`media_type_mismatch`、`segment_episode_out_of_range` 和 `segment_season_not_found` 不能推翻。片名、年份和集数冲突只要模型逐条写了理由，代码就会放行，不另外要求证据。
+两步任何一项对不上都会标成 `needs_review`，由审核 agent 判定（[ADR 0003](0003-review-agent.md)）。`shared_id_conflict`、`media_type_mismatch`、`segment_episode_out_of_range` 和 `segment_season_not_found` 不能推翻（题材频道里的电影另报可推翻的 `media_type_genre_channel`，见 2026-12-01 修订）。片名、年份和集数冲突只要模型逐条写了理由，代码就会放行，不另外要求证据。
 
 ### 现在的准确度
 

@@ -112,7 +112,9 @@
 
 - 证据门的冲突里没有第 1 节列出的那些；
 - 本次会话里实际调用过 `get_collection`（这个合集）和 `get_catalog_season`（提交涉及的每一季），
-  不能只凭变更单上已有的证据；
+  不能只凭变更单上已有的证据。TMDB 基准要拿到这一季的分集；豆瓣、Bangumi 基准的目录没有分集，
+  `get_catalog_season` 回 `episodesUnavailable: true`，这次调用就算取过这一季（#226），
+  后面的季覆盖和平台位置检查照常按集数做；
 - 每个冲突码都有一条理由，例如「平台多出的 4 条是中章、终章上下、特别篇，TMDB 放在第 0 季」。
   理由存进 `evidence.reviewAgent`。
 
