@@ -160,18 +160,63 @@ function toDate(value: unknown): Date {
 interface SeasonPlacementSide {
   baseline: BaselineSource | null;
   seasons: readonly SeasonSnapshot[];
+  /** The source's title: a season it names (「第二季」) is needed to place split parts. */
+  title?: string | null;
+}
+
+const SMALL_NUMERAL_REGEX = /^([一二三四五六七八九])?(十)?([一二三四五六七八九])?$/u;
+const CN_DIGITS = "一二三四五六七八九";
+
+/** 1–99 in Arabic or Chinese numerals (「二」「十一」「二十三」); null otherwise. */
+function parseSmallNumeral(raw: string): number | null {
+  if (/^\d{1,2}$/.test(raw)) return Number(raw);
+  const m = SMALL_NUMERAL_REGEX.exec(raw);
+  if (!raw || !m) return null;
+  const [, tens, ten, ones] = m;
+  const digit = (c: string | undefined) => (c ? CN_DIGITS.indexOf(c) + 1 : 0);
+  if (!ten) return tens && !ones ? digit(tens) : null;
+  return (tens ? digit(tens) : 1) * 10 + digit(ones);
+}
+
+/** The season a title names: 「一年一度喜剧大赛 第二季」 → 2, 「Example Season 3」 → 3. */
+export function titleSeasonNumber(title: string | null | undefined): number | null {
+  if (!title) return null;
+  const cn = /第\s*([0-9一二三四五六七八九十]{1,3})\s*季/u.exec(title);
+  if (cn) return parseSmallNumeral(cn[1]!);
+  const en = /\bseason\s*(\d{1,2})\b/iu.exec(title);
+  return en ? Number(en[1]) : null;
 }
 
 /**
  * How a catalog entry's own season 1 found its season in the target: the same air year and
- * episode count (#201), the only same-year season while it is still airing (#211), or a season a
- * reviewer named on `MergeMedia` (#211).
+ * episode count (#201), the only same-year season while it is still airing (#211), the only
+ * same-year season whose count is the entry's split into parts (#225), or a season a reviewer
+ * named on `MergeMedia` (#211).
  */
-export type CatalogEntrySeasonRule = "same_year_and_count" | "airing_same_year" | "requested";
+export type CatalogEntrySeasonRule =
+  | "same_year_and_count"
+  | "airing_same_year"
+  | "split_episodes"
+  | "requested";
 
 export interface CatalogEntrySeasonPlacement {
   season: number;
   rule: CatalogEntrySeasonRule;
+  /** `split_episodes`: the entry's own episode count, to tell segments covering it all apart. */
+  entryEpisodes?: number;
+}
+
+/** Below this an episode count is too small for a multiple of it to say anything. */
+const MIN_SPLIT_ENTRY_EPISODES = 4;
+
+/**
+ * Whether a TMDB season's episode count is a catalog entry's count with each episode split into
+ * parts: 「一年一度喜剧大赛 第二季」 lists 12 期 on Douban and 23 上/下 parts on TMDB (#225). That is
+ * an integer multiple of the entry's count, or about twice it (±1, for one episode left whole).
+ */
+export function isSplitEpisodeCount(entryCount: number, tmdbCount: number): boolean {
+  if (entryCount < MIN_SPLIT_ENTRY_EPISODES || tmdbCount <= entryCount) return false;
+  return tmdbCount % entryCount === 0 || Math.abs(tmdbCount - 2 * entryCount) <= 1;
 }
 
 /**
@@ -195,10 +240,15 @@ function catalogEntryOwnSeason(
  * - the only regular season with the same air year and episode count (「权力的游戏 第三季」 → S3);
  * - failing that, the only regular season with the same air year at all, when TMDB lists fewer
  *   episodes than the entry: a season still airing (「奔跑吧·大湾区篇」, 8 on Douban, 3 aired on
- *   TMDB → 特别篇 S7).
+ *   TMDB → 特别篇 S7);
+ * - failing that, the same-year regular season the entry's title names, when its count is the
+ *   entry's episodes split into parts (「一年一度喜剧大赛 第二季」, 12 期 on Douban, 23 上/下 on
+ *   TMDB → S2). Its positions no longer line up one to one, so the entry covers that whole season
+ *   without positions.
  *
- * Season 0 never matches, and two same-year regular seasons that the episode count can't tell
- * apart place nothing: a wrong season is worse than a flagged one.
+ * Season 0 never matches, a show from another year never matches, and two same-year regular
+ * seasons that the episode count can't tell apart place nothing: a wrong season is worse than a
+ * flagged one.
  */
 export function placeCatalogEntrySeason(
   source: SeasonPlacementSide,
@@ -209,8 +259,17 @@ export function placeCatalogEntrySeason(
   const sameYear = target.seasons.filter((s) => s.season > 0 && s.airYear === only.airYear);
   const exact = sameYear.filter((s) => s.episodeCount === only.episodeCount);
   if (exact.length === 1) return { season: exact[0]!.season, rule: "same_year_and_count" };
-  if (exact.length === 0 && sameYear.length === 1 && sameYear[0]!.episodeCount < only.episodeCount)
+  if (exact.length > 0) return null;
+  if (sameYear.length === 1 && sameYear[0]!.episodeCount < only.episodeCount)
     return { season: sameYear[0]!.season, rule: "airing_same_year" };
+  // A count alone can't tell parts from cours TMDB folded into one season (「咒术回战」 24 on
+  // Douban, 47 in TMDB S1): the entry must also name that season.
+  const named = titleSeasonNumber(source.title);
+  const split = sameYear.find(
+    (s) => s.season === named && isSplitEpisodeCount(only.episodeCount, s.episodeCount),
+  );
+  if (split)
+    return { season: split.season, rule: "split_episodes", entryEpisodes: only.episodeCount };
   return null;
 }
 
@@ -243,18 +302,52 @@ export function requestedCatalogEntrySeason(
   return { ok: true, placement: { season, rule: "requested" } };
 }
 
-/** Moves the source's own-baseline season-1 segments onto `season` of the target's baseline. */
-export function rebaseCatalogEntrySegments<S extends { season: number; baseline: BaselineSource }>(
+/**
+ * Whether a segment on the entry's own season 1 covers all of it: from episode 1 to its last
+ * episode or an open end. Only such a segment covers a whole season the entry is split into.
+ */
+export function coversWholeCatalogEntrySeason(
+  segment: { episodeStart: number; episodeEnd: number | null },
+  placement: CatalogEntrySeasonPlacement,
+): boolean {
+  return (
+    segment.episodeStart === 1 &&
+    (segment.episodeEnd === null ||
+      (placement.entryEpisodes !== undefined && segment.episodeEnd >= placement.entryEpisodes))
+  );
+}
+
+/**
+ * Moves the source's own-baseline season-1 segments onto the placed season of the target's
+ * baseline. A `split_episodes` placement has no one-to-one positions: a segment covering the
+ * whole entry becomes the whole season, non-linear; a segment covering part of it (E7–12 of 12)
+ * can't say which parts it covers, so it keeps its range, non-linear, and is flagged for review
+ * rather than growing to the whole season.
+ */
+export function rebaseCatalogEntrySegments<
+  S extends {
+    season: number;
+    baseline: BaselineSource;
+    episodeStart: number;
+    episodeEnd: number | null;
+    targetEpisodeStart: number;
+    nonLinear?: boolean;
+    needsReview?: boolean;
+  },
+>(
   segments: readonly S[],
   sourceBaseline: BaselineSource,
-  season: number,
+  placement: CatalogEntrySeasonPlacement,
   targetBaseline: BaselineSource,
 ): S[] {
-  return segments.map((s) =>
-    s.season === 1 && s.baseline === sourceBaseline
-      ? { ...s, season, baseline: targetBaseline }
-      : s,
-  );
+  return segments.map((s) => {
+    if (s.season !== 1 || s.baseline !== sourceBaseline) return s;
+    const moved = { ...s, season: placement.season, baseline: targetBaseline };
+    if (placement.rule !== "split_episodes") return moved;
+    return coversWholeCatalogEntrySeason(s, placement)
+      ? { ...moved, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1, nonLinear: true }
+      : { ...moved, nonLinear: true, needsReview: true };
+  });
 }
 
 export function parseMediaSeasonsJson(raw: unknown): SeasonSnapshot[] {
@@ -719,9 +812,9 @@ export async function verifyAutoMergeEligibilityInTx(
   const picked = selectCanonicalMergeTarget(snapA, snapB);
   const target = picked.target;
   // mergeMediaInTx applies the same rebase, so the checks below see the positions it will write.
-  const season = catalogEntrySeasonInTarget(picked.source, target);
+  const placement = placeCatalogEntrySeason(picked.source, target);
   const source =
-    season === null
+    placement === null
       ? picked.source
       : {
           ...picked.source,
@@ -730,7 +823,7 @@ export async function verifyAutoMergeEligibilityInTx(
             segments: rebaseCatalogEntrySegments(
               a.segments,
               picked.source.baseline!,
-              season,
+              placement,
               target.baseline!,
             ),
           })),
@@ -780,9 +873,12 @@ export async function verifyAutoMergeEligibilityInTx(
   }
 
   if (source.type === "tv" && source.baseline !== null && source.baseline === target.baseline) {
+    // A placed entry's own season 1 is the target's season `placement.season`, not its season 1,
+    // even when both use the Douban baseline (#225): the placement already matched its count.
     const conflict = source.seasons.find(
       (s) =>
         s.episodeCount > 0 &&
+        (placement === null || s.season !== 1) &&
         target.seasons.some(
           (t) => t.season === s.season && t.episodeCount > 0 && t.episodeCount !== s.episodeCount,
         ),

@@ -78,7 +78,7 @@ import {
   verifyAndAutoMergeDuplicateMedia,
   verifyAndAutoMergeDuplicateMediaInTx,
 } from "./duplicate-merge.ts";
-import { resolveCanonicalMediaIdInTx } from "./duplicate-merge-policy.ts";
+import { placeCatalogEntrySeason, resolveCanonicalMediaIdInTx } from "./duplicate-merge-policy.ts";
 import { parseCatalogTargetKey } from "./catalog-gateway.ts";
 import { loadCatalogEvidenceForMedia } from "./invalidation.ts";
 import { listLeadsForTarget, type Lead } from "./leads.ts";
@@ -1837,11 +1837,19 @@ function countMatchedIndependentTitles(
   return matchedGroups.size;
 }
 
+/** A matching season with fewer episodes than this is too common to corroborate identity. */
+const MIN_IDENTITY_SEASON_EPISODES = 4;
+
 function evaluateTmdbIdentityMatch(
   media: ExplorationTargetMedia,
   source: TmdbLookupSourceContext,
   finds: TmdbFindResults,
   candidate: TmdbIdentityDetails,
+  /**
+   * The agent named which season of the candidate this per-season entry is, and the placement
+   * rules reach the same season: TMDB may list its episodes in parts (12 期 as 23 上/下, #225).
+   */
+  placedSeason = false,
 ): TmdbIdentityMatch {
   if (candidate.type !== media.type) return { reason: "type_mismatch" };
 
@@ -1882,7 +1890,7 @@ function evaluateTmdbIdentityMatch(
       (s) =>
         s.season > 0 &&
         s.airYear != null &&
-        s.episodeCount >= 4 &&
+        s.episodeCount >= MIN_IDENTITY_SEASON_EPISODES &&
         source.seasons.some(
           (target) => target.airYear === s.airYear && target.episodeCount === s.episodeCount,
         ),
@@ -1890,6 +1898,7 @@ function evaluateTmdbIdentityMatch(
   if (
     titleCount >= 2 ||
     sameSeason ||
+    placedSeason ||
     intersectNormalizedNames(source.directors, candidate.directorsAndCreators) > 0 ||
     intersectNormalizedNames(source.studios, candidate.productionCompanies) > 0 ||
     intersectNormalizedNames(source.cast, candidate.cast) >= 2
@@ -2255,16 +2264,45 @@ function createTmdbLookup(
     },
   } satisfies TmdbGateway;
 
-  const submit = async (candidate: TmdbIdentityDetails, budget = taskBudget) => {
+  /** The season of `candidate` the merge would place this per-season entry on, if any (#225). */
+  const placeEntrySeason = (candidate: TmdbIdentityDetails) =>
+    placeCatalogEntrySeason(
+      {
+        baseline: ctx.media.baseline,
+        seasons: ctx.media.snapshot.seasons,
+        title: ctx.media.snapshot.title,
+      },
+      { baseline: "tmdb", seasons: candidate.snapshot.seasons },
+    );
+  /**
+   * Whether the placement on `candidate` is episode-count evidence of identity: the same count, or
+   * the entry's episodes in parts. A season still airing (`airing_same_year`) matches any count
+   * below the entry's, even an empty season, so it proves nothing about identity. Like a matching
+   * season without a placement, a count below four is too small to prove anything either.
+   */
+  const countPlacesEntry = (candidate: TmdbIdentityDetails) => {
+    const placement = placeEntrySeason(candidate);
+    if (placement?.rule !== "same_year_and_count" && placement?.rule !== "split_episodes")
+      return false;
+    const placed = candidate.snapshot.seasons.find((s) => s.season === placement.season);
+    return (placed?.episodeCount ?? 0) >= MIN_IDENTITY_SEASON_EPISODES;
+  };
+  const submit = async (
+    candidate: TmdbIdentityDetails,
+    budget = taskBudget,
+    placedSeason = false,
+  ) => {
     if (budget.expired()) throw new Error(BUDGET_EXCEEDED);
-    const match = evaluateTmdbIdentityMatch(ctx.media, source, finds, candidate);
+    const match = evaluateTmdbIdentityMatch(ctx.media, source, finds, candidate, placedSeason);
     if ("reason" in match) return match;
     const byTitle = match.matchedBy === "title";
     if (byTitle && truncated) return { reason: "incomplete_tmdb_search" };
     for (const [key, other] of candidates) {
       if (byTitle && other === undefined) return { reason: "incomplete_tmdb_search" };
       if (!other || key === candidate.externalIds.tmdb) continue;
-      const rival = evaluateTmdbIdentityMatch(ctx.media, source, finds, other);
+      // A rival the same placement rules reach has the same evidence the submission relied on.
+      const rivalPlaced = placedSeason && countPlacesEntry(other);
+      const rival = evaluateTmdbIdentityMatch(ctx.media, source, finds, other, rivalPlaced);
       if ("matchedBy" in rival && (byTitle || rival.matchedBy !== "title")) {
         return { reason: "ambiguous_tmdb_find" };
       }
@@ -2275,7 +2313,7 @@ function createTmdbLookup(
         : { [match.matchedBy]: source.externalIds[match.matchedBy]! };
     return writeTmdbExternalIdsInTx(ctx, candidate, source.externalIds, evidence, budget);
   };
-  return { tmdb, candidates, submit };
+  return { tmdb, candidates, submit, placeEntrySeason, countPlacesEntry };
 }
 
 interface ExplorationTaskBudget {
@@ -2322,6 +2360,11 @@ async function runTmdbAgentFallback(
               type: "string",
               description: 'TMDB ID such as "tv:311842" or "movie:550".',
             },
+            season: {
+              type: "integer",
+              description:
+                "When the target is one season of the submitted TMDB series: that season's number on TMDB.",
+            },
           },
           required: ["nativeId"],
         },
@@ -2344,6 +2387,7 @@ async function runTmdbAgentFallback(
           "You link a media entry in MediaRef to its exact TMDB entry (`tv:<id>` or `movie:<id>`).",
           'Search TMDB (including original title, Traditional/Simplified variants, English aliases), inspect Douban/Bangumi entries or use web search to find the exact TMDB URL/ID, then ALWAYS call `get_catalog_entry(source="tmdb", id=...)` to inspect the candidate before submitting.',
           "Verify a reciprocal external ID or a title from the linked catalogs (including TMDB translations and aliases) supported by independent titles, credits or a matching season's air year and episode count. Inspect competing hits before relying on titles. If uncertain, call `mark_not_found`.",
+          "A target that is one season of a series (a Douban/Bangumi entry such as 「X 第二季」 with a single season) belongs to the TMDB series when TMDB has no separate entry for it: submit the series ID with `season` set to the matching TMDB season. That season must air the same year and either have the same episode count or a count TMDB's splitting explains: each episode listed in parts (上/下), so an integer multiple of the target's count or about twice it ±1 (12 期 listed as 23 parts). Never submit a series for a spin-off or special (特别篇, 衍生), for a season 0 special, or for a same-title show from another year.",
         ].join("\n"),
       },
       {
@@ -2412,7 +2456,22 @@ async function runTmdbAgentFallback(
       if (budget.expired())
         return { ok: false, error: "TIME_UP", message: "Session budget expired." };
       if (!candidate) return { ok: false, error: "NOT_FOUND_ON_TMDB" };
-      const result = await lookup.submit(candidate, budget);
+      const namedSeason = args.season !== undefined && args.season !== null;
+      if (namedSeason) {
+        // The merge places the target's season by these rules; a season they don't reach is a guess.
+        const placement = lookup.placeEntrySeason(candidate);
+        if (placement === null || placement.season !== args.season) {
+          return {
+            ok: false,
+            error: "SEASON_NOT_PLACEABLE",
+            message:
+              "The target's single season does not match that TMDB season by air year and episode count (the same count, or parts of its episodes in the season its title names). If no season does, call `mark_not_found`.",
+          };
+        }
+      }
+      // Only a count match is identity evidence; the identity check still decides the rest.
+      const placedSeason = namedSeason && lookup.countPlacesEntry(candidate);
+      const result = await lookup.submit(candidate, budget, placedSeason);
       if (!("status" in result))
         return { ok: false, error: "IDENTITY_CHECK_FAILED", reason: result.reason };
       outcome = result;

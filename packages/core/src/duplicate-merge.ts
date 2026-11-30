@@ -501,6 +501,17 @@ interface AlertRow {
   details: JsonObject;
 }
 
+/**
+ * Where a conflict recheck finds the TMDB entry both media must match:
+ *
+ * - `claimant_imdb`: exploration matched it by the claimant's recorded IMDb (`matchedBy.imdb`);
+ * - `claimant_tmdb`: the claimant holds the TMDB ID (TMDB sync, or exploration that wrote it and
+ *   found only a TVDB/Trakt ID held elsewhere);
+ * - `holder`: exploration matched it by titles (`matchedBy.identityChain`) and the other media
+ *   holds its TMDB ID or IMDb, so the claimant holds nothing to start from (#225).
+ */
+type ConflictAnchor = "claimant_imdb" | "claimant_tmdb" | "holder";
+
 function parseConflict(row: AlertRow) {
   const d = row.details;
   const other = d.otherMediaId ?? d.conflictingMediaId;
@@ -517,32 +528,88 @@ function parseConflict(row: AlertRow) {
   ) {
     return null;
   }
-  // Exploration starts from the claimant's recorded IMDb; sync starts from its current TMDB ID.
+  // Exploration starts from the claimant's recorded IMDb, or from the holder's ID when it matched
+  // by titles; sync starts from the claimant's current TMDB ID.
   let imdb: string | null = null;
+  let anchor: ConflictAnchor;
+  const match = d.matchedBy;
   if (d.source === "tmdb_sync") {
-    if (d.namespace === "tmdb" || d.matchedBy !== undefined) return null;
-  } else {
-    const match = d.matchedBy;
+    if (d.namespace === "tmdb" || match !== undefined) return null;
+    anchor = "claimant_tmdb";
+  } else if (d.source !== undefined || !match || typeof match !== "object") {
+    return null;
+  } else if ("imdb" in match) {
     if (
-      d.source !== undefined ||
       d.namespace === "imdb" ||
-      !match ||
-      typeof match !== "object" ||
-      !("imdb" in match) ||
       typeof match.imdb !== "string" ||
       parseCatalogTargetKey(`imdb:${match.imdb}`)?.nativeId !== match.imdb
     ) {
       return null;
     }
     imdb = match.imdb;
+    anchor = "claimant_imdb";
+  } else if ("identityChain" in match) {
+    if (typeof match.identityChain !== "string" || !match.identityChain.trim()) return null;
+    // A TMDB ID or IMDb held elsewhere stops exploration's write; a TVDB or Trakt ID does not,
+    // and the claimant then holds the TMDB ID itself.
+    anchor = d.namespace === "tmdb" || d.namespace === "imdb" ? "holder" : "claimant_tmdb";
+  } else {
+    return null;
   }
-  return { row, mediaId: row.media_id, other, namespace: d.namespace, nativeId: d.nativeId, imdb };
+  return {
+    row,
+    mediaId: row.media_id,
+    other,
+    namespace: d.namespace,
+    nativeId: d.nativeId,
+    imdb,
+    anchor,
+  };
 }
 
 type Conflict = NonNullable<ReturnType<typeof parseConflict>>;
 
+/** The held ID itself, when the claimant holds nothing to start from (`holder`). */
+async function loadHolderAnchor(db: Db, c: Conflict) {
+  const holderQuery = db
+    .selectFrom("associations as a")
+    .innerJoin("media as m", "m.id", "a.media_id")
+    .select(["m.id", "m.type", "a.native_id"])
+    .where("m.merged_into_media_id", "is", null)
+    .where("a.is_external_id", "=", true)
+    .where("a.status", "=", "confirmed")
+    .where("a.needs_review", "=", false)
+    .where("m.id", "=", c.other)
+    .where("a.namespace", "=", c.namespace)
+    .where("a.native_id", "=", c.nativeId);
+  const claimantQuery = db
+    .selectFrom("media")
+    .select(["id", "type"])
+    .where("id", "=", c.mediaId)
+    .where("merged_into_media_id", "is", null);
+  // Lock in media id order, like the merge itself.
+  const ordered = c.mediaId < c.other;
+  const locking = db.isTransaction;
+  let holder;
+  let claimant;
+  if (locking && ordered) {
+    claimant = await claimantQuery.forUpdate().executeTakeFirst();
+    holder = await holderQuery.forUpdate().executeTakeFirst();
+  } else if (locking) {
+    holder = await holderQuery.forUpdate().executeTakeFirst();
+    claimant = await claimantQuery.forUpdate().executeTakeFirst();
+  } else {
+    [holder, claimant] = await Promise.all([
+      holderQuery.executeTakeFirst(),
+      claimantQuery.executeTakeFirst(),
+    ]);
+  }
+  return holder && claimant?.type === holder.type ? holder : null;
+}
+
 // Both ends must still be confirmed on the original, unredirected media. Never follow an old alert to a third work.
 async function loadConflictAnchor(db: Db, c: Conflict) {
+  if (c.anchor === "holder") return loadHolderAnchor(db, c);
   const query = db
     .selectFrom("associations as a")
     .innerJoin("media as m", "m.id", "a.media_id")
@@ -586,9 +653,11 @@ async function recheckConflict(
 
   let fetched;
   try {
-    let tmdb = parseTmdbNativeId(anchor.native_id);
-    if (c.imdb) {
-      const hits = (await gateway.findByImdbId(c.imdb)).filter((hit) => hit.type === anchor.type);
+    const holderImdb = c.anchor === "holder" && c.namespace === "imdb" ? c.nativeId : null;
+    let tmdb = holderImdb ? null : parseTmdbNativeId(anchor.native_id);
+    const findImdb = c.imdb ?? holderImdb;
+    if (findImdb) {
+      const hits = (await gateway.findByImdbId(findImdb)).filter((hit) => hit.type === anchor.type);
       tmdb = hits.length === 1 ? hits[0]! : null;
     }
     if (!tmdb || tmdb.type !== anchor.type) return blocked("stale_merge_evidence");
@@ -617,9 +686,10 @@ async function recheckConflict(
     db,
     {
       ...input,
+      // A title-matched claimant gets the entry's titles, as in exploration; the holder needs its own.
       extraTitlesByMediaId: new Map([
         [
-          c.namespace === "tmdb" ? c.other : c.mediaId,
+          c.namespace === "tmdb" && c.anchor !== "holder" ? c.other : c.mediaId,
           [evidence.snapshot.title, evidence.snapshot.originalTitle],
         ],
       ]),
@@ -639,7 +709,7 @@ async function recheckConflict(
         return "stale_merge_evidence";
       }
       if (
-        (!c.imdb && target.id !== c.mediaId) ||
+        (c.anchor === "claimant_tmdb" && target.id !== c.mediaId) ||
         ![source, target].every((snap) => doesCatalogTargetMatchMediaSnapshot(snap, [], evidence))
       ) {
         return "conflicting_catalog_evidence";
@@ -747,7 +817,15 @@ export async function convergeDuplicateMedia(
       .updateTable("review_alerts")
       .where(sameAlert(row))
       .set({
-        details: JSON.stringify({ ...row.details, autoMergeBlockedReason: reason }),
+        // The writer's reason says why the merge first failed: keep it, and the latest beside it.
+        details: JSON.stringify({
+          ...row.details,
+          autoMergeBlockedReason:
+            typeof row.details.autoMergeBlockedReason === "string"
+              ? row.details.autoMergeBlockedReason
+              : reason,
+          lastAutoMergeBlockedReason: reason,
+        }),
         ...(resolved
           ? { status: "resolved" as const, resolved_at: now, resolved_by_user_id: actorUserId }
           : {}),
