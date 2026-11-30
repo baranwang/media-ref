@@ -3,14 +3,18 @@ import {
   catalogEntrySeasonInTarget,
   claimDueJobs,
   completeJobWithFencing,
+  convergeDuplicateMedia,
   enqueueJob,
   enqueuePendingEvidenceChecks,
   ensureReviewAgentUser,
   EVIDENCE_CHECK_JOB_TYPE,
+  isSplitEpisodeCount,
   mergeMedia,
   MediaSyncError,
   placeCatalogEntrySeason,
+  titleSeasonNumber,
   verifyAndAutoMergeDuplicateMedia,
+  type TmdbGateway,
 } from "@media-ref/core";
 import type { Db } from "@media-ref/db";
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
@@ -966,5 +970,470 @@ describe("Merging a Douban entry for a season still airing (#211, #213)", () => 
     expect((after.evidence as { mediaMerge: { note: string } }).mediaMerge.note).toContain(
       "not the target's season 1",
     );
+  });
+});
+
+// #225: production state after #206. 「花儿与少年」 f2c38ebf was built from a Douban entry, so it keeps
+// the Douban baseline while TMDB sync (tv:121876) rewrote its seasons; its season 1 carries Douban
+// 37817080 (《花儿与少年 第八季》) as S1 E1–13, flagged, from an earlier merge.
+const HUAER_SEASONS: Season[] = [
+  { season: 0, episodeCount: 212, airYear: 2022 },
+  { season: 1, episodeCount: 8, airYear: 2014 },
+  { season: 2, episodeCount: 11, airYear: 2015 },
+  { season: 3, episodeCount: 12, airYear: 2017 },
+  { season: 4, episodeCount: 12, airYear: 2022 },
+  { season: 5, episodeCount: 18, airYear: 2023 },
+  { season: 6, episodeCount: 23, airYear: 2024 },
+  { season: 7, episodeCount: 23, airYear: 2025 },
+  { season: 8, episodeCount: 19, airYear: 2026 },
+];
+// 「一年一度喜剧大赛」 tv:136503: TMDB lists season 2's 12 期 as 23 上/下 parts. Season 1 is a stand-in.
+const COMEDY_SEASONS: Season[] = [
+  { season: 1, episodeCount: 12, airYear: 2021 },
+  { season: 2, episodeCount: 23, airYear: 2022 },
+];
+
+interface DoubanParent {
+  title: string;
+  year: number;
+  seasons: Season[];
+  tmdb: string;
+  imdb?: string;
+  douban: Array<{ id: string; season: number; episodeEnd: number | null; needsReview?: boolean }>;
+}
+
+const HUAER: DoubanParent = {
+  title: "花儿与少年",
+  year: 2014,
+  seasons: HUAER_SEASONS,
+  tmdb: "tv:121876",
+  imdb: "tt4721732",
+  douban: [{ id: "37817080", season: 1, episodeEnd: 13, needsReview: true }],
+};
+const COMEDY: DoubanParent = {
+  title: "一年一度喜剧大赛",
+  year: 2021,
+  seasons: COMEDY_SEASONS,
+  tmdb: "tv:136503",
+  douban: [{ id: "35467072", season: 1, episodeEnd: 12 }],
+};
+
+async function seedDoubanParent(
+  db: Db,
+  parent: DoubanParent,
+  orphan: { title: string; year: number; douban: string; episodes: number },
+) {
+  const parentRow = await db
+    .insertInto("media")
+    .values({
+      type: "tv",
+      baseline: "douban",
+      title: parent.title,
+      original_title: parent.title,
+      year: parent.year,
+      seasons: JSON.stringify(parent.seasons),
+      created_at: new Date("2026-11-29T05:10:48Z"),
+    })
+    .returning("id")
+    .executeTakeFirstOrThrow();
+  const orphanRow = await db
+    .insertInto("media")
+    .values({
+      type: "tv",
+      baseline: "douban",
+      title: orphan.title,
+      original_title: orphan.title,
+      year: orphan.year,
+      seasons: JSON.stringify([{ season: 1, episodeCount: orphan.episodes, airYear: orphan.year }]),
+      created_at: new Date("2026-11-30T15:30:43Z"),
+    })
+    .returning("id")
+    .executeTakeFirstOrThrow();
+  const ids = [
+    { namespace: "tmdb" as const, native_id: parent.tmdb },
+    ...(parent.imdb ? [{ namespace: "imdb" as const, native_id: parent.imdb }] : []),
+  ];
+  await db
+    .insertInto("associations")
+    .values(
+      ids.map((ext) => ({
+        ...ext,
+        media_id: parentRow.id,
+        is_external_id: true,
+        status: "confirmed" as const,
+      })),
+    )
+    .execute();
+  const addDouban = async (
+    mediaId: string,
+    nativeId: string,
+    season: number,
+    episodeEnd: number | null,
+    needsReview = false,
+  ) => {
+    const row = await db
+      .insertInto("associations")
+      .values({ media_id: mediaId, namespace: "douban", native_id: nativeId, status: "confirmed" })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await db
+      .insertInto("segments")
+      .values({
+        association_id: row.id,
+        season,
+        episode_start: 1,
+        episode_end: episodeEnd,
+        target_episode_start: 1,
+        baseline: "douban",
+        needs_review: needsReview,
+      })
+      .execute();
+    return row.id;
+  };
+  for (const d of parent.douban)
+    await addDouban(parentRow.id, d.id, d.season, d.episodeEnd, d.needsReview);
+  const orphanDouban = await addDouban(orphanRow.id, orphan.douban, 1, orphan.episodes);
+  return { parentId: parentRow.id, orphanId: orphanRow.id, orphanDouban };
+}
+
+async function segmentsOf(db: Db, associationId: string) {
+  return db
+    .selectFrom("segments")
+    .select([
+      "season",
+      "episode_start",
+      "episode_end",
+      "target_episode_start",
+      "baseline",
+      "non_linear",
+      "needs_review",
+    ])
+    .where("association_id", "=", associationId)
+    .execute();
+}
+
+async function mergedInto(db: Db, mediaId: string) {
+  const row = await db
+    .selectFrom("media")
+    .select("merged_into_media_id")
+    .where("id", "=", mediaId)
+    .executeTakeFirstOrThrow();
+  return row.merged_into_media_id;
+}
+
+describe("Douban per-season entries of a Douban-baseline TMDB parent (#225)", () => {
+  const handles: TestDbHandle[] = [];
+  afterEach(async () => {
+    while (handles.length > 0) await handles.pop()?.cleanup();
+  });
+  async function freshDb() {
+    const testDb = await createTestDb();
+    handles.push(testDb);
+    return testDb.writeDb;
+  }
+
+  test("TMDB parts of one episode place a season the entry names; other years, specials and folded cours don't", () => {
+    const place = (title: string, episodes: number, airYear: number, seasons: Season[]) =>
+      placeCatalogEntrySeason(
+        { baseline: "douban", seasons: [{ season: 1, episodeCount: episodes, airYear }], title },
+        { baseline: "douban", seasons },
+      );
+    expect(place("花儿与少年 第二季", 11, 2015, HUAER_SEASONS)).toEqual({
+      season: 2,
+      rule: "same_year_and_count",
+    });
+    expect(place("花儿与少年 第三季", 12, 2017, HUAER_SEASONS)).toEqual({
+      season: 3,
+      rule: "same_year_and_count",
+    });
+    expect(place("一年一度喜剧大赛 第二季", 12, 2022, COMEDY_SEASONS)).toEqual({
+      season: 2,
+      rule: "split_episodes",
+    });
+    expect(place("一年一度喜剧大赛 Season 2", 12, 2022, COMEDY_SEASONS)).toMatchObject({
+      season: 2,
+    });
+
+    expect(isSplitEpisodeCount(12, 23)).toBe(true);
+    expect(isSplitEpisodeCount(12, 24)).toBe(true);
+    expect(isSplitEpisodeCount(12, 25)).toBe(true);
+    expect(isSplitEpisodeCount(10, 30)).toBe(true);
+    expect(isSplitEpisodeCount(12, 20)).toBe(false);
+    expect(isSplitEpisodeCount(12, 12)).toBe(false);
+    expect(isSplitEpisodeCount(2, 4)).toBe(false);
+    expect(titleSeasonNumber("某节目 第十二季")).toBe(12);
+    expect(titleSeasonNumber("某节目 第二十季")).toBe(20);
+    expect(titleSeasonNumber("某节目")).toBeNull();
+
+    // The count fits, but the entry names no season, or another one: TMDB may have folded two
+    // cours into one season (「咒术回战」, 24 on Douban, 47 in TMDB S1 2020).
+    expect(
+      place("咒术回战", 24, 2020, [{ season: 1, episodeCount: 47, airYear: 2020 }]),
+    ).toBeNull();
+    expect(place("一年一度喜剧大赛 第三季", 12, 2022, COMEDY_SEASONS)).toBeNull();
+    // 《疾风劲草》: the same title 40 years apart is another show.
+    expect(
+      place("疾风劲草 第二季", 20, 2027, [
+        { season: 1, episodeCount: 20, airYear: 1987 },
+        { season: 2, episodeCount: 40, airYear: 1988 },
+      ]),
+    ).toBeNull();
+    // Season 0 specials never take an entry, even with a split-looking count.
+    expect(
+      place("某节目 第零季", 6, 2026, [
+        { season: 0, episodeCount: 12, airYear: 2026 },
+        { season: 1, episodeCount: 6, airYear: 2020 },
+      ]),
+    ).toBeNull();
+  });
+
+  test.each([
+    ["花儿与少年 第二季", 2015, "26261188", 11, 2],
+    ["花儿与少年 第三季", 2017, "26789755", 12, 3],
+  ] as const)(
+    "%s merges into the parent's season past its flagged Douban S1 E1–13",
+    async (title, year, douban, episodes, season) => {
+      const db = await freshDb();
+      const { parentId, orphanId, orphanDouban } = await seedDoubanParent(db, HUAER, {
+        title,
+        year,
+        douban,
+        episodes,
+      });
+      const result = await verifyAndAutoMergeDuplicateMedia(db, {
+        mediaIdA: orphanId,
+        mediaIdB: parentId,
+        actorUserId: null,
+        reason: "test_225",
+      });
+      expect(result).toMatchObject({
+        merged: true,
+        sourceMediaId: orphanId,
+        targetMediaId: parentId,
+      });
+      expect(await segmentsOf(db, orphanDouban)).toEqual([
+        {
+          season,
+          episode_start: 1,
+          episode_end: episodes,
+          target_episode_start: 1,
+          baseline: "douban",
+          non_linear: false,
+          needs_review: false,
+        },
+      ]);
+    },
+  );
+
+  test("「一年一度喜剧大赛 第二季」 covers TMDB's split season 2 whole, without positions", async () => {
+    const db = await freshDb();
+    const { parentId, orphanId, orphanDouban } = await seedDoubanParent(db, COMEDY, {
+      title: "一年一度喜剧大赛 第二季",
+      year: 2022,
+      douban: "35699688",
+      episodes: 12,
+    });
+    expect(
+      await verifyAndAutoMergeDuplicateMedia(db, {
+        mediaIdA: orphanId,
+        mediaIdB: parentId,
+        actorUserId: null,
+        reason: "test_225",
+      }),
+    ).toMatchObject({ merged: true, targetMediaId: parentId });
+    expect(await segmentsOf(db, orphanDouban)).toEqual([
+      {
+        season: 2,
+        episode_start: 1,
+        episode_end: null,
+        target_episode_start: 1,
+        baseline: "douban",
+        non_linear: true,
+        needs_review: false,
+      },
+    ]);
+  });
+
+  test.each([
+    // 《疾风劲草》 1987 and the 2027 show of the same name.
+    [
+      "another year",
+      { title: "疾风劲草", year: 1987, seasons: [{ season: 1, episodeCount: 20, airYear: 1987 }] },
+      { title: "疾风劲草", year: 2027, episodes: 20 },
+      "year_mismatch",
+    ],
+    // A spin-off airing the same year as a regular season with its count.
+    [
+      "a spin-off",
+      { title: "奔跑吧", year: 2017, seasons: [{ season: 1, episodeCount: 12, airYear: 2020 }] },
+      { title: "奔跑吧·特别篇", year: 2020, episodes: 12 },
+      "title_mismatch",
+    ],
+    // Only a season 0 special shares its year: no placement, and the entry's own season 1 is not
+    // the parent's season 1.
+    [
+      "only a season 0 special",
+      {
+        title: "花儿与少年",
+        year: 2014,
+        seasons: [
+          { season: 0, episodeCount: 4, airYear: 2015 },
+          { season: 1, episodeCount: 8, airYear: 2014 },
+        ],
+      },
+      { title: "花儿与少年 第二季", year: 2015, episodes: 4 },
+      "season_episode_count_mismatch",
+    ],
+  ] as const)("an entry for %s stays apart", async (_, parent, orphan, blockReason) => {
+    const db = await freshDb();
+    const { parentId, orphanId, orphanDouban } = await seedDoubanParent(
+      db,
+      { ...parent, seasons: [...parent.seasons], tmdb: "tv:1", douban: [] },
+      { ...orphan, douban: "1000" },
+    );
+    expect(
+      await verifyAndAutoMergeDuplicateMedia(db, {
+        mediaIdA: orphanId,
+        mediaIdB: parentId,
+        actorUserId: null,
+        reason: "test_225",
+      }),
+    ).toMatchObject({ merged: false, blockReason });
+    expect(await mergedInto(db, orphanId)).toBeNull();
+    expect(await segmentsOf(db, orphanDouban)).toMatchObject([{ season: 1, baseline: "douban" }]);
+  });
+
+  // What exploration wrote for 《花儿与少年 第二季》: the TMDB entry's IMDb is the parent's, matched
+  // by titles. The reason is the one this issue found; production lost it to `invalid_alert_target`.
+  const explorationAlert = (orphanId: string, parentId: string, extra: object = {}) => ({
+    alert_type: "agent_external_id_conflict",
+    media_id: orphanId,
+    status: "open" as const,
+    details: JSON.stringify({
+      namespace: "imdb",
+      nativeId: "tt4721732",
+      otherMediaId: parentId,
+      matchedBy: { identityChain: "花儿与少年 第二季" },
+      autoMergeBlockedReason: "season_episode_count_mismatch",
+      autoMergeCheckedAt: "2026-11-30T15:31:46.000Z",
+      jobId: "d1d0d5b9-59fa-435a-a09b-e9d34fd754c2",
+      ...extra,
+    }),
+  });
+
+  function huaerGateway(calls: string[]): TmdbGateway {
+    const unexpected = () => {
+      throw new Error("unexpected TMDB call");
+    };
+    return {
+      async findByImdbId(imdbId) {
+        calls.push(`find:${imdbId}`);
+        return imdbId === "tt4721732" ? [{ type: "tv", id: "121876" }] : [];
+      },
+      async fetchMediaSnapshotAndExternalIds(type, id) {
+        calls.push(`fetch:${type}:${id}`);
+        return {
+          type: "tv",
+          snapshot: {
+            type: "tv",
+            title: "花儿与少年",
+            originalTitle: "花儿与少年",
+            year: 2014,
+            seasons: HUAER_SEASONS,
+          },
+          externalIds: { tmdb: "tv:121876", imdb: "tt4721732", tvdb: null, trakt: null },
+        };
+      },
+      fetchChanges: unexpected,
+      search: unexpected,
+      searchTrakt: unexpected,
+      lookupTrakt: unexpected,
+      fetchSeasonEpisodes: unexpected,
+      fetchEpisodeImdbId: unexpected,
+    };
+  }
+
+  test("convergence retries exploration's title-matched IMDb conflict and merges onto season 2", async () => {
+    const db = await freshDb();
+    const { parentId, orphanId, orphanDouban } = await seedDoubanParent(db, HUAER, {
+      title: "花儿与少年 第二季",
+      year: 2015,
+      douban: "26261188",
+      episodes: 11,
+    });
+    const alert = await db
+      .insertInto("review_alerts")
+      .values(explorationAlert(orphanId, parentId))
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    const calls: string[] = [];
+    const result = await convergeDuplicateMedia(db, {
+      now: new Date("2026-11-30T17:00:00Z"),
+      tmdbGateway: huaerGateway(calls),
+    });
+    expect(result.mergedPairs).toEqual([
+      expect.objectContaining({ sourceMediaId: orphanId, targetMediaId: parentId }),
+    ]);
+    expect(calls).toEqual(["find:tt4721732", "fetch:tv:121876"]);
+    expect(await mergedInto(db, orphanId)).toBe(parentId);
+    expect(await segmentsOf(db, orphanDouban)).toMatchObject([
+      { season: 2, episode_end: 11, baseline: "douban", needs_review: false },
+    ]);
+    const row = await db
+      .selectFrom("review_alerts")
+      .select("status")
+      .where("id", "=", alert.id)
+      .executeTakeFirstOrThrow();
+    expect(row.status).toBe("resolved");
+  });
+
+  test("a blocked retry keeps the writer's reason and records its own beside it", async () => {
+    const db = await freshDb();
+    const { parentId, orphanId } = await seedDoubanParent(db, HUAER, {
+      title: "花儿与少年 第二季",
+      year: 2015,
+      douban: "26261188",
+      episodes: 11,
+    });
+    // A lock on the parent's Douban entry blocks any automatic merge.
+    await db
+      .updateTable("associations")
+      .set({ locked: true })
+      .where("media_id", "=", parentId)
+      .where("namespace", "=", "douban")
+      .execute();
+    const [blocked, malformed] = await db
+      .insertInto("review_alerts")
+      .values([
+        explorationAlert(orphanId, parentId),
+        explorationAlert(orphanId, parentId, { matchedBy: { identityChain: "" } }),
+      ])
+      .returning("id")
+      .execute();
+    await convergeDuplicateMedia(db, {
+      now: new Date("2026-11-30T17:00:00Z"),
+      tmdbGateway: huaerGateway([]),
+    });
+    const read = (id: string) =>
+      db
+        .selectFrom("review_alerts")
+        .select(["status", "details"])
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow();
+    expect(await read(blocked!.id)).toMatchObject({
+      status: "open",
+      details: {
+        autoMergeBlockedReason: "season_episode_count_mismatch",
+        lastAutoMergeBlockedReason: "locked_association",
+      },
+    });
+    expect(await read(malformed!.id)).toMatchObject({
+      status: "resolved",
+      details: {
+        autoMergeBlockedReason: "season_episode_count_mismatch",
+        lastAutoMergeBlockedReason: "invalid_alert_target",
+      },
+    });
+    expect(await mergedInto(db, orphanId)).toBeNull();
   });
 });

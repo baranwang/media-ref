@@ -1944,6 +1944,61 @@ describe("catalog-group exploration", () => {
     },
   );
 
+  test("TMDB fallback submits a per-season entry's series when TMDB lists its episodes in parts (#225)", async () => {
+    const toolReplies: unknown[] = [];
+    let step = 0;
+    let systemPrompt = "";
+    const { testDb, mediaId, runJobs } = await setup({
+      baseline: "bangumi",
+      type: "tv",
+      title: "冷门译名 第二季",
+      originalTitle: null,
+      year: 2026,
+      seasons: [{ season: 1, episodeCount: 12, airYear: 2026 }],
+      externalIds: [],
+      bangumiAssociation: "499994",
+      explorationAgent: { maxDurationMs: 10 * 60_000, clockMs: () => T0.getTime() },
+      extraHttpStub(request) {
+        const url = new URL(request.url);
+        if (request.namespace === "bangumi" && url.pathname.endsWith("/subjects/499994")) {
+          return json(request.url, { id: 499994, type: 2, name: "冷门译名 第二季", eps: 12 });
+        }
+        if (request.namespace === "tmdb" && url.pathname.endsWith("/search/tv")) {
+          return json(request.url, { results: [] });
+        }
+        if (url.pathname.endsWith("/tv/311842")) {
+          // 12 episodes listed as 上/下 parts, one left whole.
+          return json(request.url, {
+            id: 311842,
+            name: "冷门译名",
+            first_air_date: "2025-10-01",
+            seasons: [
+              { season_number: 1, episode_count: 12, air_date: "2025-10-01" },
+              { season_number: 2, episode_count: 23, air_date: "2026-10-01" },
+            ],
+            external_ids: {},
+          });
+        }
+        return null;
+      },
+      invokeModel(request) {
+        const last = request.messages.at(-1);
+        if (last?.role === "tool") toolReplies.push(JSON.parse(last.content));
+        if (step === 0) systemPrompt = String(request.messages[0]?.content);
+        step += 1;
+        return callTool("submit_tmdb_id", { nativeId: "tv:311842", season: step === 1 ? 1 : 2 });
+      },
+    });
+
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(systemPrompt).toContain("integer multiple");
+    expect(toolReplies[0]).toMatchObject({ ok: false, error: "SEASON_NOT_PLACEABLE" });
+    expect(await externalIds(testDb, mediaId)).toEqual([
+      { namespace: "tmdb", native_id: "tv:311842", source: "agent" },
+    ]);
+    expect((await listDemands(testDb.readDb, { mediaId }))[0]?.status).toBe("fulfilled");
+  });
+
   test("approving the Douban request while TMDB is still missing reopens the demand to retry TMDB", async () => {
     const { testDb, mediaId, runJobs } = await setup({
       baseline: "douban",

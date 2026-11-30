@@ -1920,7 +1920,7 @@ async function rebaseMigratedChangeRequestsInTx(
 
     const rebased =
       placement && targetBaseline
-        ? rebaseCatalogEntrySegments(segments, sourceBaseline, placement.season, targetBaseline)
+        ? rebaseCatalogEntrySegments(segments, sourceBaseline, placement, targetBaseline)
         : null;
     const recheckEvidence = rebased !== null && request.status === "needs_review";
     const mediaMerge: JsonObject = {
@@ -2082,7 +2082,11 @@ export async function mergeMediaInTx(
     .execute();
   const seasonsOf = (id: string) =>
     parseMediaSeasonsJson(seasonRows.find((row) => row.id === id)?.seasons);
-  const sourceSide = { baseline: source.baseline, seasons: seasonsOf(source.id) };
+  const sourceSide = {
+    baseline: source.baseline,
+    seasons: seasonsOf(source.id),
+    title: source.title,
+  };
   const targetSide = { baseline: canonicalTarget.baseline, seasons: seasonsOf(canonicalTarget.id) };
   let placement: CatalogEntrySeasonPlacement | null;
   if (requestedSeason !== null) {
@@ -2174,7 +2178,15 @@ export async function mergeMediaInTx(
   if (entrySeason !== null) {
     await trx
       .updateTable("segments")
-      .set({ season: entrySeason, baseline: canonicalTarget.baseline!, updated_at: now })
+      .set({
+        season: entrySeason,
+        baseline: canonicalTarget.baseline!,
+        // Split parts (#225): the entry covers the whole season, with no one-to-one positions.
+        ...(placement?.rule === "split_episodes"
+          ? { episode_start: 1, episode_end: null, target_episode_start: 1, non_linear: true }
+          : {}),
+        updated_at: now,
+      })
       .where("season", "=", 1)
       .where("baseline", "=", source.baseline!)
       .where("association_id", "in", (eb) =>
