@@ -1929,6 +1929,11 @@ describe("Evidence Gate: a film in a genre channel (#227)", () => {
       }),
     },
     {
+      // Tencent lists only a chaptered collection's first chapter and leaves the total unknown.
+      name: "one listed entry of an unknown total",
+      collection: film({ featureEpisodeCount: null }),
+    },
+    {
       name: "one entry of episode length",
       collection: film({ featureEpisodes: [{ index: 1, durationSeconds: 1500 }] }),
     },

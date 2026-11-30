@@ -25,7 +25,7 @@ const NOT_A_FILM_MARKER = /总集|總集|特别篇|特別篇|tv\s*版|电视版|
 function isFilmInGenreChannel(collection: CollectionInfo): boolean {
   if (collection.mediaType !== "tv" || collection.mediaTypeFromGenre !== true) return false;
   const [only, ...rest] = collection.featureEpisodes;
-  if (!only || rest.length > 0 || (collection.featureEpisodeCount ?? 1) !== 1) return false;
+  if (!only || rest.length > 0 || collection.featureEpisodeCount !== 1) return false;
   if ((only.durationSeconds ?? 0) < FILM_MIN_DURATION_SECONDS) return false;
   return ![collection.title, only.title, only.longTitle].some(
     (label) => label && NOT_A_FILM_MARKER.test(label),
