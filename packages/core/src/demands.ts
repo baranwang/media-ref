@@ -572,6 +572,7 @@ export async function mergeExternalKeyDemandsIntoMedia(
       .selectAll()
       .where("media_id", "is", null)
       .where("external_key", "in", normalizedKeys)
+      .orderBy("id")
       .forUpdate()
       .execute();
 
@@ -700,6 +701,39 @@ export async function mergeExternalKeyDemandsIntoMedia(
       demands,
     };
   });
+}
+
+/**
+ * Locks, in id order, demand `demandId` and every unmerged demand under `externalKeys`. A
+ * transaction that already holds one demand and then merges others would wait on a sibling that
+ * holds its own demand and waits back (two seasons of one key, or two keys of one title), so it
+ * locks the whole set up front, in the same order `mergeExternalKeyDemandsIntoMedia` uses.
+ */
+export async function lockDemandWithExternalKeyDemandsInTx(
+  trx: Transaction<Database>,
+  input: { demandId: string; externalKeys: readonly string[] },
+): Promise<Selectable<DemandsTable>[]> {
+  const keys = [
+    ...new Set(
+      input.externalKeys
+        .map((raw) => normalizeExternalKeyForDemand(raw))
+        .filter((key): key is string => key !== null),
+    ),
+  ];
+  return trx
+    .selectFrom("demands")
+    .selectAll()
+    .where((eb) =>
+      keys.length === 0
+        ? eb("id", "=", input.demandId)
+        : eb.or([
+            eb("id", "=", input.demandId),
+            eb.and([eb("media_id", "is", null), eb("external_key", "in", keys)]),
+          ]),
+    )
+    .orderBy("id")
+    .forUpdate()
+    .execute();
 }
 
 export async function listDemands(
@@ -903,7 +937,7 @@ export async function reopenDemandsAfterRevokeInTx(
   if (seasons.length > 0) {
     query = query.where((eb) => eb.or([eb("season", "is", null), eb("season", "in", seasons)]));
   }
-  const rows = await query.forUpdate().execute();
+  const rows = await query.orderBy("id").forUpdate().execute();
   for (const row of rows) {
     if (input.exceptSeason != null && row.season === input.exceptSeason) {
       continue;

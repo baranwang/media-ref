@@ -30,6 +30,7 @@ import {
   computeNotFoundBackoffSeconds,
   DEFAULT_NOT_FOUND_BACKOFF_SECONDS,
   isMediaDemandCoveredInTx,
+  lockDemandWithExternalKeyDemandsInTx,
   mergeExternalKeyDemandsIntoMedia,
   hasCorrectionForDemandRoundInTx,
   settleDemandAfterSubmissionInTx,
@@ -1572,14 +1573,30 @@ export function createExplorationJobHandler(
           return { kind: "stale" as const };
         }
 
-        const lockedDemand = await trx
-          .selectFrom("demands")
-          .selectAll()
-          .where("id", "=", activeDemandId)
-          .where("status", "=", "leased")
-          .where("lease_generation", "=", activeDemandLeaseGeneration)
-          .forUpdate()
-          .executeTakeFirst();
+        // Every key the merge below can consume, so its demand rows are locked here in id order.
+        const lockedDemands = await lockDemandWithExternalKeyDemandsInTx(trx, {
+          demandId: activeDemandId,
+          externalKeys: [
+            externalKey,
+            ...(verifiedCatalog
+              ? [
+                  verifiedCatalog.canonicalKey ?? externalKey,
+                  ...Object.entries(verifiedCatalog.externalIds ?? {}).flatMap(
+                    ([namespace, nativeId]) => (nativeId ? [`${namespace}:${nativeId}`] : []),
+                  ),
+                  ...(verifiedCatalog.initialAssociation
+                    ? [formatExternalKey(verifiedCatalog.initialAssociation)]
+                    : []),
+                ]
+              : []),
+          ],
+        });
+        const lockedDemand = lockedDemands.find(
+          (row) =>
+            row.id === activeDemandId &&
+            row.status === "leased" &&
+            row.lease_generation === activeDemandLeaseGeneration,
+        );
 
         if (!lockedDemand) {
           return { kind: "stale" as const };
