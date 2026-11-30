@@ -12,7 +12,9 @@ import {
   explorationFromProto,
   explorationResultText,
   mediaItemFrom,
-  usageBarHeights,
+  OTHER_USAGE_SERIES,
+  stackHeights,
+  usageByKey,
 } from "../src/lib/mappers.ts";
 
 test("whole-media platform associations span every season in the all-seasons view", () => {
@@ -435,19 +437,58 @@ test("maps API key summaries with lastUsedAt from GetApiUsage", () => {
 });
 
 test("keeps a visible sliver for small non-zero chart segments without overflowing 100%", () => {
-  expect(usageBarHeights({ found: 0, notFound: 0, submitted: 0 }, 10)).toEqual({
-    foundPct: 0,
-    notFoundPct: 0,
-    submitPct: 0,
+  expect(stackHeights([0, 0, 0], 10)).toEqual([0, 0, 0]);
+  expect(stackHeights([5, 5], 0)).toEqual([0, 0]);
+  expect(stackHeights([1, 1, 1], 1000)).toEqual([1.5, 1.5, 1.5]);
+
+  const maxed = stackHeights([1, 998, 1], 1000);
+  expect(maxed[0]).toBe(1.5);
+  expect(maxed[2]).toBe(1.5);
+  expect(maxed.reduce((sum, pct) => sum + pct, 0)).toBeCloseTo(100, 6);
+});
+
+test("usageByKey ranks keys by total, folds the tail into one series and zero-fills dates", () => {
+  const day = (date: string, keyId: string, found: number) => ({
+    date,
+    keyId,
+    found,
+    notFound: 0,
+    submitted: 0,
   });
+  const names = new Map([
+    ["a", "Jellyfin"],
+    ["b", "脚本"],
+    ["c", "Kodi"],
+  ]);
+  const rows = [
+    day("11-29", "a", 1),
+    day("11-30", "b", 10),
+    day("11-30", "c", 2),
+    day("11-01", "a", 99),
+  ];
 
-  const small = usageBarHeights({ found: 1, notFound: 1, submitted: 1 }, 1000);
-  expect(small).toEqual({ foundPct: 1.5, notFoundPct: 1.5, submitPct: 1.5 });
+  // Room for every key: no "other" series.
+  const all = usageByKey(rows, ["11-29", "11-30"], names);
+  expect(all.series).toEqual([
+    { id: "a", name: "Jellyfin", total: 100 },
+    { id: "b", name: "脚本", total: 10 },
+    { id: "c", name: "Kodi", total: 2 },
+  ]);
 
-  const maxed = usageBarHeights({ found: 998, notFound: 1, submitted: 1 }, 1000);
-  expect(maxed.notFoundPct).toBe(1.5);
-  expect(maxed.submitPct).toBe(1.5);
-  expect(maxed.foundPct + maxed.notFoundPct + maxed.submitPct).toBeCloseTo(100, 6);
+  const folded = usageByKey(rows, ["11-29", "11-30"], names, 1);
+  expect(folded.series.map((s) => [s.id, s.total])).toEqual([
+    ["a", 100],
+    [OTHER_USAGE_SERIES, 12],
+  ]);
+  expect(folded.series[1]?.name).toBe("其他 2 把密钥");
+  // The 11-01 row is outside the axis and only counts toward totals.
+  expect(folded.days).toEqual([
+    { date: "11-29", values: [1, 0] },
+    { date: "11-30", values: [0, 12] },
+  ]);
+
+  // A single extra key is shown by name rather than as "其他 1 把密钥".
+  expect(usageByKey(rows, ["11-30"], names, 2).series.map((s) => s.id)).toEqual(["a", "b", "c"]);
 });
 
 test("catalogRows merges authority externalIds (tmdb, tvdb, imdb, trakt) with catalog associations in CATALOG_ORDER", () => {

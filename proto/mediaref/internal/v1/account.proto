@@ -82,6 +82,28 @@ message ApiUsageDay {
   int64 submitted = 4;
 }
 
+// One key's counts on one day; days with no calls for the key are omitted.
+message ApiUsageKeyDay {
+  // UTC date, YYYY-MM-DD.
+  string date = 1;
+  string key_id = 2;
+  int64 found = 3;
+  int64 not_found = 4;
+  int64 submitted = 5;
+}
+
+// Calls over the whole window from one key, endpoint and client.
+message ApiUsageClient {
+  string key_id = 1;
+  // get_media, batch_get_media or create_change_request; empty for calls recorded before
+  // endpoints were tracked.
+  string endpoint = 2;
+  // First product token of the caller's User-Agent (self-reported); empty when absent or not
+  // recorded.
+  string client = 3;
+  int64 count = 4;
+}
+
 message ApiKeyLastUsed {
   string key_id = 1;
   string last_used_at = 2;
@@ -95,6 +117,9 @@ message GetApiUsageRequest {
 message GetApiUsageResponse {
   repeated ApiUsageDay days = 1;
   repeated ApiKeyLastUsed last_used = 2;
+  repeated ApiUsageKeyDay key_days = 3;
+  // Largest first.
+  repeated ApiUsageClient clients = 4;
 }
 
 service AccountService {

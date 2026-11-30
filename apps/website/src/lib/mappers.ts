@@ -10,7 +10,7 @@ import type * as internalProto from "@media-ref/client/internal";
 import { formatDateTime } from "./format";
 import type {
   ApiKeyItem,
-  ApiTrendDay,
+  ApiUsageKeyDay,
   AutoCheckItem,
   CardItem,
   ChangeRequestItem,
@@ -563,26 +563,59 @@ export function apiKeyFromProto(
 }
 
 /**
- * Stacked bar segment percentages (`found`, `notFound`, `submitted`) for the 14-day API usage
- * chart. Non-zero segments keep at least a 1.5% sliver while the total stays within 100%.
+ * Stacked bar segment percentages for the 14-day API usage chart. Non-zero segments keep at least
+ * a 1.5% sliver; any overflow past 100% comes off the largest segment (the first one on ties).
  */
-export function usageBarHeights(
-  day: Pick<ApiTrendDay, "found" | "notFound" | "submitted">,
-  maxDayTotal: number,
-): { foundPct: number; notFoundPct: number; submitPct: number } {
-  if (maxDayTotal <= 0) {
-    return { foundPct: 0, notFoundPct: 0, submitPct: 0 };
+export function stackHeights(values: readonly number[], max: number): number[] {
+  if (max <= 0) return values.map(() => 0);
+  const pcts = values.map((value) => (value > 0 ? Math.max((value / max) * 100, 1.5) : 0));
+  const excess = pcts.reduce((sum, pct) => sum + pct, 0) - 100;
+  if (excess > 0) {
+    const largest = pcts.indexOf(Math.max(...pcts));
+    pcts[largest] = Math.max(0, pcts[largest]! - excess);
   }
-  const raw = (value: number) => (value > 0 ? Math.max((value / maxDayTotal) * 100, 1.5) : 0);
-  let foundPct = raw(day.found);
-  let notFoundPct = raw(day.notFound);
-  let submitPct = raw(day.submitted);
-  const total = foundPct + notFoundPct + submitPct;
-  if (total > 100) {
-    const excess = total - 100;
-    if (foundPct >= notFoundPct && foundPct >= submitPct) foundPct = Math.max(0, foundPct - excess);
-    else if (notFoundPct >= submitPct) notFoundPct = Math.max(0, notFoundPct - excess);
-    else submitPct = Math.max(0, submitPct - excess);
+  return pcts;
+}
+
+export const OTHER_USAGE_SERIES = "__other";
+
+/**
+ * Splits the per-key usage rows into chart series: the `limit` busiest keys by total, then one
+ * "其他" series for the rest. `dates` fixes the x axis (zero-filled); rows for other dates are
+ * ignored. Each day's `values` lines up with `series`.
+ */
+export function usageByKey(
+  keyDays: readonly ApiUsageKeyDay[],
+  dates: readonly string[],
+  keyNames: ReadonlyMap<string, string>,
+  limit = 5,
+): {
+  series: Array<{ id: string; name: string; total: number }>;
+  days: Array<{ date: string; values: number[] }>;
+} {
+  const totals = new Map<string, number>();
+  for (const row of keyDays) {
+    totals.set(row.keyId, (totals.get(row.keyId) ?? 0) + row.found + row.notFound + row.submitted);
   }
-  return { foundPct, notFoundPct, submitPct };
+  const ranked = [...totals].filter(([, total]) => total > 0).sort((a, b) => b[1] - a[1]);
+  const top = ranked.length > limit + 1 ? ranked.slice(0, limit) : ranked;
+  const series = top.map(([id, total]) => ({ id, name: keyNames.get(id) ?? id, total }));
+  const rest = ranked.slice(top.length);
+  if (rest.length > 0) {
+    series.push({
+      id: OTHER_USAGE_SERIES,
+      name: `其他 ${rest.length} 把密钥`,
+      total: rest.reduce((sum, [, total]) => sum + total, 0),
+    });
+  }
+  const indexOf = new Map(top.map(([id], index) => [id, index]));
+  const byDate = new Map(dates.map((date) => [date, series.map(() => 0)]));
+  for (const row of keyDays) {
+    const values = byDate.get(row.date);
+    if (!values) continue;
+    const index = indexOf.get(row.keyId) ?? (rest.length > 0 ? series.length - 1 : -1);
+    if (index < 0) continue;
+    values[index]! += row.found + row.notFound + row.submitted;
+  }
+  return { series, days: [...byDate].map(([date, values]) => ({ date, values })) };
 }
