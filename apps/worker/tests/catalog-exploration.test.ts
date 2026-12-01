@@ -2181,6 +2181,42 @@ describe("catalog-group exploration", () => {
     });
   });
 
+  test("once 年番1 is bounded, the convergence retry merges the blocked 年番3 with its saved range (#241)", async () => {
+    // 年番3 (2026) of a show TMDB starts in 2024: only its range's first episode shares its year.
+    const ctx = await setupAnnual(
+      () => callTool("submit_tmdb_id", { nativeId: "tv:236534", season: 1, episodeStart: 105 }),
+      { title: "牧神记 年番3", year: 2026, year1Open: true },
+    );
+    await ctx.runJobs();
+    expect(await ctx.mergedInto()).toBeNull();
+
+    // The data fix bounds 年番1 to its own 52 episodes; the sweep then retries the saved alert.
+    await ctx.testDb.writeDb
+      .updateTable("segments")
+      .set({ episode_end: 52 })
+      .where("episode_end", "is", null)
+      .where("association_id", "in", (eb) =>
+        eb
+          .selectFrom("associations")
+          .select("id")
+          .where("media_id", "=", ctx.parentId)
+          .where("namespace", "=", "bangumi"),
+      )
+      .execute();
+    const converged = await convergeDuplicateMedia(ctx.testDb.writeDb, {
+      outbound: ctx.outbound,
+      now: new Date(T0.getTime() + 7 * 86_400_000),
+    });
+    expect(converged.mergedPairs).toEqual([
+      expect.objectContaining({ sourceMediaId: ctx.mediaId, targetMediaId: ctx.parentId }),
+    ]);
+    expect(await ctx.mergedInto()).toBe(ctx.parentId);
+    // TMDB lists 115 episodes so far: placed on E105–156, flagged until the season catches up.
+    expect(await ctx.segments()).toEqual([
+      { season: 1, episode_start: 105, episode_end: 156, baseline: "tmdb", needs_review: true },
+    ]);
+  });
+
   test("a rival series that could hold the 年番 as well makes the range submission ambiguous (#241)", async () => {
     const toolReplies: unknown[] = [];
     let step = 0;
