@@ -526,6 +526,7 @@ async function hydrateMediaDocuments(
         "title",
         "episode_count",
         "listed_platforms",
+        "availability",
       ])
       .where("media_id", "in", mediaIds)
       .where("status", "in", allowedStatuses)
@@ -781,6 +782,7 @@ async function hydrateMediaDocuments(
       ...(row.listed_platforms !== null
         ? { listedPlatforms: row.listed_platforms.filter(isPlatformNamespace) }
         : {}),
+      ...(row.availability !== null ? { availability: row.availability } : {}),
     }));
 
     if (includeUnconfirmed && mediaChangeRequests.length > 0) {

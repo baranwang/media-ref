@@ -48,6 +48,15 @@ enum UnconfirmedAssociationSource {
   UNCONFIRMED_ASSOCIATION_SOURCE_CHANGE_REQUEST = 2;
 }
 
+// Whether a film's platform page plays the film.
+enum FeatureAvailability {
+  FEATURE_AVAILABILITY_UNSPECIFIED = 0;
+  // The page plays the film.
+  FEATURE_AVAILABILITY_FEATURE = 1;
+  // The platform marks the film not released there yet: only trailers or extras so far.
+  FEATURE_AVAILABILITY_PREVIEW_ONLY = 2;
+}
+
 enum PlatformStatus {
   PLATFORM_STATUS_UNSPECIFIED = 0;
   // The title has a confirmed association on this platform.
@@ -269,6 +278,8 @@ message Association {
   optional string title = 14;
   // Episodes on the page, from the same snapshot.
   optional int32 episode_count = 15;
+  // A film's platform page: whether it plays the film yet. Unset when not known.
+  optional FeatureAvailability availability = 16;
 }
 
 // Everything MediaRef knows about one title.

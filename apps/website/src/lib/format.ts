@@ -1,6 +1,10 @@
 /** Display formatting shared by pages (Chinese UI). */
 
-export { formatEpisodeRange, formatSegmentEpisodeLabel } from "@media-ref/ui/lib/media";
+export {
+  formatEpisodeRange,
+  formatMovieCoverageLabel,
+  formatSegmentEpisodeLabel,
+} from "@media-ref/ui/lib/media";
 
 export function formatRelativeTime(iso: string | null | undefined, now: Date = new Date()): string {
   if (!iso) return "";

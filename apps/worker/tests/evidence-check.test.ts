@@ -1943,6 +1943,14 @@ describe("Evidence Gate Step 2 end-to-end (#11)", () => {
     expect(mediaBody.document.media.type).toBe("movie");
     expect(mediaBody.document.associations).toHaveLength(1);
     expect(mediaBody.document.associations[0]?.nativeId).toBe("ss28281");
+    // The page lists the feature: shown as such, and read at the evidence check's time (#240).
+    expect(mediaBody.document.associations[0]?.availability).toBe("feature");
+    const stored = await testDb.readDb
+      .selectFrom("associations")
+      .select(["availability", "availability_checked_at"])
+      .where("native_id", "=", "ss28281")
+      .executeTakeFirstOrThrow();
+    expect(stored).toEqual({ availability: "feature", availability_checked_at: t0 });
   });
 
   test("a decision blocked on the request's row lock gives up within its lock timeout and is retried (#224)", async () => {
