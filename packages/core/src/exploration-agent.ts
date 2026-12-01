@@ -86,6 +86,7 @@ import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
 import { createChangeRequest, MediaServiceError } from "./media-service.ts";
 import { recordExplorationTokens } from "./exploration-scheduler.ts";
 import { reportPiUsage } from "./tokens-report.ts";
+import { placeCatalogEntryOnOwnTmdbSeriesInTx } from "./tmdb-sync.ts";
 import {
   buildCatalogLookupTools,
   buildQueryTools,
@@ -2204,6 +2205,18 @@ async function writeTmdbExternalIdsInTx(
           source: "agent",
         })
         .execute();
+    }
+    // Nobody held the series' ID, so this media is the series now: its 年番 segments go where the
+    // verified range puts them, as a merge would have put them (#241).
+    if (entryRange) {
+      await placeCatalogEntryOnOwnTmdbSeriesInTx(trx, {
+        mediaId,
+        season: entryRange.season,
+        firstEpisode: entryRange.firstEpisode,
+        tmdbSeasons: entry.snapshot.seasons,
+        actorUserId: EXPLORATION_AGENT_USER_ID,
+        now: ctx.now,
+      });
     }
     await fulfillCoveredCatalogDemandsInTx(trx, { mediaId, now: ctx.now });
     return submitted;
