@@ -148,6 +148,8 @@ export interface CompleteJobWithFencingInput {
   leaseGeneration: number;
   result?: Record<string, unknown>;
   now?: Date;
+  /** See `JobExecutionOutcome.lockFirst`. */
+  lockFirst?: (trx: Transaction<Database>) => Promise<void>;
   onCommit?: (trx: Transaction<Database>, job: BackgroundJob) => Promise<void>;
 }
 
@@ -193,6 +195,12 @@ export type JobExecutionOutcome =
   | {
       status: "completed";
       result?: Record<string, unknown>;
+      /**
+       * Takes, in the commit transaction and before its job row, the locks that come before row
+       * locks in the order at `ADVISORY_LOCK_CLASSES` and that `onCommit` will take: a merge holds
+       * them and then waits on job rows (#254).
+       */
+      lockFirst?: (trx: Transaction<Database>) => Promise<void>;
       onCommit?: (trx: Transaction<Database>, job: BackgroundJob) => Promise<void>;
     }
   | {
@@ -520,6 +528,9 @@ export async function completeJobWithFencing(
   const now = input.now ?? new Date();
 
   return db.transaction().execute(async (trx) => {
+    if (input.lockFirst) {
+      await input.lockFirst(trx);
+    }
     const updated = await trx
       .updateTable("background_jobs")
       .set({

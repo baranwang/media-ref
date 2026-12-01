@@ -699,6 +699,7 @@ export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWo
                 leaseGeneration: body.leaseGeneration,
                 result: outcome.result,
                 now: commitNow,
+                lockFirst: outcome.lockFirst,
                 onCommit: outcome.onCommit,
               }),
             );

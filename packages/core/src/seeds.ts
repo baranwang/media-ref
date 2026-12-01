@@ -507,6 +507,15 @@ async function upsertSeedAssociation(
 
     let media: ResolvedMediaRow | null = null;
     let mediaCreated = false;
+    // The media-namespace lock before any of the media's external IDs, in the order at
+    // ADVISORY_LOCK_CLASSES: approval takes it and then backfills the same IDs, so writing them
+    // first makes each wait on the other (#192, #254).
+    const lockMediaNamespace = (mediaId: string) =>
+      acquireAdvisoryLock(
+        trx,
+        ADVISORY_LOCK_CLASSES.MEDIA_NAMESPACE,
+        `${mediaId}:${input.namespace}`,
+      );
 
     const existingTmdbExt = await trx
       .selectFrom("associations")
@@ -542,6 +551,7 @@ async function upsertSeedAssociation(
 
           if (!candidateTmdb) {
             media = candidate;
+            await lockMediaNamespace(media.id);
             await trx
               .insertInto("associations")
               .values({
@@ -602,6 +612,7 @@ async function upsertSeedAssociation(
       media = created;
       mediaCreated = true;
     }
+    await lockMediaNamespace(media.id);
 
     if (normalizedImdbId) {
       await trx
@@ -636,12 +647,6 @@ async function upsertSeedAssociation(
         .onConflict((oc) => oc.doNothing())
         .execute();
     }
-
-    await acquireAdvisoryLock(
-      trx,
-      ADVISORY_LOCK_CLASSES.MEDIA_NAMESPACE,
-      `${media.id}:${input.namespace}`,
-    );
 
     const existingAssociation = await trx
       .selectFrom("associations")

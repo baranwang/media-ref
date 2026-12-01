@@ -1067,6 +1067,142 @@ describe("Duplicate media creation prevention & auto-merge (#99)", () => {
     expect(row.merged_into_media_id).toBe(tmdb.id);
   });
 
+  test("an approval does not wait for the merge lock of a collection duplicate it finds late (#254)", async () => {
+    const handle = await createTestDb();
+    handles.push(handle);
+    const db = handle.writeDb;
+    const outbound = createFakeOutboundClient({
+      fetchExternal(request) {
+        const url = new URL(request.url);
+        if (url.hostname === "frodo.douban.com" && url.pathname.includes("35235320")) {
+          return createDoubanSubjectResponse(request, {
+            id: "35235320",
+            title: "两京十五日",
+            year: "2026",
+            type: "tv",
+            episodesCount: 40,
+            imdbId: "tt9915020",
+          });
+        }
+        if (url.pathname.endsWith("/tv/203483")) {
+          return {
+            status: 200,
+            headers: { "content-type": "application/json" },
+            url: request.url,
+            body: JSON.stringify({
+              id: 203483,
+              name: "两京十五日",
+              original_name: "两京十五日",
+              first_air_date: "2026-06-01",
+              seasons: [{ season_number: 1, episode_count: 40, air_date: "2026-06-01" }],
+              external_ids: { imdb_id: "tt9915020" },
+            }),
+          };
+        }
+        throw new Error(`Unexpected outbound URL: ${request.url}`);
+      },
+    });
+    // The duplicate sorts before any media the approval creates: a merge of the pair takes its
+    // merge lock first.
+    const duplicate = await db
+      .insertInto("media")
+      .values({
+        id: "00000000-0000-4000-8000-000000000001",
+        type: "tv",
+        baseline: "douban",
+        title: "两京十五日",
+        original_title: "两京十五日",
+        year: 2026,
+        seasons: JSON.stringify([{ season: 1, episodeCount: 40, airYear: 2026 }]),
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    const doubanAssoc = await db
+      .insertInto("associations")
+      .values({
+        media_id: duplicate.id,
+        namespace: "douban",
+        native_id: "35235320",
+        status: "confirmed",
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await db
+      .insertInto("segments")
+      .values({
+        association_id: doubanAssoc.id,
+        season: 1,
+        episode_start: 1,
+        episode_end: 40,
+        target_episode_start: 1,
+        baseline: "douban",
+      })
+      .execute();
+    const cr = await createChangeRequest(db, {
+      submitterUserId: await ensureExplorationAgentUser(db),
+      targetExternalKey: "tmdb:tv:203483",
+      namespace: "douban",
+      nativeId: "35235320",
+      segments: [
+        { season: 1, episodeStart: 1, episodeEnd: 40, targetEpisodeStart: 1, baseline: "tmdb" },
+      ],
+      initialStatus: "needs_review",
+    });
+    const approve = () =>
+      approveChangeRequest(db, outbound, {
+        changeRequestId: cr.id,
+        reviewerUserId: null,
+        tmdbConfig: { accessToken: "test-tmdb-token" },
+      });
+
+    // Another approval or merge of the pair: the duplicate's merge lock, then the approved media's.
+    let failure: unknown;
+    await db.transaction().execute(async (trx) => {
+      await sql`select pg_advisory_xact_lock(1008, hashtext(${duplicate.id}))`.execute(trx);
+      let settled = false;
+      const approval = approve().then(
+        () => {
+          settled = true;
+        },
+        (error: unknown) => {
+          settled = true;
+          failure = error;
+        },
+      );
+      for (let i = 0; !settled; i += 1) {
+        const waiting = await sql<{ n: number }>`
+          select count(*)::int as n from pg_locks
+          where locktype = 'advisory' and classid = 1008 and not granted
+            and database = (select oid from pg_database where datname = current_database())
+        `.execute(handle.readDb);
+        if (waiting.rows[0]!.n > 0) break;
+        if (i > 200) throw new Error("approval never reached the duplicate's merge lock");
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      // Had the approval waited for the duplicate's lock while holding its own media's, the two
+      // would wait on each other: 40P01.
+      await sql`
+        select pg_advisory_xact_lock(1008, l.objid::int4)
+        from pg_locks l
+        where l.locktype = 'advisory' and l.classid = 1008 and l.granted
+          and l.pid <> pg_backend_pid()
+          and l.database = (select oid from pg_database where datname = current_database())
+      `.execute(trx);
+      await approval;
+    });
+    expect(failure).toMatchObject({ code: "55P03" });
+
+    // The retry, with no one holding the duplicate, merges it.
+    const { mediaId } = await approve();
+    expect(mediaId).not.toBe(duplicate.id);
+    const row = await db
+      .selectFrom("media")
+      .select("merged_into_media_id")
+      .where("id", "=", duplicate.id)
+      .executeTakeFirstOrThrow();
+    expect(row.merged_into_media_id).toBe(mediaId);
+  });
+
   test("catalog exploration automatically merges Douban-only duplicate into matching TMDB media via IMDb /find", async () => {
     const testDb = await createTestDb();
     handles.push(testDb);

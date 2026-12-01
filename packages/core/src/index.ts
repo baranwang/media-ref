@@ -81,7 +81,12 @@ export {
   type RecordDemandForReadInput,
   type RecordDemandsForBatchReadInput,
 } from "./demands.ts";
-export { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES, type AdvisoryLockClass } from "./locks.ts";
+export {
+  acquireAdvisoryLock,
+  ADVISORY_LOCK_CLASSES,
+  type AdvisoryLockClass,
+  tryAdvisoryLockOrThrow,
+} from "./locks.ts";
 export {
   collectNormalizedTitleCandidates,
   evaluateEvidenceGate,

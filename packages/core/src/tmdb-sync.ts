@@ -2193,7 +2193,8 @@ export async function placeCatalogEntryOnOwnTmdbSeriesInTx(
  *    rewrites (#229);
  * 4. those change request rows. An evidence check's commit takes its job row and then its request
  *    row (`completeJobWithFencing`, `changeRequestUnchangedInTx`): the same order, so neither side
- *    holds what the other is waiting for;
+ *    holds what the other is waiting for. A commit that may approve takes the request's media's
+ *    merge lock before both (`JobExecutionOutcome.lockFirst`), as in step 1 (#254);
  * 5. everything else the merge moves: external ids, segments, variants, associations and their
  *    revisions, the source's other change requests (variant remap, media), review corrections,
  *    platform checks, demands, review alerts.

@@ -1,4 +1,5 @@
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
+import { sql } from "kysely";
 import { afterEach, describe, expect, test } from "vite-plus/test";
 import {
   createFakeOutboundClient,
@@ -185,6 +186,78 @@ describe("seed importers (#32)", () => {
         await testDb.writeDb.selectFrom("association_revisions").select("id").execute()
       ).length;
       expect(revCountAfter).toBe(revCountBefore);
+    });
+
+    test("takes the media-namespace lock before it writes the media's external IDs, as approval does (#254)", async () => {
+      const testDb = await setupDb();
+      const db = testDb.writeDb;
+      const now = new Date("2026-11-24T00:00:00.000Z");
+      const media = await db
+        .insertInto("media")
+        .values({ type: "movie", baseline: "tmdb", title: "肖申克的救赎", year: 1994 })
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      await db
+        .insertInto("associations")
+        .values({
+          media_id: media.id,
+          namespace: "tmdb",
+          native_id: "movie:278",
+          is_external_id: true,
+          status: "confirmed",
+          source: "sync",
+        })
+        .execute();
+
+      let summary: ReturnType<typeof importWikidataMovieSeeds> | undefined;
+      await db.transaction().execute(async (trx) => {
+        // Approval of a Douban association on this media: the media-namespace lock, then the
+        // catalog's external IDs it backfills.
+        await sql`select pg_advisory_xact_lock(1002, hashtext(${`${media.id}:douban`}))`.execute(
+          trx,
+        );
+        summary = importWikidataMovieSeeds(
+          db,
+          [{ P4947: "278", P4529: "1292052", P345: "tt0111161", title: "肖申克的救赎" }],
+          { now },
+        );
+        summary.catch(() => {});
+        for (let i = 0; ; i += 1) {
+          const waiting = await sql<{ n: number }>`
+            select count(*)::int as n from pg_locks
+            where locktype = 'advisory' and classid = 1002 and not granted
+              and database = (select oid from pg_database where datname = current_database())
+          `.execute(testDb.readDb);
+          if (waiting.rows[0]!.n > 0) break;
+          if (i > 200) throw new Error("seed import never waited on the media-namespace lock");
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        // Had the import already written this ID, the two would wait on each other: 40P01.
+        await trx
+          .insertInto("associations")
+          .values({
+            media_id: media.id,
+            namespace: "imdb",
+            native_id: "tt0111161",
+            is_external_id: true,
+            status: "confirmed",
+            source: "agent",
+          })
+          .execute();
+      });
+      expect(await summary).toMatchObject({ associationsCreated: 1 });
+
+      const rows = await db
+        .selectFrom("associations")
+        .select(["namespace", "native_id", "source", "status"])
+        .where("media_id", "=", media.id)
+        .orderBy("namespace")
+        .execute();
+      expect(rows).toEqual([
+        { namespace: "douban", native_id: "1292052", source: null, status: "seed_unconfirmed" },
+        { namespace: "imdb", native_id: "tt0111161", source: "agent", status: "confirmed" },
+        { namespace: "tmdb", native_id: "movie:278", source: "sync", status: "confirmed" },
+      ]);
     });
   });
 
