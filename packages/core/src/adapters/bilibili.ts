@@ -486,6 +486,20 @@ async function fetchPremiereYear(
 }
 
 /**
+ * The season page says its feature is not out yet: `publish.is_started` 0 (沙丘3 ss369767), or a
+ * release shown as 敬请期待 (奥德赛 ss261280 is "started" with only extras). `rights.is_preview` is
+ * no such mark: 肖申克的救赎 ss28274 carries it too. A released film the region hides has a date.
+ */
+function isAwaitingRelease(result: Record<string, unknown>): boolean {
+  const publish = result.publish;
+  if (!publish || typeof publish !== "object" || Array.isArray(publish)) {
+    return false;
+  }
+  const { is_started: isStarted, pub_time_show: shown } = publish as Record<string, unknown>;
+  return isStarted === 0 || (typeof shown === "string" && shown.includes("敬请期待"));
+}
+
+/**
  * The season's main episodes from the section API (`main_section.episodes`), or null.
  * It answers for 港澳台-only seasons that the season API hides (-404 from other regions) or
  * returns without episodes. Best effort: any failure is null.
@@ -633,6 +647,8 @@ export const bilibiliAdapter: Tier3Adapter<"bilibili"> = {
         ? listed
         : await fetchSectionEpisodes(seasonId, outbound);
     const featureEpisodes = extracted !== null ? selectBroadcastEpisodes(extracted) : null;
+    const previewOnly =
+      (featureEpisodes === null || featureEpisodes.length === 0) && isAwaitingRelease(result);
     const aliases = collectAliases(result, title);
     const originalTitle = nonEmptyString(result.jp_title);
 
@@ -649,6 +665,7 @@ export const bilibiliAdapter: Tier3Adapter<"bilibili"> = {
         ...(fromGenre ? { mediaTypeFromGenre: true } : {}),
         featureEpisodeCount: featureEpisodes !== null ? featureEpisodes.length : null,
         featureEpisodes: featureEpisodes ?? [],
+        ...(previewOnly ? { previewOnly: true as const } : {}),
       },
     };
   },

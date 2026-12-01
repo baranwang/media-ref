@@ -558,6 +558,7 @@ function buildSystemPrompt(
     ...(movie
       ? [
           "   The catalog entry is a movie: the collection's feature is the whole film, so the segments are empty, and that is right. There is no season to fetch or to correct; fetching the collection is enough.",
+          "   A film's official page often goes up before the film, with only trailers or extras (collection.previewOnly: the platform marks it not released yet). It is still the film's page and plays the film once released, and the site shows it as trailers only until then: judge the identity, and do not reject it for having no feature yet.",
         ]
       : []),
     "3. A platform episode number is the position in the collection's feature episode list, counted from 1, not the number in the episode title.",

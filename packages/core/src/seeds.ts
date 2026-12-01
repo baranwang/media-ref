@@ -2286,6 +2286,7 @@ export function createSeedEvidenceCheckJobHandler(
         ...(collectionResult.info.listedPlatforms
           ? { listedPlatforms: [...collectionResult.info.listedPlatforms] }
           : {}),
+        ...(collectionResult.info.previewOnly ? { previewOnly: true } : {}),
       },
       gate: {
         decision: gate.decision,

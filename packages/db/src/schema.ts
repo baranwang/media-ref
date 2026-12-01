@@ -120,6 +120,7 @@ export type AssociationNamespaceRow =
   | "bangumi";
 export type NamespaceVerificationModeRow = "sync" | "evidence";
 export type AssociationStatusRow = "confirmed" | "seed_unconfirmed" | "delisted";
+export type AssociationAvailabilityRow = "feature" | "preview_only";
 export type ChangeRequestStatusRow = "pending_evidence" | "approved" | "needs_review" | "rejected";
 export type SubmitterTypeRow = "human" | "agent";
 export type DemandNamespaceGroupRow = "platform" | "catalog";
@@ -198,6 +199,13 @@ export interface AssociationsTable {
   episode_count: number | null;
   /** Douban only: platforms its "where to watch" lists (null = not fetched yet). */
   listed_platforms: string[] | null;
+  /**
+   * Platform pages of films: the feature is up, or the page has only trailers or extras so far
+   * (null = not known). Display only, like the snapshot above; refreshed by re-fetching (#240).
+   */
+  availability: AssociationAvailabilityRow | null;
+  /** When `availability` was last read from the platform. */
+  availability_checked_at: Date | null;
   /** The whole-media association on an authority catalog: the media's External ID. */
   is_external_id: Generated<boolean>;
   /** Only set on External IDs. */

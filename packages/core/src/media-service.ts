@@ -19,6 +19,7 @@ import {
   type SegmentValidationError,
 } from "@media-ref/client";
 import type {
+  AssociationAvailabilityRow,
   AssociationNamespaceRow,
   ChangeRequestsTable,
   Db,
@@ -242,18 +243,55 @@ export function isAssociationNamespace(value: string): value is AssociationNames
   return isNamespace(value);
 }
 
+/**
+ * Whether a film's platform page plays the feature (#240): `preview_only` only on the platform's
+ * own not-yet-released mark, `feature` when it lists the feature, otherwise not known (null). An
+ * empty or unreadable feature list alone is not a preview: released films whose list the adapter
+ * cannot see look the same (#151).
+ */
+export function collectionAvailability(collection: {
+  featureEpisodeCount?: unknown;
+  previewOnly?: unknown;
+}): AssociationAvailabilityRow | null {
+  const count = collection.featureEpisodeCount;
+  if (typeof count === "number" && Number.isInteger(count) && count > 0) return "feature";
+  return collection.previewOnly === true ? "preview_only" : null;
+}
+
 /** Display snapshot of the collection/entry from `evidence.collection` (ADR 0001). */
 export function extractCollectionDisplay(evidence: unknown): {
   title?: string;
   episode_count?: number;
   listed_platforms?: string[];
+  availability?: AssociationAvailabilityRow | null;
+  availability_checked_at?: Date;
 } {
-  const collection = parseJsonObject(evidence)?.collection;
-  if (!collection || typeof collection !== "object") {
+  const record = parseJsonObject(evidence);
+  const collection = record?.collection;
+  if (!collection || typeof collection !== "object" || Array.isArray(collection)) {
     return {};
   }
-  const { title, featureEpisodeCount, listedPlatforms } = collection as Record<string, unknown>;
+  const { namespace, title, featureEpisodeCount, listedPlatforms } = collection as Record<
+    string,
+    unknown
+  >;
+  const catalog = record.catalog;
+  const isMovieOnPlatform =
+    typeof namespace === "string" &&
+    isPlatformNamespace(namespace) &&
+    !!catalog &&
+    typeof catalog === "object" &&
+    (catalog as Record<string, unknown>).mediaType === "movie";
+  const checkedAt =
+    typeof record.checkedAt === "string" ? new Date(record.checkedAt) : new Date(Number.NaN);
   return {
+    // Only films show it. Always written for them, so a page whose feature went live clears it.
+    ...(isMovieOnPlatform
+      ? {
+          availability: collectionAvailability(collection as Record<string, unknown>),
+          ...(Number.isNaN(checkedAt.getTime()) ? {} : { availability_checked_at: checkedAt }),
+        }
+      : {}),
     ...(Array.isArray(listedPlatforms)
       ? {
           listed_platforms: listedPlatforms.filter(

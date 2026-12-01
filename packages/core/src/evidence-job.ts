@@ -775,6 +775,7 @@ function createUnguardedEvidenceCheck(options: EvidenceCheckJobOptions): JobHand
         ...(collectionResult.info.listedPlatforms
           ? { listedPlatforms: [...collectionResult.info.listedPlatforms] }
           : {}),
+        ...(collectionResult.info.previewOnly ? { previewOnly: true } : {}),
       },
       gate: {
         decision: gate.decision,

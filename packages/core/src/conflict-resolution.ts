@@ -936,6 +936,7 @@ function summarizeCollectionInfo(info: CollectionInfo): JsonObject {
     featureEpisodeCount: info.featureEpisodeCount,
     externalIds: info.externalIds ?? {},
     ...(info.listedPlatforms ? { listedPlatforms: [...info.listedPlatforms] } : {}),
+    ...(info.previewOnly ? { previewOnly: true } : {}),
   };
 }
 

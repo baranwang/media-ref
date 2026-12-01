@@ -241,6 +241,46 @@ describe("Youku Tier 1, 2 & 3 adapter", () => {
     }
   });
 
+  test("marks an unreleased film's trailer-only show previewOnly, not one whose rights lapsed (#240)", async () => {
+    const film = (show: Record<string, unknown>, total = 0) =>
+      youkuAdapter.fetchCollection(
+        "dedc0dbcef234f7fbe68",
+        showStub({ name: "复仇者联盟5", category: "电影", released: "2026-12-16", ...show }, total),
+      );
+    // 复仇者联盟5 before release: trailers, nothing ever collected, rights not settled.
+    const upcoming = await film({
+      hasvideotype: ["预告片", "独家策划"],
+      episode_collected: "0",
+      copyright_status: "unknow",
+    });
+    expect(upcoming).toMatchObject({
+      status: "found",
+      info: { featureEpisodeCount: null, previewOnly: true },
+    });
+
+    // Released films whose feature is gone list trailers without 正片 as well (#151).
+    for (const show of [
+      { hasvideotype: ["预告片", "剧集看点"], episode_collected: "1", copyright_status: "expired" },
+      {
+        hasvideotype: ["预告片", "花絮"],
+        episode_collected: "0",
+        copyright_status: "unauthorized",
+      },
+      { hasvideotype: [], episode_collected: "0", copyright_status: "unknow" },
+    ]) {
+      const result = await film(show);
+      expect(result.status === "found" && result.info.previewOnly).toBeUndefined();
+    }
+
+    // Out: the feature is listed, so it is no preview whatever the tags say.
+    const released = await film(
+      { hasvideotype: ["正片", "预告片"], episode_collected: "1", copyright_status: "authorized" },
+      1,
+    );
+    expect(released).toMatchObject({ status: "found", info: { featureEpisodeCount: 1 } });
+    expect(released.status === "found" && released.info.previewOnly).toBeUndefined();
+  });
+
   test("handles unknown IDs, API errors, 5xx, bad JSON and timeouts", async () => {
     const cases: Array<[string, (path: string) => unknown, string]> = [
       ["00000000000000000001", () => [], "not_found"],

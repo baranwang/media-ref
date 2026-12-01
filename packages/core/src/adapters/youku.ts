@@ -183,6 +183,27 @@ function normalizeShowId(raw: unknown): string | null {
   return match ? match[1]!.toLowerCase() : null;
 }
 
+/**
+ * The show has trailers but never had its feature: `hasvideotype` lists 预告片 and no 正片, no
+ * episode was ever collected, and the rights are not expired or unauthorized. Released films whose
+ * rights lapsed list trailers without 正片 too (恐怖游轮 `cc161626962411de83b1`, expired; 幽灵公主
+ * `cc007618962411de83b1`, unauthorized), so those rights rule it out. Upcoming films read `unknow`
+ * (复仇者联盟5 `dedc0dbcef234f7fbe68`, 奥德赛 `cbcb504f8c9e40fca8e9`).
+ */
+function isAwaitingRelease(show: Record<string, unknown>): boolean {
+  const types = Array.isArray(show.hasvideotype) ? show.hasvideotype : [];
+  const collected = Number(show.episode_collected);
+  const rights = nonEmptyString(show.copyright_status);
+  return (
+    types.includes("预告片") &&
+    !types.includes("正片") &&
+    Number.isFinite(collected) &&
+    collected === 0 &&
+    rights !== "expired" &&
+    rights !== "unauthorized"
+  );
+}
+
 type OpenApiResult =
   | { kind: "ok"; data: Record<string, unknown> }
   | { kind: "not_found"; reason: string }
@@ -414,6 +435,7 @@ export const youkuAdapter: Tier3Adapter<"youku"> = {
       }),
     );
     const aliases = collectAliases(show.data.alias, title);
+    const previewOnly = featureEpisodes.length === 0 && isAwaitingRelease(show.data);
 
     return {
       status: "found",
@@ -430,6 +452,7 @@ export const youkuAdapter: Tier3Adapter<"youku"> = {
         featureEpisodeCount:
           featureEpisodes.length === 0 || truncated ? null : featureEpisodes.length,
         featureEpisodes,
+        ...(previewOnly ? { previewOnly: true as const } : {}),
       },
     };
   },

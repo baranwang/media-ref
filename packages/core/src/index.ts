@@ -288,8 +288,17 @@ export {
   type ReportInvalidAssociationResult,
 } from "./invalidation.ts";
 export {
+  AVAILABILITY_REFRESH_BATCH_SIZE,
+  AVAILABILITY_REFRESH_INTERVAL_MS,
+  AVAILABILITY_REFRESH_JOB_TYPE,
+  createAvailabilityRefreshJobHandler,
+  enqueueAvailabilityRefreshes,
+  type AvailabilityRefreshJobOptions,
+} from "./availability-refresh.ts";
+export {
   approveChangeRequest,
   approveChangeRequestInTransaction,
+  collectionAvailability,
   createChangeRequest,
   EVIDENCE_CHECK_JOB_TYPE,
   getChangeRequestById,

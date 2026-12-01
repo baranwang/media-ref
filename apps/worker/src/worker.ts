@@ -5,10 +5,12 @@ import type {
 } from "@cloudflare/workers-types";
 import { tracing } from "cloudflare:workers";
 import {
+  AVAILABILITY_REFRESH_JOB_TYPE,
   claimDueJobs,
   startLeasedJob,
   completeJobWithFencing,
   convergeDuplicateMedia,
+  createAvailabilityRefreshJobHandler,
   createEvidenceCheckJobHandler,
   createExplorationAgentExecutor,
   createExplorationJobHandler,
@@ -32,6 +34,7 @@ import {
   INVALIDATION_RECHECK_JOB_TYPE,
   releaseLeaseOnDispatchFailure,
   rescheduleJobWithFencing,
+  enqueueAvailabilityRefreshes,
   enqueuePendingEvidenceChecks,
   enqueuePendingReviews,
   enqueueTmdbLookupDemands,
@@ -385,6 +388,9 @@ export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWo
       tmdbConfig: deps.config?.catalog?.tmdb ?? deps.config?.tmdb,
       tmdbGateway: deps.config?.catalog?.tmdbGateway ?? deps.tmdbGateway,
     }),
+    [AVAILABILITY_REFRESH_JOB_TYPE]: createAvailabilityRefreshJobHandler({
+      adapterRegistry: deps.adapterRegistry,
+    }),
     [TMDB_SYNC_JOB_TYPE]: createTmdbSyncJobHandler({
       tmdbConfig: deps.config?.tmdb,
       tmdbGateway: deps.tmdbGateway,
@@ -475,6 +481,19 @@ export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWo
       if (!deps.config?.jobTypes || deps.config.jobTypes.includes(REVIEW_AGENT_JOB_TYPE)) {
         await runScheduledStep("review_sweep_failed", REVIEW_AGENT_JOB_TYPE, () =>
           enqueuePendingReviews(deps.db, { now }),
+        );
+      }
+
+      // Film pages with only trailers so far: read them again so they turn to the feature (#240).
+      // Every quarter hour is enough for a daily re-read and keeps the sweep's scan rare.
+      if (
+        now.getUTCMinutes() % 15 === 0 &&
+        (!deps.config?.jobTypes || deps.config.jobTypes.includes(AVAILABILITY_REFRESH_JOB_TYPE))
+      ) {
+        await runScheduledStep(
+          "availability_refresh_sweep_failed",
+          AVAILABILITY_REFRESH_JOB_TYPE,
+          () => enqueueAvailabilityRefreshes(deps.db, { now }),
         );
       }
 
