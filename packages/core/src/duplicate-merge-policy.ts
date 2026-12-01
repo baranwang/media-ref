@@ -182,7 +182,7 @@ const SMALL_NUMERAL_REGEX = /^([一二三四五六七八九])?(十)?([一二三�
 const CN_DIGITS = "一二三四五六七八九";
 
 /** 1–99 in Arabic or Chinese numerals (「二」「十一」「二十三」); null otherwise. */
-function parseSmallNumeral(raw: string): number | null {
+export function parseSmallNumeral(raw: string): number | null {
   if (/^\d{1,2}$/.test(raw)) return Number(raw);
   const m = SMALL_NUMERAL_REGEX.exec(raw);
   if (!raw || !m) return null;

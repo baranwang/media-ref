@@ -45,8 +45,14 @@ import {
 
 export { computeNotFoundBackoffSeconds, DEFAULT_NOT_FOUND_BACKOFF_SECONDS } from "./demands.ts";
 import {
+  findAnnualPartParent,
+  lockAnnualPartParentInTx,
+  type AnnualPartParentMatch,
+} from "./annual-part.ts";
+import {
   findReusableMediaForPrefetchedCatalogInTx,
   resolveCanonicalMediaIdInTx,
+  type CatalogEntrySeasonPlacement,
 } from "./duplicate-merge-policy.ts";
 import {
   enqueueJob,
@@ -1732,6 +1738,7 @@ export function createExplorationJobHandler(
 
       const existingMediaId = await findExistingMediaIdByExternalKey(ctx.db, externalKey);
       let verifiedCatalog: Extract<CatalogVerificationResult, { status: "found" }> | null = null;
+      let annualParent: AnnualPartParentMatch | null = null;
 
       if (!existingMediaId) {
         const tmdbGateway =
@@ -1788,6 +1795,11 @@ export function createExplorationJobHandler(
         }
 
         verifiedCatalog = verification;
+        // A 「年番N」 entry joins its parent series' media rather than an orphan (#249); on any doubt,
+        // a TMDB failure included, it gets its own media as before.
+        annualParent = await findAnnualPartParent(ctx.db, verification, tmdbGateway).catch(
+          () => null,
+        );
       }
 
       const mergeTxResult = await ctx.db.transaction().execute(async (trx) => {
@@ -1869,6 +1881,7 @@ export function createExplorationJobHandler(
 
         const mediaForDemandKey = await findExistingMediaIdByExternalKey(trx, externalKey);
         let resolvedMediaId = mediaForDemandKey;
+        let annualPlacement: CatalogEntrySeasonPlacement | null = null;
         if (!resolvedMediaId && !verifiedCatalog) return { kind: "stale" as const };
         if (!resolvedMediaId && verifiedCatalog) {
           const reusable = await findReusableMediaForPrefetchedCatalogInTx(trx, {
@@ -1902,56 +1915,82 @@ export function createExplorationJobHandler(
               return deferUnverifiedTarget();
             }
           }
+          // No media holds the entry's keys: a 「年番N」 entry reuses its parent series' media,
+          // placed on the parent's range, when the match still holds under lock (#249).
+          if (!resolvedMediaId && annualParent && initAssoc) {
+            const parent = await lockAnnualPartParentInTx(trx, verifiedCatalog, annualParent);
+            if (parent) {
+              resolvedMediaId = parent.id;
+              annualPlacement = parent.placement;
+            }
+          }
           await sql`savepoint resolve_catalog_identity`.execute(trx);
         }
 
-        const reused = resolvedMediaId !== null;
-        const media =
-          resolvedMediaId !== null
-            ? await trx
-                .selectFrom("media")
-                .select(["id", "type", "baseline", "seasons"])
-                .where("id", "=", resolvedMediaId)
-                .executeTakeFirstOrThrow()
-            : await trx
-                .insertInto("media")
-                .values({
-                  type: verifiedCatalog!.mediaType,
-                  baseline: verifiedCatalog!.baseline,
-                  title: verifiedCatalog!.snapshot.title,
-                  original_title: verifiedCatalog!.snapshot.originalTitle,
-                  year: verifiedCatalog!.snapshot.year,
-                  seasons: JSON.stringify(verifiedCatalog!.snapshot.seasons),
-                })
-                .returning(["id", "type", "baseline", "seasons"])
-                .executeTakeFirstOrThrow();
+        const bindMedia = async (existingId: string | null) => {
+          const media =
+            existingId !== null
+              ? await trx
+                  .selectFrom("media")
+                  .select(["id", "type", "baseline", "seasons"])
+                  .where("id", "=", existingId)
+                  .executeTakeFirstOrThrow()
+              : await trx
+                  .insertInto("media")
+                  .values({
+                    type: verifiedCatalog!.mediaType,
+                    baseline: verifiedCatalog!.baseline,
+                    title: verifiedCatalog!.snapshot.title,
+                    original_title: verifiedCatalog!.snapshot.originalTitle,
+                    year: verifiedCatalog!.snapshot.year,
+                    seasons: JSON.stringify(verifiedCatalog!.snapshot.seasons),
+                  })
+                  .returning(["id", "type", "baseline", "seasons"])
+                  .executeTakeFirstOrThrow();
+          const keys = new Set<string>();
+          if (!mediaForDemandKey && verifiedCatalog) {
+            const { ownedKeys, hasConflict } = await backfillMissingExternalIdsInTx(trx, {
+              mediaId: media.id,
+              externalIds: verifiedCatalog.externalIds ?? {},
+            });
+            for (const key of ownedKeys) keys.add(key);
+            if (initAssoc) {
+              if (
+                hasConflict ||
+                !(await ensureInitialCatalogAssociationInTx(
+                  trx,
+                  media,
+                  initAssoc,
+                  verifiedCatalog.snapshot,
+                  existingId !== null,
+                  ctx.now,
+                  existingId !== null ? annualPlacement : null,
+                ))
+              )
+                return { media, keys, bound: false };
+              keys.add(formatExternalKey(initAssoc));
+            }
+          }
+          return { media, keys, bound: true };
+        };
+
+        let binding = await bindMedia(resolvedMediaId);
+        if (!binding.bound && annualPlacement) {
+          // The parent can't take the part (年番1's open end still claims the range): the entry
+          // gets its own media as before, and catalog exploration may merge it later (#241).
+          await sql`rollback to savepoint resolve_catalog_identity`.execute(trx);
+          annualPlacement = null;
+          binding = await bindMedia(null);
+        }
+        if (!binding.bound) {
+          await sql`rollback to savepoint resolve_catalog_identity`.execute(trx);
+          return deferUnverifiedTarget();
+        }
+        const { media, keys: mergeExternalKeys } = binding;
         resolvedMediaId = media.id;
         const mediaSeasons = parseSeasonsSnapshotJson(media.seasons);
         const mediaType = media.type;
-        const mergeExternalKeys = new Set<string>();
         if (!mediaForDemandKey && verifiedCatalog) {
-          const { ownedKeys, hasConflict } = await backfillMissingExternalIdsInTx(trx, {
-            mediaId: media.id,
-            externalIds: verifiedCatalog.externalIds ?? {},
-          });
-          for (const key of ownedKeys) mergeExternalKeys.add(key);
-          if (initAssoc) {
-            if (
-              hasConflict ||
-              !(await ensureInitialCatalogAssociationInTx(
-                trx,
-                media,
-                initAssoc,
-                verifiedCatalog.snapshot,
-                reused,
-                ctx.now,
-              ))
-            ) {
-              await sql`rollback to savepoint resolve_catalog_identity`.execute(trx);
-              return deferUnverifiedTarget();
-            }
-            mergeExternalKeys.add(formatExternalKey(initAssoc));
-          }
           // Catalog aliases can consume a demand only after their canonical key is bound.
           if (!mergeExternalKeys.has(verifiedCatalog.canonicalKey ?? externalKey)) {
             await sql`rollback to savepoint resolve_catalog_identity`.execute(trx);
