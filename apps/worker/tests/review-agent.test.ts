@@ -140,6 +140,7 @@ function httpStub(request: ExternalHttpRequest): ExternalHttpResponse {
           episode_number: i + 1,
           name: `第${i + 1}集`,
           air_date: "2019-07-13",
+          runtime: 25,
         })),
       });
     }
@@ -208,6 +209,30 @@ function httpStub(request: ExternalHttpRequest): ExternalHttpResponse {
           badge_type: 0,
           section_type: 0,
           duration: 1500000,
+        })),
+      },
+    });
+  }
+  if (request.namespace === "bilibili" && /season_id=2889[23]\b/.test(url)) {
+    // 灵笼 as a fan guide (#241): ss28892 is titled 「带你看《灵笼》」; ss28893 has the plain
+    // title, but its entries run three minutes against TMDB's 25. Both are listed as features.
+    const guide = url.includes("season_id=28892");
+    return jsonResponse(url, {
+      code: 0,
+      message: "success",
+      result: {
+        season_id: guide ? 28892 : 28893,
+        title: guide ? "带你看《灵笼》" : "灵笼",
+        type: 4,
+        ...premieredOn("2019-07-13 11:00:00"),
+        episodes: LINGLONG_TITLES.map((title, i) => ({
+          id: (guide ? 340000 : 350000) + i,
+          title,
+          long_title: "",
+          badge: "",
+          badge_type: 0,
+          section_type: 0,
+          duration: 180000,
         })),
       },
     });
@@ -1254,6 +1279,60 @@ describe("review agent (#75)", () => {
         reviewAgent: { fallback: expect.stringContaining("segment reaches collection episode 17") },
       },
     });
+  });
+
+  test.each([
+    ["ss28892", "derivative_work_title"],
+    ["ss28893", "episode_duration_too_short"],
+  ])(
+    "牧神记 (#241): an approval of a fan guide (%s) is refused by code, whatever the model explained",
+    async (nativeId, blocker) => {
+      // The model approves as the review agent did for 「带你看《牧神记》」: it explains every
+      // conflict away, the title one as only a guide's title over the same identity.
+      const approvesGuide: ScriptedModel = (request) => {
+        const turn = turnOf(request);
+        if (turn === 0) {
+          return reply(turn, [
+            ["get_collection", { namespace: "bilibili", id: nativeId }],
+            ["get_catalog_season", { season: 1 }],
+          ]);
+        }
+        return reply(turn, [
+          [
+            "approve",
+            {
+              reasons: conflictCodes(request).map((code) => ({
+                code,
+                reason: "合集标题只是系列导看，不否定身份；平台标为正片",
+              })),
+            },
+          ],
+        ]);
+      };
+      const ctx = track(await setup(approvesGuide));
+      const id = await ctx.submit(nativeId);
+      await ctx.drain();
+      const cr = await ctx.changeRequest(id);
+      expect(cr).toMatchObject({
+        status: "rejected",
+        evidence: {
+          reviewAgent: { verdict: "reject", fallback: expect.stringContaining(blocker) },
+        },
+      });
+      expect(cr.applied_association_id).toBeNull();
+    },
+  );
+
+  test("the review prompt names derivative works as a veto the model must not explain away (#241)", async () => {
+    const ctx = track(await setup(approvesLikeLinglong));
+    await ctx.submit();
+    await ctx.drain();
+    const system = ctx.outbound.modelRequests[0]!.messages.find(
+      (m) => m.role === "system",
+    )!.content;
+    expect(system).toContain("同人, 导看, 带你看, 解说");
+    expect(system).toContain("Do not explain a title_mismatch away");
+    expect(system).toContain("does not make them the feature");
   });
 
   test("a model outage puts the review back for an hour instead of rejecting", async () => {
