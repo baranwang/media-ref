@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
 import {
+  buildCatalogTargetSnapshotFromTmdb,
   createFakeOutboundClient,
   createTmdbGateway,
   isTraktSyncEnabled,
@@ -41,6 +42,38 @@ describe("TmdbGateway", () => {
     const gateway = createTmdbGateway(outbound, { apiKey: "test-api-key" });
     const result = await gateway.fetchMediaSnapshotAndExternalIds("movie", "603");
     expect(result?.externalIds.tvdb).toBe("movie:169");
+  });
+
+  test("carries a movie's runtime into the catalog evidence, and none when TMDB lists 0 (#260)", async () => {
+    const outbound = createFakeOutboundClient({
+      fetchExternal(request): ExternalHttpResponse {
+        const id = /\/movie\/(\d+)/.exec(request.url)?.[1];
+        if (request.namespace === "tmdb" && id) {
+          return {
+            status: 200,
+            headers: { "content-type": "application/json" },
+            url: request.url,
+            body: JSON.stringify({
+              id: Number(id),
+              title: "九色鹿",
+              release_date: "1981-01-01",
+              runtime: id === "238263" ? 25 : 0,
+              external_ids: {},
+            }),
+          };
+        }
+        throw new Error(`Unexpected request: ${request.url}`);
+      },
+    });
+    const gateway = createTmdbGateway(outbound, { apiKey: "test-api-key" });
+    const listed = await gateway.fetchMediaSnapshotAndExternalIds("movie", "238263");
+    expect(listed?.runtimeMinutes).toBe(25);
+    expect(buildCatalogTargetSnapshotFromTmdb(listed!).evidence.runtimeMinutes).toBe(25);
+    const unlisted = await gateway.fetchMediaSnapshotAndExternalIds("movie", "1");
+    expect(unlisted?.runtimeMinutes).toBeUndefined();
+    expect(buildCatalogTargetSnapshotFromTmdb(unlisted!).evidence).not.toHaveProperty(
+      "runtimeMinutes",
+    );
   });
 
   test("falls back to separate /external_ids endpoint when append_to_response is omitted and handles Trakt failure gracefully", async () => {

@@ -1956,6 +1956,92 @@ describe("Evidence Gate: a film in a genre channel (#227)", () => {
     expect(codes(collection)).not.toContain("media_type_genre_channel");
   });
 
+  describe("a short film, against the catalog runtime (#260)", () => {
+    // 九色鹿 (1981): TMDB runtime 25 minutes; Bilibili 国创 ss2537 holds one 1458-second entry.
+    const nineColorDeer: CatalogEvidence = {
+      namespace: "tmdb",
+      canonicalId: "movie:238263",
+      mediaType: "movie",
+      title: "九色鹿",
+      year: 1981,
+      seasons: [],
+      runtimeMinutes: 25,
+      externalIds: { tmdb: "movie:238263" },
+    };
+    const short = (durationSeconds: number | undefined, overrides: Partial<CollectionInfo> = {}) =>
+      film({
+        canonicalId: "ss2537",
+        title: "九色鹿",
+        year: 1981,
+        featureEpisodes: [{ index: 1, title: "九色鹿", durationSeconds }],
+        ...overrides,
+      });
+    const shortCodes = (collection: CollectionInfo, runtimeMinutes: number | null = 25) =>
+      evaluateEvidenceGateStep1({ ...nineColorDeer, runtimeMinutes }, collection).conflicts.map(
+        (c) => c.code,
+      );
+
+    test.each([
+      { name: "九色鹿 24m against 25m", durationSeconds: 1458, runtimeMinutes: 25 },
+      { name: "雪孩子 21m against 20m", durationSeconds: 1275, runtimeMinutes: 20 },
+      { name: "雪孩子 on iQIYI, 1223s against 20m", durationSeconds: 1223, runtimeMinutes: 20 },
+      { name: "三个和尚 1179s against 20m", durationSeconds: 1179, runtimeMinutes: 20 },
+      {
+        name: "a 10-minute short within the 3-minute floor",
+        durationSeconds: 760,
+        runtimeMinutes: 10,
+      },
+      { name: "a feature within 15%", durationSeconds: 5400, runtimeMinutes: 100 },
+    ])("$name: a conflict the review agent may weigh", ({ durationSeconds, runtimeMinutes }) => {
+      expect(shortCodes(short(durationSeconds), runtimeMinutes)).toEqual([
+        "media_type_genre_channel",
+      ]);
+    });
+
+    test.each([
+      { name: "a clip far shorter than the film", collection: short(300) },
+      { name: "a trailer", collection: short(90) },
+      { name: "an entry well past the runtime", collection: short(2400) },
+      { name: "an entry of unknown length", collection: short(undefined) },
+      {
+        name: "a collection of several shorts",
+        collection: short(1458, {
+          featureEpisodeCount: 2,
+          featureEpisodes: [
+            { index: 1, durationSeconds: 1458 },
+            { index: 2, durationSeconds: 1458 },
+          ],
+        }),
+      },
+      { name: "a recap", collection: short(1458, { title: "九色鹿 总集篇" }) },
+      {
+        name: "a special",
+        collection: short(1458, {
+          featureEpisodes: [{ index: 1, title: "九色鹿 特别篇", durationSeconds: 1458 }],
+        }),
+      },
+      {
+        name: "a TV edit",
+        collection: short(1458, {
+          featureEpisodes: [{ index: 1, longTitle: "九色鹿 TV版", durationSeconds: 1458 }],
+        }),
+      },
+    ])("$name keeps the media_type_mismatch no review overrides", ({ collection }) => {
+      expect(shortCodes(collection)).toContain("media_type_mismatch");
+      expect(shortCodes(collection)).not.toContain("media_type_genre_channel");
+    });
+
+    test("a feature-length entry far from a known runtime is not the film", () => {
+      // 45 minutes clears the 40-minute floor, but not a 100-minute film's runtime.
+      expect(shortCodes(short(2700), 100)).toEqual(["media_type_mismatch"]);
+    });
+
+    test("without a catalog runtime, the 40-minute floor still decides", () => {
+      expect(shortCodes(short(1458), null)).toEqual(["media_type_mismatch"]);
+      expect(shortCodes(short(2700), null)).toEqual(["media_type_genre_channel"]);
+    });
+  });
+
   test("a tv catalog still matches a genre channel's series", () => {
     expect(
       evaluateEvidenceGateStep1(

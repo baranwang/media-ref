@@ -13,20 +13,51 @@ export type EvidenceGateDecision = "pass" | "needs_review";
 
 /** A film runs at least this long; a TV special or an episode usually does not. */
 const FILM_MIN_DURATION_SECONDS = 40 * 60;
+/**
+ * How far an entry may run from the catalog's movie runtime and still be that film: TMDB lists
+ * whole minutes, and platforms add or trim logos, credits and title cards. A clip, a trailer or a
+ * 花絮 falls well outside this; a 20-minute 美术片 at 21 minutes does not (#260).
+ */
+const FILM_RUNTIME_TOLERANCE_RATIO = 0.15;
+/** The tolerance never drops below this, so a very short film is not held to seconds. */
+const FILM_RUNTIME_TOLERANCE_MIN_SECONDS = 3 * 60;
 /** Labels of a TV edit, a recap or a special: one long entry that is still not the film. */
 const NOT_A_FILM_MARKER = /总集|總集|特别篇|特別篇|tv\s*版|电视版|電視版|剧集版|劇集版/iu;
 
 /**
- * Whether a collection is tv only because its platform files it under a genre channel (动漫, 纪录片,
- * 少儿), while it holds a single feature entry of film length, as a film in that channel does. Its
- * media type then says nothing against a movie: the review agent decides, instead of no one.
- * A series, a TV edit or a recap keeps the plain media_type_mismatch.
+ * Whether an entry runs as long as the film: within the tolerance of the catalog's runtime when
+ * the catalog lists one, otherwise at least the length of a film.
  */
-function isFilmInGenreChannel(collection: CollectionInfo): boolean {
+function runsAsLongAsTheFilm(
+  durationSeconds: number | null | undefined,
+  catalogRuntimeMinutes: number | null | undefined,
+): boolean {
+  if (typeof durationSeconds !== "number" || durationSeconds <= 0) return false;
+  if (typeof catalogRuntimeMinutes !== "number" || catalogRuntimeMinutes <= 0) {
+    return durationSeconds >= FILM_MIN_DURATION_SECONDS;
+  }
+  const runtimeSeconds = catalogRuntimeMinutes * 60;
+  const tolerance = Math.max(
+    runtimeSeconds * FILM_RUNTIME_TOLERANCE_RATIO,
+    FILM_RUNTIME_TOLERANCE_MIN_SECONDS,
+  );
+  return Math.abs(durationSeconds - runtimeSeconds) <= tolerance;
+}
+
+/**
+ * Whether a collection is tv only because its platform files it under a genre channel (动漫, 纪录片,
+ * 少儿, 国创), while it holds a single feature entry of the film's length, as a film in that
+ * channel does. Its media type then says nothing against a movie: the review agent decides,
+ * instead of no one. A series, a TV edit, a recap or a clip keeps the plain media_type_mismatch.
+ */
+function isFilmInGenreChannel(
+  collection: CollectionInfo,
+  catalogRuntimeMinutes: number | null | undefined,
+): boolean {
   if (collection.mediaType !== "tv" || collection.mediaTypeFromGenre !== true) return false;
   const [only, ...rest] = collection.featureEpisodes;
   if (!only || rest.length > 0 || collection.featureEpisodeCount !== 1) return false;
-  if ((only.durationSeconds ?? 0) < FILM_MIN_DURATION_SECONDS) return false;
+  if (!runsAsLongAsTheFilm(only.durationSeconds, catalogRuntimeMinutes)) return false;
   return ![collection.title, only.title, only.longTitle].some(
     (label) => label && NOT_A_FILM_MARKER.test(label),
   );
@@ -55,6 +86,8 @@ export interface CatalogEvidence {
   unairedSeasons?: readonly number[];
   /** Optional explicit episode count for single-season catalogs (e.g., Douban/Bangumi) or movies. */
   episodeCount?: number | null;
+  /** A movie's runtime in minutes as the catalog lists it (TMDB `runtime`), when it does. */
+  runtimeMinutes?: number | null;
   /**
    * External IDs fetched from the catalog during evidence check (e.g., tmdb, imdb, tvdb, trakt).
    * NEVER populated from submission input.
@@ -896,12 +929,12 @@ export function evaluateEvidenceGateStep1(
   } else if (collection.mediaType !== catalog.mediaType) {
     mediaTypeStatus = "mismatch";
     conflicts.push(
-      catalog.mediaType === "movie" && isFilmInGenreChannel(collection)
+      catalog.mediaType === "movie" && isFilmInGenreChannel(collection, catalog.runtimeMinutes)
         ? {
             step: 1,
             code: "media_type_genre_channel",
             field: "mediaType",
-            message: `Media type unverified: catalog=movie; ${collection.namespace}:${collection.canonicalId} is tv only by its genre channel and holds one feature-length entry. Check it is the whole film, not a series, a TV edit or a recap.`,
+            message: `Media type unverified: catalog=movie; ${collection.namespace}:${collection.canonicalId} is tv only by its genre channel and holds one entry of the film's length. Check it is the whole film, not a series, a TV edit or a recap.`,
             catalogValue: catalog.mediaType,
             collectionValue: collection.mediaType,
           }

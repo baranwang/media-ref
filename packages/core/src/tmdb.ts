@@ -27,6 +27,8 @@ export interface TmdbMediaFetchResult {
   type: MediaType;
   snapshot: MediaSnapshot;
   externalIds: TmdbExternalIdsSync;
+  /** A movie's TMDB `runtime` in minutes, when listed. */
+  runtimeMinutes?: number | null;
 }
 
 export interface TmdbIdentityDetails extends TmdbMediaFetchResult {
@@ -677,9 +679,15 @@ export function createTmdbGateway(
       ? await lookupTraktId(outbound, config, tmdbType, tmdbId, options?.signal)
       : extracted.trakt;
 
+    const runtimeMinutes =
+      tmdbType === "movie" && typeof data.runtime === "number" && data.runtime > 0
+        ? data.runtime
+        : null;
+
     return {
       base: {
         type: tmdbType,
+        ...(runtimeMinutes !== null ? { runtimeMinutes } : {}),
         snapshot: {
           title,
           originalTitle,

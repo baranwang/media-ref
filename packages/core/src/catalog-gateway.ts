@@ -461,6 +461,9 @@ export function buildCatalogTargetSnapshotFromTmdb(
       originalTitle: result.snapshot.originalTitle,
       year: result.snapshot.year,
       seasons: result.snapshot.seasons,
+      ...(typeof result.runtimeMinutes === "number" && result.runtimeMinutes > 0
+        ? { runtimeMinutes: result.runtimeMinutes }
+        : {}),
       externalIds: evidenceExternalIds,
     },
   };
