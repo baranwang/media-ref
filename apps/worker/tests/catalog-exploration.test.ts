@@ -2003,7 +2003,7 @@ describe("catalog-group exploration", () => {
   // numbered on across years (115 episodes from 2024). 年番1 is already on the parent at E1–52.
   async function setupAnnual(
     invokeModel: FakeOutboundHandlers["invokeModel"],
-    options: { title?: string; year?: number; year1Open?: boolean } = {},
+    options: { title?: string; year?: number; year1Open?: boolean; rival?: boolean } = {},
   ) {
     const title = options.title ?? "牧神记 年番2";
     const year = options.year ?? 2025;
@@ -2025,7 +2025,12 @@ describe("catalog-group exploration", () => {
         if (request.namespace === "tmdb" && url.pathname.endsWith("/search/tv")) {
           return json(request.url, { results: [] });
         }
-        if (url.pathname.endsWith("/tv/236534/season/1")) {
+        // A rival series with the same title, numbered on across the same years.
+        const series = options.rival
+          ? /\/tv\/(23653[45])(\/season\/1)?$/
+          : /\/tv\/(236534)(\/season\/1)?$/;
+        const hit = series.exec(url.pathname);
+        if (hit?.[2]) {
           return json(request.url, {
             episodes: Array.from({ length: 115 }, (_, i) => ({
               episode_number: i + 1,
@@ -2034,9 +2039,9 @@ describe("catalog-group exploration", () => {
             })),
           });
         }
-        if (url.pathname.endsWith("/tv/236534")) {
+        if (hit) {
           return json(request.url, {
-            id: 236534,
+            id: Number(hit[1]),
             name: "牧神记",
             original_name: "牧神记",
             first_air_date: "2024-10-27",
@@ -2174,6 +2179,33 @@ describe("catalog-group exploration", () => {
       autoMergeBlockedReason: "conflicting_catalog_association:bangumi",
       catalogEntryPlacement: { mediaId: ctx.mediaId, season: 1, firstEpisode: 53 },
     });
+  });
+
+  test("a rival series that could hold the 年番 as well makes the range submission ambiguous (#241)", async () => {
+    const toolReplies: unknown[] = [];
+    let step = 0;
+    const ctx = await setupAnnual(
+      (request) => {
+        const last = request.messages.at(-1);
+        if (last?.role === "tool") toolReplies.push(JSON.parse(last.content));
+        step += 1;
+        if (step === 1) return callTool("get_catalog_entry", { source: "tmdb", id: "tv:236535" });
+        if (step === 2)
+          return callTool("submit_tmdb_id", { nativeId: "tv:236534", season: 1, episodeStart: 53 });
+        return callTool("mark_not_found", { reason: "two candidate series" });
+      },
+      { rival: true },
+    );
+    await ctx.runJobs();
+    // The rival's title lacks 年番2 and it started in 2024, as the submitted series did: it is
+    // judged with the same range evidence, not ruled out by its title or year.
+    expect(toolReplies[1]).toMatchObject({
+      ok: false,
+      error: "IDENTITY_CHECK_FAILED",
+      reason: "ambiguous_tmdb_find",
+    });
+    expect(await ctx.mergedInto()).toBeNull();
+    expect(await externalIds(ctx.testDb, ctx.mediaId)).toEqual([]);
   });
 
   test("a 年番 whose range starts in another year, or another work's title, stays separate (#241)", async () => {

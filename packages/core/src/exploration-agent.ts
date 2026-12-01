@@ -2341,6 +2341,36 @@ function createTmdbLookup(
       return `Episode ${firstEpisode} first aired ${first.airDate}, not in the target's year ${entry.airYear}.`;
     return null;
   };
+  /**
+   * Whether `rival` could hold this entry as a yearly part as well: one of its regular seasons
+   * lists an episode after its first that first aired in the entry's year. A rival with that much
+   * range evidence is judged as the submission was, so a parent title without 「年番N」 or an earlier
+   * start year does not rule it out (#241).
+   */
+  const couldHoldEntryRange = async (
+    rival: TmdbIdentityDetails,
+    signal: AbortSignal,
+  ): Promise<boolean> => {
+    const own = ctx.media.snapshot.seasons.filter((s) => s.season > 0);
+    const entryYear = own.length === 1 ? own[0]!.airYear : null;
+    const parsed = parseTmdbNativeId(rival.externalIds.tmdb ?? "");
+    if (entryYear == null || !parsed) return false;
+    for (const season of rival.snapshot.seasons) {
+      if (season.season < 1 || (season.airYear != null && season.airYear > entryYear)) continue;
+      const episodes = await withinTmdbBudget(taskBudget, () =>
+        gateway.fetchSeasonEpisodes(parsed.id, season.season, signal),
+      );
+      // Unknown episodes can't rule the rival out.
+      if (!episodes) return true;
+      if (
+        episodes.some(
+          (e) => e.episode > 1 && e.airDate !== null && Number(e.airDate.slice(0, 4)) === entryYear,
+        )
+      )
+        return true;
+    }
+    return false;
+  };
   const submit = async (
     candidate: TmdbIdentityDetails,
     budget = taskBudget,
@@ -2363,8 +2393,16 @@ function createTmdbLookup(
       if (byTitle && other === undefined) return { reason: "incomplete_tmdb_search" };
       if (!other || key === candidate.externalIds.tmdb) continue;
       // A rival the same placement rules reach has the same evidence the submission relied on.
-      const rivalPlaced = placedSeason && countPlacesEntry(other);
-      const rival = evaluateTmdbIdentityMatch(ctx.media, source, finds, other, rivalPlaced);
+      const rivalRange = entryRange !== null && (await couldHoldEntryRange(other, budget.signal));
+      const rivalPlaced = (placedSeason && countPlacesEntry(other)) || rivalRange;
+      const rival = evaluateTmdbIdentityMatch(
+        ctx.media,
+        source,
+        finds,
+        other,
+        rivalPlaced,
+        rivalRange,
+      );
       if ("matchedBy" in rival && (byTitle || rival.matchedBy !== "title")) {
         return { reason: "ambiguous_tmdb_find" };
       }
