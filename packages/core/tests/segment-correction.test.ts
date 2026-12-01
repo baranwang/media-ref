@@ -447,4 +447,53 @@ describe("moving or revoking a Douban subject rechecks platform coverage (#232, 
     expect((await demand(db, season1)).status).toBe("fulfilled");
     expect((await demand(db, season7)).status).toBe("fulfilled");
   });
+
+  test("revoking a later approval reopens the platform demands of the season it restores (#244)", async () => {
+    const { db, mediaId, associationId, season1, season7 } = await setupPlatformCoverage();
+    // A later approval moved the subject to season 7: Bilibili alone fulfilled season 1, and
+    // season 7 wanted iQIYI too.
+    const later = await approve(
+      db,
+      { mediaId, associationId },
+      { season: 7, episodeStart: 1, episodeEnd: 10 },
+    );
+    await db
+      .updateTable("demands")
+      .set({ status: "fulfilled" })
+      .where("id", "=", season1)
+      .execute();
+    await db.updateTable("demands").set({ status: "open" }).where("id", "=", season7).execute();
+
+    // As the review agent's revoke does: take the approval back, then recheck the demands.
+    await db.transaction().execute(async (trx) => {
+      const { deletedSeasons, restoredSeasons } = await revokeChangeRequestInTx(trx, {
+        changeRequestId: later.changeRequestId,
+        reviewerUserId: "reviewer",
+        reason: "revoked",
+        evidence: {},
+        now,
+      });
+      expect({ deletedSeasons, restoredSeasons }).toEqual({
+        deletedSeasons: [7],
+        restoredSeasons: [1],
+      });
+      await reopenDemandsAfterRevokeInTx(trx, {
+        mediaId,
+        seasons: deletedSeasons,
+        restoredSeasons,
+        namespace: "douban",
+        now,
+      });
+    });
+
+    // The subject is back on season 1, which wants iQIYI again: explorable now, without another
+    // not-found round.
+    expect(await demand(db, season1)).toEqual({
+      status: "open",
+      not_found_count: 2,
+      next_eligible_at: now,
+    });
+    // Season 7 no longer wants iQIYI; Bilibili alone covers it.
+    expect((await demand(db, season7)).status).toBe("fulfilled");
+  });
 });

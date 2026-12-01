@@ -79,6 +79,7 @@ import {
   verifyAndAutoMergeDuplicateMediaInTx,
 } from "./duplicate-merge.ts";
 import { placeCatalogEntrySeason, resolveCanonicalMediaIdInTx } from "./duplicate-merge-policy.ts";
+import { ANNUAL_PART_SUFFIX } from "./annual-part.ts";
 import { parseCatalogTargetKey } from "./catalog-gateway.ts";
 import { loadCatalogEvidenceForMedia } from "./invalidation.ts";
 import { listLeadsForTarget, type Lead } from "./leads.ts";
@@ -1813,9 +1814,6 @@ async function loadTmdbLookupSourceContext(
     catalogSources,
   };
 }
-
-/** 「牧神记 年番2」 → 「牧神记」: a yearly part's title names the show plus the part (#241). */
-const ANNUAL_PART_SUFFIX = /\s*年番\s*[一二三四五六七八九十\d]+\s*$/u;
 
 function countMatchedIndependentTitles(
   media: ExplorationTargetMedia,

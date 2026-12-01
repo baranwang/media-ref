@@ -54,7 +54,9 @@ import {
   loadMediaMergeCandidateSnapshotInTx,
   parseMediaSeasonsJson,
   resolveCanonicalMediaIdInTx,
+  type CatalogEntrySeasonPlacement,
 } from "./duplicate-merge-policy.ts";
+import { annualPartSegmentOnParent } from "./annual-part.ts";
 import {
   fulfillCoveredDemandsForAssociationInTx,
   mergeExternalKeyDemandsIntoMedia,
@@ -1769,6 +1771,11 @@ export async function ensureInitialCatalogAssociationInTx(
   snapshot: CatalogTargetSnapshot["snapshot"],
   reused: boolean,
   now: Date,
+  /**
+   * A 「年番N」 entry placed on the reused parent series' season from a later episode (#249): its
+   * own E1–52 become the parent's S1 E53–104 instead of needing the season's count to match.
+   */
+  annualPlacement: CatalogEntrySeasonPlacement | null = null,
 ): Promise<boolean> {
   const { namespace, nativeId } = association;
   await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.MEDIA_NAMESPACE, `${media.id}:${namespace}`);
@@ -1788,12 +1795,29 @@ export async function ensureInitialCatalogAssociationInTx(
     // Douban/Bangumi describe their own entry as season 1, not necessarily the canonical show's first season.
     const regular = parseMediaSeasonsJson(media.seasons).filter((s) => s.season > 0);
     const count = snapshot.seasons.find((s) => s.season === 1)?.episodeCount;
-    if (
+    if (reused && annualPlacement) {
+      const parentSeason = regular.find((s) => s.season === annualPlacement.season);
+      if (!media.baseline || !count || !parentSeason) return false;
+      const placed = annualPartSegmentOnParent(
+        count,
+        annualPlacement,
+        parentSeason.episodeCount > 0 ? parentSeason.episodeCount : null,
+      );
+      segments.push({
+        season: annualPlacement.season,
+        episodeStart: placed.episodeStart,
+        episodeEnd: placed.episodeEnd,
+        targetEpisodeStart: 1,
+        baseline: media.baseline,
+        nonLinear: false,
+        needsReview: placed.needsReview,
+      });
+    } else if (
       reused &&
       (!media.baseline || regular.length !== 1 || !count || regular[0]!.episodeCount !== count)
     )
       return false;
-    if (media.baseline)
+    else if (media.baseline)
       segments.push({
         season: reused ? regular[0]!.season : 1,
         episodeStart: 1,
@@ -2817,7 +2841,9 @@ export async function rejectChangeRequestInTx(
 /**
  * Takes back the current approval by restoring the preceding confirmed change request or delisting
  * the association. The caller rechecks demand coverage for the seasons in the removed snapshot
- * (an empty list means the whole media).
+ * (an empty list means the whole media), and for the seasons the restored segments sit on (empty
+ * when the association is delisted), which a restored Douban subject's platform list now covers
+ * (#244).
  */
 export async function revokeChangeRequestInTx(
   trx: Transaction<Database>,
@@ -2828,7 +2854,11 @@ export async function revokeChangeRequestInTx(
     evidence: JsonObject;
     now: Date;
   },
-): Promise<{ changeRequest: ChangeRequestRecord; deletedSeasons: number[] }> {
+): Promise<{
+  changeRequest: ChangeRequestRecord;
+  deletedSeasons: number[];
+  restoredSeasons: number[];
+}> {
   const cr = await trx
     .selectFrom("change_requests")
     .selectAll()
@@ -3073,5 +3103,6 @@ export async function revokeChangeRequestInTx(
   return {
     changeRequest: toChangeRequestRecord(updated),
     deletedSeasons: [...new Set(snapshot.map((seg) => seg.season))],
+    restoredSeasons: [...new Set(restoredSegments.map((seg) => seg.season))],
   };
 }
