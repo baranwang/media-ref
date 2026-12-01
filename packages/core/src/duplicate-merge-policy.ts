@@ -1202,6 +1202,12 @@ export async function findReusableMediaForPrefetchedCatalogInTx(
     }
   }
 
+  // The merge locks before the rows, as mergeMediaInTx takes them: the caller may merge this
+  // media with another holder of the catalog's IDs, and a row locked first would block a
+  // concurrent merge that already holds the lock this caller then waits for (#251).
+  for (const candidate of [...candidates].sort()) {
+    await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.MEDIA_MERGE, candidate);
+  }
   for (const candidate of candidates) {
     const row = await trx
       .selectFrom("media")

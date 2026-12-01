@@ -1910,11 +1910,15 @@ export async function approveChangeRequestInTransaction(
   // tmdb_sync lock the media FOR UPDATE and then its external IDs. Reading those IDs FOR SHARE
   // first and taking the row's key-share lock on the next insert makes each wait on the other
   // (#251). A merge this waited on redirects the media, so lock the canonical one.
+  // The media's merge lock comes first, as in mergeMediaInTx and exploration's TMDB write: an
+  // approval that merges upgrades the row to FOR UPDATE, which another approval's key-share lock
+  // would block while that one waits for the merge lock (#251).
   const lockMediaInTx = async (
     row: ResolvedMediaRow,
     namespaces: readonly string[],
   ): Promise<ResolvedMediaRow> => {
     for (;;) {
+      await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.MEDIA_MERGE, row.id);
       for (const ns of new Set(namespaces)) {
         await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.MEDIA_NAMESPACE, `${row.id}:${ns}`);
       }

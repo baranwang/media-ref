@@ -28,6 +28,7 @@ import {
   type Tier3Adapter,
 } from "@media-ref/core";
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
+import { sql } from "kysely";
 import { afterEach, describe, expect, test } from "vite-plus/test";
 import { createBackgroundWorker } from "../src/index.ts";
 import {
@@ -973,6 +974,98 @@ describe("Duplicate media creation prevention & auto-merge (#99)", () => {
       expect(row.merged_into_media_id).toBe(sameTitle ? tmdb.id : null);
     },
   );
+
+  test("an approval that merges takes the media's merge lock before its row lock (#251)", async () => {
+    const handle = await createTestDb();
+    handles.push(handle);
+    const db = handle.writeDb;
+    const createMovie = () =>
+      db
+        .insertInto("media")
+        .values({ type: "movie", title: "First film", year: 2020 })
+        .returning("id")
+        .executeTakeFirstOrThrow();
+    const tmdb = await createMovie();
+    const imdb = await createMovie();
+    await db
+      .insertInto("associations")
+      .values([
+        {
+          media_id: tmdb.id,
+          namespace: "tmdb",
+          native_id: "movie:10",
+          is_external_id: true,
+          status: "confirmed",
+        },
+        {
+          media_id: imdb.id,
+          namespace: "imdb",
+          native_id: "tt0000002",
+          is_external_id: true,
+          status: "confirmed",
+        },
+      ])
+      .execute();
+    const cr = await createChangeRequest(db, {
+      submitterUserId: await ensureExplorationAgentUser(db),
+      targetExternalKey: "trakt:movie:7",
+      namespace: "douban",
+      nativeId: "400",
+      initialStatus: "needs_review",
+    });
+    const outbound = createFakeOutboundClient({
+      fetchExternal({ url }) {
+        return {
+          url,
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            title: "First film",
+            year: 2020,
+            ids: { trakt: 7, tmdb: 10, imdb: "tt0000002" },
+          }),
+        };
+      },
+    });
+
+    // Another approval of the same media merging it, in mergeMediaInTx's order: the merge locks,
+    // then the media rows FOR UPDATE.
+    const ids = [tmdb.id, imdb.id].sort();
+    let approval: Promise<{ mediaId: string }> | undefined;
+    await db.transaction().execute(async (trx) => {
+      for (const id of ids)
+        await sql`select pg_advisory_xact_lock(1008, hashtext(${id}))`.execute(trx);
+      approval = approveChangeRequest(db, outbound, {
+        changeRequestId: cr.id,
+        reviewerUserId: null,
+      });
+      approval.catch(() => {});
+      for (let i = 0; ; i += 1) {
+        const waiting = await sql<{ n: number }>`
+          select count(*)::int as n from pg_locks
+          where locktype = 'advisory' and classid = 1008 and not granted
+        `.execute(handle.readDb);
+        if (waiting.rows[0]!.n > 0) break;
+        if (i > 200) throw new Error("approval never waited on the merge lock");
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      // Had the approval already key-share-locked a media row, the two would wait on each other: 40P01.
+      await trx
+        .selectFrom("media")
+        .select("id")
+        .where("id", "in", ids)
+        .orderBy("id")
+        .forUpdate()
+        .execute();
+    });
+    expect((await approval!).mediaId).toBe(tmdb.id);
+    const row = await db
+      .selectFrom("media")
+      .select("merged_into_media_id")
+      .where("id", "=", imdb.id)
+      .executeTakeFirstOrThrow();
+    expect(row.merged_into_media_id).toBe(tmdb.id);
+  });
 
   test("catalog exploration automatically merges Douban-only duplicate into matching TMDB media via IMDb /find", async () => {
     const testDb = await createTestDb();
