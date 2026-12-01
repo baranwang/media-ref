@@ -565,6 +565,9 @@ function buildSystemPrompt(
     "   The collection must be the work's own feature, not a derivative work about it. Each of these is a veto: a title, alias, tag or episode title saying 同人, 导看, 带你看, 解说, 二创, 混剪, 速看, reaction or the like; episodes much shorter than the catalog's (a 3-minute entry against a 20-minute episode); episode titles that are not the feature's episode titles. Do not explain a title_mismatch away as only a guide's or channel's title when the identity still holds: a guide, commentary or fan-made compilation is another work, even when its entries are numbered like the feature's. A platform labelling such entries 正片 does not make them the feature. With a veto, reject (or revoke) and say which signal you found.",
     "   Example: Youku 「带你看《牧神记》」 (2025·同人, 610 entries of about 3 minutes, titled 「带你看《牧神记》 第53话 黄金宫余波」) is not 牧神记 (20-minute episodes; episode 53 is 麻翻黄金宫), although Youku marks the entries 正片 and its numbering lines up.",
     "3. A platform episode number is the position in the collection's feature episode list, counted from 1, not the number in the episode title.",
+    "   changeRequest.mapping spells out the segments, one line each in platform order: 「平台合集第 M 位 → 目录第 S 季第 N 集」 means the collection's M-th feature entry is catalog season S episode N. Judge the mapping from these lines. In the raw segments, targetEpisodeStart is the platform position (M) and episodeStart the catalog episode (N); corrections use the same fields.",
+    "   Before rejecting for misplaced episodes, write what you found in the same direction (platform position → catalog episode) and compare it line by line with mapping. If every line matches, the mapping is right: do not reject it as reversed or misplaced.",
+    "   Example: a Bilibili collection whose first six entries are catalog episodes 3, 2, 6, 4, 5, 1 is submitted as 平台合集第 1 位 → 目录第 3 季第 3 集, 平台合集第 2 位 → 目录第 3 季第 2 集, 平台合集第 3 位 → 目录第 3 季第 6 集, 平台合集第 4 位 → 目录第 3 季第 4 集, 平台合集第 5 位 → 目录第 3 季第 5 集, 平台合集第 6 位 → 目录第 3 季第 1 集, 平台合集第 7–52 位 → 目录第 3 季第 7–52 集. That is right; 「episode 1 is at position 6」 says the same thing from the other side.",
     "4. Extras (chapters, recaps, specials) mixed into the platform's list shift every later position. Check that each segment's episodes land on the right positions.",
     "   Example: 灵笼 season 1 on Bilibili has 16 entries: 001–006, 中章, 007–012, 终章上, 终章下, 特别篇. TMDB season 1 has 12 episodes; 中章, 终章 and 特别篇 are in TMDB season 0. Mapping the whole season from position 1 puts TMDB 7–12 on positions 7–12, one off. The right segments are episodes 1–6 at positions 1–6 and 7–12 at positions 8–13. Extras at the end of the list need no split.",
     "   The reverse also happens: one entry holding two episodes (titled like 01-02) pulls every later position one back. Map the first of the pair to that entry and leave the second unmapped; two episodes cannot share a position.",
@@ -629,6 +632,8 @@ function requestPayload(
       nativeId: cr.nativeId,
       variantDescription: cr.variantDescription,
       setDefaultVariant: cr.setDefaultVariant,
+      // Read this, not the raw fields: their direction is easy to flip (#261).
+      mapping: describeSegmentMapping(cr.segments),
       segments: cr.segments,
     },
     conflictCodes,
@@ -648,6 +653,48 @@ function requestPayload(
         }
       : {}),
   };
+}
+
+/**
+ * The segments as the model reads them, one line per segment in platform order:
+ * 「平台合集第 M 位 → 目录第 S 季第 N 集」 (#261). In a segment, `targetEpisodeStart` is the
+ * platform position and `episodeStart` the catalog episode, a direction the raw field names leave
+ * easy to flip on an out-of-order, episode-by-episode mapping.
+ */
+export function describeSegmentMapping(
+  segments: ReadonlyArray<
+    Pick<NormalizedSegment, "season" | "episodeStart" | "episodeEnd" | "targetEpisodeStart"> & {
+      nonLinear?: boolean;
+    }
+  >,
+): string[] {
+  if (segments.length === 0) {
+    return ["平台合集整体 → 目录条目整体（无分集段）"];
+  }
+  const describe = (s: (typeof segments)[number]): string => {
+    const season = `目录第 ${s.season} 季`;
+    if (s.nonLinear) {
+      return s.episodeStart === 1 && s.episodeEnd === null
+        ? `平台合集整体 → ${season}整季（不按集对应）`
+        : `平台合集整体 → ${season}第 ${s.episodeStart}–${s.episodeEnd ?? "末"} 集（不按集对应）`;
+    }
+    if (s.episodeEnd === null) {
+      return `平台合集第 ${s.targetEpisodeStart} 位起 → ${season}第 ${s.episodeStart} 集起，逐位对应到该季末`;
+    }
+    if (s.episodeEnd === s.episodeStart) {
+      return `平台合集第 ${s.targetEpisodeStart} 位 → ${season}第 ${s.episodeStart} 集`;
+    }
+    const lastPosition = s.targetEpisodeStart + s.episodeEnd - s.episodeStart;
+    return `平台合集第 ${s.targetEpisodeStart}–${lastPosition} 位 → ${season}第 ${s.episodeStart}–${s.episodeEnd} 集`;
+  };
+  return [...segments]
+    .sort(
+      (a, b) =>
+        Number(Boolean(a.nonLinear)) - Number(Boolean(b.nonLinear)) ||
+        a.targetEpisodeStart - b.targetEpisodeStart ||
+        a.season - b.season,
+    )
+    .map(describe);
 }
 
 /** A conclusion tool for a group session: it names the request it decides. */
@@ -691,10 +738,21 @@ const CORRECTION_PROPERTIES = {
     items: {
       type: "object",
       properties: {
-        season: { type: "integer" },
-        episodeStart: { type: "integer" },
-        episodeEnd: { type: ["integer", "null"] },
-        targetEpisodeStart: { type: "integer" },
+        season: { type: "integer", description: "Catalog season." },
+        episodeStart: {
+          type: "integer",
+          description:
+            "First catalog episode number of the run (目录第 N 集), not a platform position.",
+        },
+        episodeEnd: {
+          type: ["integer", "null"],
+          description: "Last catalog episode number of the run; null runs to the season's end.",
+        },
+        targetEpisodeStart: {
+          type: "integer",
+          description:
+            "Platform position (平台合集第 M 位, counted from 1 in the feature list) that episodeStart is on.",
+        },
         nonLinear: {
           type: "boolean",
           description:
