@@ -371,12 +371,14 @@ export const browseServiceImpl: ServiceImpl<typeof proto.BrowseService> = {
           id: a.id,
           card,
           ...(a.season !== null ? { season: a.season } : {}),
+          seasons: a.seasons,
           startedAt: a.startedAt.toISOString(),
           ...(a.finishedAt ? { finishedAt: a.finishedAt.toISOString() } : {}),
           platforms: a.platforms.map((p) =>
             create(proto.ExplorationPlatformResultSchema, {
               namespace: p.namespace,
               status: p.status,
+              ...(p.season !== null && a.seasons.length > 1 ? { season: p.season } : {}),
               ...(p.reason ? { reason: p.reason } : {}),
               ...(p.changeRequestId ? { changeRequestId: p.changeRequestId } : {}),
               ...(p.liveChangeRequestId ? { liveChangeRequestId: p.liveChangeRequestId } : {}),

@@ -20,6 +20,8 @@ export type ExplorationResultStatus =
 
 export interface ExplorationPlatformResult {
   namespace: string;
+  /** The season this result is for, in a job that explored several seasons of one media (#239). */
+  season: number | null;
   status: ExplorationResultStatus;
   reason: string | null;
   changeRequestId: string | null;
@@ -30,6 +32,8 @@ export interface ExplorationActivityEntry {
   id: string;
   mediaId: string;
   season: number | null;
+  /** Every season the job explored, in order; one entry (or none for a whole media) otherwise. */
+  seasons: number[];
   startedAt: Date;
   finishedAt: Date | null;
   platforms: ExplorationPlatformResult[];
@@ -98,6 +102,7 @@ function reasonText(status: ExplorationResultStatus, raw: unknown): string | nul
 
 interface RawOutcome {
   namespace?: unknown;
+  season?: unknown;
   status?: unknown;
   reason?: unknown;
   changeRequestId?: unknown;
@@ -373,6 +378,7 @@ export async function listExplorationActivity(
     const payload = row.payload as {
       mediaId?: unknown;
       season?: unknown;
+      seasonDemands?: unknown;
       targetNamespaces?: unknown;
     };
     const mediaId =
@@ -386,11 +392,24 @@ export async function listExplorationActivity(
     }
     const rawSeason = row.result?.season ?? payload.season;
     const season = typeof rawSeason === "number" ? rawSeason : null;
+    // A job of several seasons lists them in its result, or while it runs in its payload.
+    const rawSeasons: unknown[] = running
+      ? Array.isArray(payload.seasonDemands)
+        ? payload.seasonDemands.map((d) => (d as { season?: unknown } | null)?.season)
+        : []
+      : Array.isArray(row.result?.seasons)
+        ? (row.result.seasons as unknown[])
+        : [];
+    const listed = rawSeasons.filter((s): s is number => typeof s === "number");
+    const seasons = listed.length > 0 ? listed : season === null ? [] : [season];
+    const outcomeSeason = (o: RawOutcome) =>
+      typeof o.season === "number" ? o.season : seasons.length > 1 ? null : season;
     const platforms: ExplorationPlatformResult[] = running
       ? (Array.isArray(payload.targetNamespaces) ? payload.targetNamespaces : [])
           .filter((ns): ns is string => typeof ns === "string")
           .map((namespace) => ({
             namespace,
+            season: seasons.length > 1 ? null : season,
             status: "searching",
             reason: null,
             changeRequestId: null,
@@ -406,6 +425,7 @@ export async function listExplorationActivity(
               return [
                 {
                   namespace: o.namespace,
+                  season: outcomeSeason(o),
                   status: "covered",
                   reason: reasonText("covered", "already_confirmed"),
                   changeRequestId: null,
@@ -417,6 +437,7 @@ export async function listExplorationActivity(
               return [
                 {
                   namespace: o.namespace,
+                  season: outcomeSeason(o),
                   status: "approved",
                   reason: reasonText("approved", o.reason),
                   changeRequestId: null,
@@ -435,7 +456,7 @@ export async function listExplorationActivity(
                   effectiveMediaId,
                   cr?.namespace ?? o.namespace,
                   cr?.nativeId ?? null,
-                  season,
+                  outcomeSeason(o),
                 );
                 const details = cr ? summarizeRejectedCrReason(cr) : null;
                 if (live) {
@@ -451,6 +472,7 @@ export async function listExplorationActivity(
                   return [
                     {
                       namespace: o.namespace,
+                      season: outcomeSeason(o),
                       status: "covered",
                       reason,
                       changeRequestId: crId,
@@ -461,6 +483,7 @@ export async function listExplorationActivity(
                 return [
                   {
                     namespace: o.namespace,
+                    season: outcomeSeason(o),
                     status: "rejected",
                     reason: details?.reason ?? reasonText("rejected", o.reason) ?? "未通过审核",
                     changeRequestId: crId,
@@ -471,6 +494,7 @@ export async function listExplorationActivity(
               return [
                 {
                   namespace: o.namespace,
+                  season: outcomeSeason(o),
                   status: resolvedStatus,
                   reason: reasonText(resolvedStatus, o.reason),
                   changeRequestId: crId,
@@ -483,6 +507,7 @@ export async function listExplorationActivity(
             return [
               {
                 namespace: o.namespace,
+                season: outcomeSeason(o),
                 status,
                 reason: reasonText(status, o.reason),
                 changeRequestId: crId,
@@ -495,6 +520,7 @@ export async function listExplorationActivity(
       id: row.id,
       mediaId,
       season,
+      seasons,
       startedAt: row.leased_at ?? row.created_at,
       finishedAt: running ? null : row.completed_at,
       platforms,

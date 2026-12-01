@@ -2679,7 +2679,8 @@ export function createExplorationAgentExecutor(
     const registry: AdapterRegistry = ctx.adapterRegistry ?? defaultRegistry;
     const platformOutcomes: PlatformExplorationOutcome[] = [];
     const task: ExplorationTaskBudget = {
-      deadlineMs: startMs + config.maxDurationMs,
+      // A season sharing its job with others (#239) also stops at the time that job has left.
+      deadlineMs: startMs + Math.min(config.maxDurationMs, ctx.timeBudgetMs ?? Infinity),
       clockMs,
       usage: { tokens: 0, byModel: new Map() },
     };

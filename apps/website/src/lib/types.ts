@@ -51,6 +51,8 @@ export type ExplorationStatus =
 
 export interface ExplorationPlatformView {
   namespace: Namespace;
+  /** Set in a job that explored several seasons of one media (#239). */
+  season: number | null;
   status: ExplorationStatus;
   reason: string | null;
   changeRequestId: string | null;
@@ -61,6 +63,8 @@ export interface ExplorationItem {
   id: string;
   card: CardItem;
   season: number | null;
+  /** Every season the job explored; one search of each platform covers them all. */
+  seasons: number[];
   startedAt: string;
   finishedAt: string | null;
   platforms: ExplorationPlatformView[];

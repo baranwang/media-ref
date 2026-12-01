@@ -130,6 +130,8 @@ message ExplorationPlatformResult {
   optional string change_request_id = 4;
   // Set for "covered" when the initially rejected request is now live via another approved request.
   optional string live_change_request_id = 5;
+  // The season this result is for, set when the job explored several seasons of one media.
+  optional int32 season = 6;
 }
 
 message ExplorationActivity {
@@ -140,6 +142,9 @@ message ExplorationActivity {
   // Unset while the job is running.
   optional string finished_at = 5;
   repeated ExplorationPlatformResult platforms = 6;
+  // Every season the job explored, in order; one platform search covers them all. Empty for a
+  // movie or a whole media; `season` is the first of them.
+  repeated int32 seasons = 7;
 }
 
 message ExplorationSummary {

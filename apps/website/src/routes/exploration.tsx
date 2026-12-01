@@ -13,7 +13,7 @@ import { NAMESPACE_LABELS, NamespaceLogo } from "@media-ref/ui/components/brand-
 import { TopNav } from "#/components/top-nav";
 import { useAppStore } from "#/lib/app-store";
 import { formatRelativeTime } from "#/lib/format";
-import { explorationResultText } from "#/lib/mappers";
+import { explorationResultText, explorationScopeText } from "#/lib/mappers";
 import { fetchExplorationActivity, type ExplorationFilter } from "#/lib/server-fns";
 import type { ExplorationItem, ExplorationPlatformView, ExplorationStatus } from "#/lib/types";
 
@@ -65,8 +65,20 @@ function label(ns: Namespace): string {
 }
 
 function scopeText(item: ExplorationItem): string {
-  if (item.card.type === "movie") return "正片";
-  return item.season === null ? "整部" : `第 ${item.season} 季`;
+  return explorationScopeText(item);
+}
+
+/** Title suffix: 「 第 2 季」, 「 第 2、3、5 季」 or nothing for a movie or a whole media. */
+function seasonSuffix(item: ExplorationItem): string {
+  if (item.card.type === "movie" || (item.seasons.length === 0 && item.season === null)) return "";
+  return ` ${scopeText(item)}`;
+}
+
+/** Per-platform rows, with the season named when the job explored several. */
+function platformRowLabel(item: ExplorationItem, p: ExplorationPlatformView): string {
+  return item.seasons.length > 1 && p.season !== null
+    ? `${label(p.namespace)} · 第 ${p.season} 季`
+    : label(p.namespace);
 }
 
 function metaText(item: ExplorationItem): string {
@@ -80,6 +92,11 @@ function metaText(item: ExplorationItem): string {
 }
 
 const found = (p: ExplorationPlatformView) => p.status === "approved" || p.status === "in_review";
+
+/** Platforms once each, in first-seen order. */
+function uniqueNamespaces(platforms: readonly ExplorationPlatformView[]): Namespace[] {
+  return [...new Set(platforms.map((p) => p.namespace))];
+}
 
 /** One sentence for a finished job, as the list row shows it. */
 function resultText(item: ExplorationItem): string {
@@ -152,7 +169,7 @@ function RunningCard({ item, now }: { item: ExplorationItem; now: number | null 
               className="truncate text-lg leading-7 font-bold text-foreground hover:underline"
             >
               {item.card.title}
-              {item.card.type !== "movie" && item.season !== null ? ` 第 ${item.season} 季` : ""}
+              {seasonSuffix(item)}
             </Link>
             <span className="text-xs text-muted-foreground">{metaText(item)}</span>
             <div className="flex flex-col gap-1 pt-2">
@@ -162,19 +179,19 @@ function RunningCard({ item, now }: { item: ExplorationItem; now: number | null 
                   style={{ width: `${share}%` }}
                 />
               </div>
-              <div className="flex justify-between font-mono text-2xs text-muted-foreground">
-                <span>0</span>
+              <div className="flex justify-between gap-2 text-2xs text-muted-foreground">
+                <span>{item.seasons.length > 1 ? `${item.seasons.length} 季一起找` : ""}</span>
                 <span>最多 5 分钟</span>
               </div>
             </div>
           </div>
         </div>
         <dl className="divide-y divide-border/60 border-t border-border/60 text-xs">
-          {item.platforms.map((p) => (
-            <div key={p.namespace} className="flex items-center gap-3 py-2.5 last:pb-0">
-              <dt className="w-24 shrink-0 text-muted-foreground">{label(p.namespace)}</dt>
+          {uniqueNamespaces(item.platforms).map((namespace) => (
+            <div key={namespace} className="flex items-center gap-3 py-2.5 last:pb-0">
+              <dt className="w-24 shrink-0 text-muted-foreground">{label(namespace)}</dt>
               <dd className="flex items-center gap-2 text-foreground">
-                <NamespaceLogo namespace={p.namespace} className="size-4" />
+                <NamespaceLogo namespace={namespace} className="size-4" />
                 正在找…
               </dd>
             </div>
@@ -222,8 +239,8 @@ function ActivityRow({
           </div>
           <div className="flex shrink-0 items-center gap-2 sm:flex-col sm:items-end">
             <div className="flex h-4 items-center gap-2 max-sm:empty:hidden">
-              {foundPlatforms.map((p) => (
-                <NamespaceLogo key={p.namespace} namespace={p.namespace} className="size-4" />
+              {uniqueNamespaces(foundPlatforms).map((namespace) => (
+                <NamespaceLogo key={namespace} namespace={namespace} className="size-4" />
               ))}
             </div>
             <span className="text-xs text-muted-foreground">
@@ -245,11 +262,11 @@ function ActivityRow({
             {item.platforms.map((p) => {
               const badge = STATUS_BADGE[p.status];
               return (
-                <li key={p.namespace} className="flex gap-3 py-3">
+                <li key={`${p.namespace}:${p.season ?? ""}`} className="flex gap-3 py-3">
                   <NamespaceLogo namespace={p.namespace} className="mt-0.5 size-4" />
                   <div className="flex min-w-0 flex-1 flex-col gap-1">
                     <div className="flex items-center gap-2 text-xs font-medium text-foreground">
-                      {label(p.namespace)}
+                      {platformRowLabel(item, p)}
                       <Badge variant={badge.variant}>{badge.label}</Badge>
                     </div>
                     {p.reason && (
@@ -358,7 +375,10 @@ function ExplorationPage() {
       <main className="relative z-10 container grid grid-cols-1 gap-8 pt-10 pb-20 lg:grid-cols-12">
         <div className="flex flex-col gap-12 lg:col-span-8">
           <section className="flex flex-col gap-4">
-            <SectionHeading title="正在看" sub="每次看一部作品，几个平台一起找，最多 5 分钟" />
+            <SectionHeading
+              title="正在看"
+              sub="每次看一部作品，几季、几个平台一起找，最多 5 分钟"
+            />
             {running.length > 0 ? (
               running.map((item) => <RunningCard key={item.id} item={item} now={now} />)
             ) : (

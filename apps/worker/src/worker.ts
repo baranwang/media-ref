@@ -275,6 +275,12 @@ export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWo
       resolveExplorationSchedulerConfig(deps.config?.exploration).leaseDurationMs,
       2 * leaseDurationMsByType[EXPLORATION_JOB_TYPE] + 60_000,
     ),
+    // The seasons of one media sharing a job (#239) share one session budget, so the job keeps
+    // the lease of a single run; a season left without time goes to the next job.
+    batchTimeBudgetMs: Math.min(
+      deps.config?.exploration?.batchTimeBudgetMs ?? explorationBudget,
+      explorationBudget,
+    ),
   };
   type JobRef = { id: string; jobType: string; leaseGeneration: number };
   // A job that failed for good: an exploration job also releases its demand with a backoff. One
