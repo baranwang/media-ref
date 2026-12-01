@@ -9,6 +9,7 @@ import {
   expectRpcError,
   extractCookieHeader,
   extractVerificationUrl,
+  stoppedClock,
   TEST_BASE_URL,
 } from "./rpc-helpers.ts";
 
@@ -108,7 +109,12 @@ describe("API Worker auth HTTP + ConnectRPC entrypoint", () => {
       dbRead: testDb.readDb,
       dbWrite: testDb.writeDb,
       outbound: createFakeOutboundClient(),
-      config: { baseUrl: TEST_BASE_URL, authSecret: TEST_AUTH_SECRET, readIpLimit: 1 },
+      config: {
+        baseUrl: TEST_BASE_URL,
+        authSecret: TEST_AUTH_SECRET,
+        readIpLimit: 1,
+        now: stoppedClock(),
+      },
     });
     const signIn = (ip: string) =>
       app.fetch(
@@ -132,7 +138,11 @@ describe("API Worker auth HTTP + ConnectRPC entrypoint", () => {
       dbRead: testDb.readDb,
       dbWrite: testDb.writeDb,
       outbound: createFakeOutboundClient(),
-      authIpLimiter: createInMemoryRateLimiter({ limit: 1, periodSeconds: 60 }),
+      authIpLimiter: createInMemoryRateLimiter({
+        limit: 1,
+        periodSeconds: 60,
+        now: stoppedClock(),
+      }),
       config: { baseUrl: TEST_BASE_URL, authSecret: TEST_AUTH_SECRET },
     });
     const auth = (path: string, method: "GET" | "POST") =>
