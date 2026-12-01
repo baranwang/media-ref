@@ -1884,13 +1884,18 @@ export function createExplorationJobHandler(
         let annualPlacement: CatalogEntrySeasonPlacement | null = null;
         if (!resolvedMediaId && !verifiedCatalog) return { kind: "stale" as const };
         if (!resolvedMediaId && verifiedCatalog) {
-          const reusable = await findReusableMediaForPrefetchedCatalogInTx(trx, {
-            canonicalKey: verifiedCatalog.canonicalKey ?? externalKey,
-            aliases: verifiedCatalog.aliases,
-            type: verifiedCatalog.mediaType,
-            snapshot: verifiedCatalog.snapshot,
-            externalIds: verifiedCatalog.externalIds ?? {},
-          });
+          // The initial association's namespace lock before the reused row, as approval takes them.
+          const reusable = await findReusableMediaForPrefetchedCatalogInTx(
+            trx,
+            {
+              canonicalKey: verifiedCatalog.canonicalKey ?? externalKey,
+              aliases: verifiedCatalog.aliases,
+              type: verifiedCatalog.mediaType,
+              snapshot: verifiedCatalog.snapshot,
+              externalIds: verifiedCatalog.externalIds ?? {},
+            },
+            initAssoc ? [initAssoc.namespace] : [],
+          );
           resolvedMediaId = reusable?.id ?? null;
           if (initAssoc) {
             const seed = await trx
@@ -1918,6 +1923,14 @@ export function createExplorationJobHandler(
           // No media holds the entry's keys: a 「年番N」 entry reuses its parent series' media,
           // placed on the parent's range, when the match still holds under lock (#249).
           if (!resolvedMediaId && annualParent && initAssoc) {
+            // Merge and namespace locks before the parent's row (see ADVISORY_LOCK_CLASSES, #251).
+            const parentId = annualParent.mediaId;
+            await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.MEDIA_MERGE, parentId);
+            await acquireAdvisoryLock(
+              trx,
+              ADVISORY_LOCK_CLASSES.MEDIA_NAMESPACE,
+              `${parentId}:${initAssoc.namespace}`,
+            );
             const parent = await lockAnnualPartParentInTx(trx, verifiedCatalog, annualParent);
             if (parent) {
               resolvedMediaId = parent.id;

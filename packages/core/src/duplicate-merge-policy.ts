@@ -1171,6 +1171,8 @@ export async function findReusableMediaForPrefetchedCatalogInTx(
     externalIds: Partial<Record<ExternalIdNamespace, string>>;
     aliases?: readonly (string | null | undefined)[];
   },
+  /** Media-namespace locks the caller takes on the reused media, taken here before its row. */
+  lockNamespaces: readonly string[] = [],
 ): Promise<{
   id: string;
   type: MediaType;
@@ -1202,6 +1204,19 @@ export async function findReusableMediaForPrefetchedCatalogInTx(
     }
   }
 
+  // The merge locks, then the namespace locks, then the rows (see ADVISORY_LOCK_CLASSES): the
+  // caller may merge this media with another holder of the catalog's IDs and then writes its
+  // associations, and a row locked first would block a transaction holding a lock this caller
+  // then waits for (#251).
+  const sorted = [...candidates].sort();
+  for (const candidate of sorted) {
+    await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.MEDIA_MERGE, candidate);
+  }
+  for (const candidate of sorted) {
+    for (const ns of new Set(lockNamespaces)) {
+      await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.MEDIA_NAMESPACE, `${candidate}:${ns}`);
+    }
+  }
   for (const candidate of candidates) {
     const row = await trx
       .selectFrom("media")

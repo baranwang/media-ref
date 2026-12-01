@@ -2009,10 +2009,6 @@ async function writeTmdbExternalIdsInTx(
 
   const write = async (trx: Transaction<Database>): Promise<TmdbExplorationStepResult> => {
     const mediaId = ctx.media.id;
-    for (const { ns, nativeId } of refs) {
-      await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.MEDIA_NAMESPACE, `${mediaId}:${ns}`);
-      await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.EXTERNAL_ID_KEY, `${ns}:${nativeId}`);
-    }
     const authorities = trx
       .selectFrom("associations")
       .where("is_external_id", "=", true)
@@ -2031,10 +2027,16 @@ async function writeTmdbExternalIdsInTx(
       const canonical = await resolveCanonicalMediaIdInTx(trx, id);
       if (canonical) owners.add(canonical);
     }
-    // Lock in the duplicate merger's order, then recheck ownership before any writes.
+    // Lock in the duplicate merger's order, then recheck ownership before any writes. The merge
+    // locks come before the namespace locks, as on approval (see ADVISORY_LOCK_CLASSES); a claim
+    // made before the namespace lock fails the recheck below as stale_merge_evidence (#251).
     const ownerIds = [...owners].sort();
     for (const id of ownerIds)
       await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.MEDIA_MERGE, id);
+    for (const { ns, nativeId } of refs) {
+      await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.MEDIA_NAMESPACE, `${mediaId}:${ns}`);
+      await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.EXTERNAL_ID_KEY, `${ns}:${nativeId}`);
+    }
     await trx
       .selectFrom("media")
       .select("id")

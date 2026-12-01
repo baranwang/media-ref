@@ -11,6 +11,7 @@ import {
 } from "@media-ref/core";
 import { createFakeOutboundClient, premieredOn } from "./bilibili-premiere.ts";
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
+import { sql } from "kysely";
 import { afterEach, describe, expect, test } from "vite-plus/test";
 import { createBackgroundWorker } from "../src/index.ts";
 import {
@@ -309,6 +310,117 @@ describe("seed first-read evidence check end-to-end (#32)", () => {
       { revision_number: 1, status: "seed_unconfirmed", reason: "seed_import:wikidata" },
       { revision_number: 2, status: "confirmed", reason: "seed_evidence_gate_passed" },
     ]);
+  });
+
+  test("confirms a seed only under the media-namespace lock approval takes before the row (#251)", async () => {
+    const testDb = await setupDb();
+    const currentTime = new Date("2026-11-24T04:00:00.000Z");
+    await importWikidataMovieSeeds(
+      testDb.writeDb,
+      [{ P4947: "278", P4529: "1292052", title: "tmdb:movie:278" }],
+      { now: currentTime },
+    );
+    const outbound = createFakeOutboundClient({
+      fetchExternal: async (req: ExternalHttpRequest) => {
+        if (req.namespace === "tmdb" && req.url.includes("/movie/278")) {
+          return jsonResponse(req.url, {
+            id: 278,
+            title: "肖申克的救赎",
+            original_title: "The Shawshank Redemption",
+            release_date: "1994-09-23",
+            external_ids: { imdb_id: "tt0111161" },
+          });
+        }
+        if (req.namespace === "douban" && new URL(req.url).pathname.endsWith("/1292052")) {
+          return jsonResponse(req.url, {
+            id: "1292052",
+            title: "肖申克的救赎",
+            original_title: "The Shawshank Redemption",
+            year: "1994",
+            type: "movie",
+            is_tv: false,
+            episodes_count: 0,
+          });
+        }
+        return jsonResponse(req.url, { error: "not_found" }, 404);
+      },
+    });
+    const bgTasks: Promise<unknown>[] = [];
+    const app = createApiApp({
+      dbRead: testDb.readDb,
+      dbWrite: testDb.writeDb,
+      outbound,
+      onBackgroundTask: (p) => {
+        bgTasks.push(p);
+      },
+      config: { baseUrl: TEST_BASE_URL, authSecret: TEST_AUTH_SECRET, now: () => currentTime },
+    });
+    const readKey = await createReadApiKey(app, outbound, "seed-lock-order@example.com");
+    await getMediaDocumentRpc(app, readKey, "tmdb:movie:278");
+    await Promise.all(bgTasks.splice(0));
+
+    const dispatched: JobQueueMessage[] = [];
+    const worker = createBackgroundWorker({
+      db: testDb.writeDb,
+      outbound,
+      queue: {
+        async send(msg) {
+          dispatched.push(msg);
+        },
+      },
+      config: {
+        enableDailyTmdbSync: false,
+        enableExplorationScheduling: false,
+        jobTypes: [SEED_EVIDENCE_CHECK_JOB_TYPE],
+      },
+      now: () => currentTime,
+    });
+    expect((await worker.scheduled(createScheduledController(currentTime))).claimed).toBe(1);
+    const seed = await testDb.writeDb
+      .selectFrom("associations")
+      .select(["id", "media_id"])
+      .where("namespace", "=", "douban")
+      .where("native_id", "=", "1292052")
+      .executeTakeFirstOrThrow();
+
+    // Approval's order: the media-namespace lock, then the association row FOR UPDATE.
+    let summary: Promise<{ completed: number }> | undefined;
+    await testDb.writeDb.transaction().execute(async (trx) => {
+      await sql`select pg_advisory_xact_lock(1002, hashtext(${`${seed.media_id}:douban`}))`.execute(
+        trx,
+      );
+      summary = worker.queue(createQueueBatch(dispatched, currentTime).batch);
+      for (let i = 0; ; i += 1) {
+        const waiting = await sql<{ n: number }>`
+          select count(*)::int as n from pg_locks
+          where locktype = 'advisory' and classid = 1002 and not granted
+        `.execute(testDb.readDb);
+        if (waiting.rows[0]!.n > 0) break;
+        if (i > 200) throw new Error("seed commit never waited on the media-namespace lock");
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      // Had the seed commit already locked this row, the two would wait on each other: 40P01.
+      await trx
+        .selectFrom("associations")
+        .select("id")
+        .where("id", "=", seed.id)
+        .forUpdate()
+        .execute();
+    });
+    expect((await summary)?.completed).toBe(1);
+
+    const job = await testDb.writeDb
+      .selectFrom("background_jobs")
+      .select(["status", "attempts", "error_message"])
+      .where("job_type", "=", SEED_EVIDENCE_CHECK_JOB_TYPE)
+      .executeTakeFirstOrThrow();
+    expect(job).toMatchObject({ status: "completed", attempts: 1, error_message: null });
+    const { status } = await testDb.writeDb
+      .selectFrom("associations")
+      .select("status")
+      .where("id", "=", seed.id)
+      .executeTakeFirstOrThrow();
+    expect(status).toBe("confirmed");
   });
 
   test("POST /v1/media/batch triggers seed_evidence_check for bangumi-data TV season seeds and verifies Step 2 segments", async () => {

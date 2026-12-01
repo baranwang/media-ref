@@ -393,6 +393,31 @@ describe("catalog-group exploration", () => {
     expect((await listDemands(testDb.readDb, { mediaId }))[0]?.status).toBe("fulfilled");
   });
 
+  test("the TMDB write takes the media's merge lock before its namespace locks, as approval does (#251)", async () => {
+    const { testDb, mediaId, runJobs } = await setup({
+      baseline: "douban",
+      externalIds: [["imdb", "tt0137523"]],
+      doubanAssociation: "1292000",
+    });
+
+    // An approval of a TMDB association on this media: the merge lock, then the namespace lock.
+    const { job } = await testDb.writeDb.transaction().execute(async (trx) => {
+      await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.MEDIA_MERGE, mediaId);
+      const job = runJobs();
+      await waitForAdvisoryLock(testDb);
+      // Had the write already taken this, the two would wait on each other: 40P01.
+      await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.MEDIA_NAMESPACE, `${mediaId}:tmdb`);
+      return { job };
+    });
+    expect(await job).toEqual([EXPLORATION_JOB_TYPE]);
+
+    expect(await externalIds(testDb, mediaId)).toEqual([
+      { namespace: "imdb", native_id: "tt0137523", source: "sync" },
+      { namespace: "tmdb", native_id: "movie:550", source: "agent" },
+    ]);
+    expect((await listDemands(testDb.readDb, { mediaId }))[0]?.status).toBe("fulfilled");
+  });
+
   test.each([
     { title: "搏击俱乐部", originalTitle: "Fight Club" },
     { title: "鬥陣俱樂部", originalTitle: null },

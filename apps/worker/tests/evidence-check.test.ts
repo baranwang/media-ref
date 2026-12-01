@@ -2226,6 +2226,134 @@ describe("Evidence Gate Step 2 end-to-end (#11)", () => {
     );
   });
 
+  test.each(["exploration's TMDB write", "a merge"])(
+    "locks an existing media's row only after its merge lock and before its external IDs on approval, against %s (#251)",
+    async (peer) => {
+      const testDb = await createTestDb();
+      handles.push(testDb);
+
+      const t0 = new Date("2026-11-24T05:00:00.000Z");
+      const step2Stub = createStep2Stub();
+      const outbound = createFakeOutboundClient({
+        fetchExternal: (request) =>
+          request.kind === "platform" && request.url.includes("season_id=28282")
+            ? step2Stub({ ...request, url: request.url.replace("28282", "28281") })
+            : step2Stub(request),
+      });
+      const app = createApiApp({
+        dbRead: testDb.readDb,
+        dbWrite: testDb.writeDb,
+        outbound,
+        config: {
+          baseUrl: TEST_BASE_URL,
+          authSecret: TEST_AUTH_SECRET,
+          now: () => t0,
+          tmdb: { accessToken: "test-tmdb-token" },
+        },
+      });
+      const user = await setupVerifiedUserAndKeys(app, outbound, "step2-media-row@example.com");
+      const submitRpc = createRpcClients(app, { apiKey: user.submitKey });
+      const emitted: JobQueueMessage[] = [];
+      const worker = createBackgroundWorker({
+        db: testDb.writeDb,
+        outbound,
+        queue: {
+          async send(message) {
+            emitted.push(message);
+          },
+        },
+        config: {
+          tmdb: { accessToken: "test-tmdb-token" },
+          enableDailyTmdbSync: false,
+          enableExplorationScheduling: false,
+        },
+        now: () => t0,
+      });
+
+      await submitRpc.changeRequest.createChangeRequest({
+        target: mediaRef("tmdb:movie:550"),
+        namespace: "bilibili",
+        nativeId: "ss28281",
+        variantDescription: "原声",
+        segments: [],
+      });
+      expect(await drainEvidenceJobs(worker, emitted, t0)).toBe(1);
+      const { media_id: mediaId } = await testDb.writeDb
+        .selectFrom("associations")
+        .select("media_id")
+        .where("namespace", "=", "bilibili")
+        .where("native_id", "=", "ss28281")
+        .executeTakeFirstOrThrow();
+      // The next approval on this existing media has the IMDb ID to backfill.
+      await testDb.writeDb
+        .deleteFrom("associations")
+        .where("media_id", "=", mediaId)
+        .where("namespace", "=", "imdb")
+        .execute();
+      const second = (
+        await submitRpc.changeRequest.createChangeRequest({
+          target: mediaRef("tmdb:movie:550"),
+          namespace: "bilibili",
+          nativeId: "ss28282",
+          variantDescription: "中配",
+          segments: [],
+        })
+      ).changeRequest!;
+
+      const mergeLock = sql`select pg_advisory_xact_lock(1008, hashtext(${mediaId}))`;
+      let drained: Promise<number> | undefined;
+      await testDb.writeDb.transaction().execute(async (trx) => {
+        // Exploration's TMDB write (and tmdb_sync): the media FOR UPDATE, then its external IDs.
+        // A merge (mergeMediaInTx, an approval merging this media): its merge lock, then the row.
+        if (peer === "a merge") await mergeLock.execute(trx);
+        else
+          await trx
+            .selectFrom("media")
+            .select("id")
+            .where("id", "=", mediaId)
+            .forUpdate()
+            .execute();
+        drained = drainEvidenceJobs(worker, emitted, t0);
+        for (let i = 0; ; i += 1) {
+          const waiting = await sql<{ n: number }>`
+          select count(*)::int as n from pg_locks where not granted
+        `.execute(testDb.readDb);
+          if (waiting.rows[0]!.n > 0) break;
+          if (i > 200) throw new Error("evidence check never waited on the peer");
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        if (peer === "a merge") {
+          // An approval holding the row's key-share lock while it waits for the merge lock blocks
+          // the merge's upgrade; with a merge of its own that is 40P01.
+          await sql`select id from media where id = ${mediaId} for update nowait`.execute(trx);
+          return;
+        }
+        // Had the approval already read these FOR SHARE, the two would wait on each other: 40P01.
+        await trx
+          .selectFrom("associations")
+          .select("id")
+          .where("media_id", "=", mediaId)
+          .where("is_external_id", "=", true)
+          .orderBy("id")
+          .forUpdate()
+          .execute();
+      });
+      expect(await drained).toBe(1);
+
+      const job = await testDb.writeDb
+        .selectFrom("background_jobs")
+        .select(["status", "attempts", "error_message"])
+        .where("job_type", "=", "evidence_check")
+        .orderBy("created_at", "desc")
+        .orderBy("id", "desc")
+        .executeTakeFirstOrThrow();
+      expect(job).toMatchObject({ status: "completed", attempts: 1, error_message: null });
+      expect(
+        (await getChangeRequestStateRpc(app, { apiKey: user.readKey }, second.id)).status,
+      ).toBe("approved");
+    },
+  );
+
   test("routes an external-ID backfill that loses a concurrent insert race to needs_review (#182)", async () => {
     const testDb = await createTestDb();
     handles.push(testDb);
