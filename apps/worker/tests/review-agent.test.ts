@@ -4175,6 +4175,130 @@ describe("review agent: a baseline catalog that lists no episodes (#226)", () =>
   });
 });
 
+// 乐队的夏天 第二季 (#259): Douban 34660591 counts 15 期 and lists no episodes; ss900259 lists them
+// all, the last one the 总决赛, with an extra cut in between that counts for nothing.
+const BAND_KEY = "douban:34660591";
+const bandWholeSeason: SegmentInput[] = [
+  {
+    season: 1,
+    episodeStart: 1,
+    episodeEnd: null,
+    targetEpisodeStart: 1,
+    baseline: "douban",
+    nonLinear: true,
+  },
+];
+
+function bandStub(installments: number) {
+  return (request: ExternalHttpRequest): ExternalHttpResponse => {
+    if (request.namespace === "douban" && new URL(request.url).pathname.endsWith("/34660591")) {
+      return jsonResponse(request.url, {
+        id: "34660591",
+        title: "乐队的夏天 第二季",
+        original_title: "乐队的夏天 第二季",
+        year: "2020",
+        type: "tv",
+        is_tv: true,
+        episodes_count: 15,
+      });
+    }
+    if (request.namespace === "bilibili" && request.url.includes("season_id=900259")) {
+      const premiere = Date.parse("2020-07-25T12:00:00Z") / 1000;
+      const episodes = Array.from({ length: installments }, (_, i) => [
+        { title: `第${i + 1}期`, long_title: i === 14 ? "总决赛HOT5乐队诞生" : "乐队改编赛" },
+        ...(i === 2 ? [{ title: `第${i + 1}期加更`, long_title: "乐队后台故事" }] : []),
+      ])
+        .flat()
+        .map((ep, i) => ({
+          ...ep,
+          id: 900000 + i,
+          badge: "",
+          badge_type: 0,
+          section_type: 0,
+          duration: 5400000,
+          pub_time: premiere + i * 7 * 86400,
+        }));
+      return jsonResponse(request.url, {
+        code: 0,
+        message: "success",
+        result: {
+          season_id: 900259,
+          title: "乐队的夏天 第二季",
+          type: 7,
+          ...premieredOn("2020-07-25 20:00:00"),
+          episodes,
+        },
+      });
+    }
+    return httpStub(request);
+  };
+}
+
+describe("review agent: a whole season on a catalog that lists no episodes (#259)", () => {
+  const handles: TestDbHandle[] = [];
+
+  afterEach(async () => {
+    while (handles.length > 0) {
+      await handles.pop()!.cleanup();
+    }
+  });
+
+  const fetchesThenApproves: ScriptedModel = (request) => {
+    const turn = turnOf(request);
+    return turn === 0
+      ? reply(turn, [
+          ["get_collection", { namespace: "bilibili", id: "ss900259" }],
+          ["get_catalog_season", { season: 1 }],
+        ])
+      : reply(turn, [
+          [
+            "approve",
+            {
+              reasons: conflictCodes(request).map((code) => ({
+                code,
+                reason: "豆瓣没有分集；合集第 1–15 期齐全，末期是第15期总决赛，与豆瓣 15 期一致",
+              })),
+            },
+          ],
+        ]);
+  };
+
+  const run = async (installments: number) => {
+    const ctx = await setup(
+      fetchesThenApproves,
+      {},
+      createDefaultAdapterRegistry(),
+      {},
+      bandStub(installments),
+    );
+    handles.push(ctx.testDb);
+    const id = await ctx.submit("ss900259", {
+      targetExternalKey: BAND_KEY,
+      segments: bandWholeSeason,
+    });
+    await ctx.drain();
+    return { ctx, cr: await ctx.changeRequest(id) };
+  };
+
+  test("a collection through the season's last 期 is approved", async () => {
+    const { ctx, cr } = await run(15);
+    expect(conflictCodes(ctx.outbound.modelRequests[0]!)).toContain("season_finale_unverified");
+    expect(cr.status).toBe("approved");
+    expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({
+      verdict: "approve",
+      fallback: null,
+    });
+  });
+
+  test("a collection that stops partway through the season is still rejected", async () => {
+    const { cr } = await run(10);
+    expect(cr).toMatchObject({
+      status: "rejected",
+      evidence: { reviewAgent: { concluded: "approve", fallback: "season_finale_unverified" } },
+    });
+  });
+});
+
 // 徒手攀岩 (#227): TMDB movie 515042 (Free Solo, 2018). Bilibili files it under 纪录片 (type 3), as
 // one 100-minute entry, so its type reads tv; ss48253 is a three-part documentary series instead.
 function freeSoloStub(request: ExternalHttpRequest): ExternalHttpResponse {

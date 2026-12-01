@@ -1330,6 +1330,8 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
       step: number;
       episodes: SeasonEpisode[];
       lastAired: number | null;
+      /** The baseline catalog lists no episodes for this season (episodesUnavailable). */
+      withoutEpisodeList?: true;
     }> = [];
     const queries: Array<{ tool: string; arguments: Record<string, unknown> }> = [];
 
@@ -1426,7 +1428,13 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
             "episodesUnavailable" in result &&
             result.episodesUnavailable === true
           ) {
-            seasonWindows.push({ season: args.season, step, episodes: [], lastAired: null });
+            seasonWindows.push({
+              season: args.season,
+              step,
+              episodes: [],
+              lastAired: null,
+              withoutEpisodeList: true,
+            });
             return;
           }
           if (
@@ -1511,9 +1519,12 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
       const seasonEpisodes: Record<number, SeasonEpisode[]> = {};
       const lastAired: Record<number, number> = {};
       const seasons = new Set<number>();
-      for (const { season, step, episodes, lastAired: aired } of seasonWindows) {
+      const seasonsWithoutEpisodeList = new Set<number>();
+      for (const window of seasonWindows) {
+        const { season, step, episodes, lastAired: aired } = window;
         if (step >= conclusionStep) continue;
         seasons.add(season);
+        if (window.withoutEpisodeList) seasonsWithoutEpisodeList.add(season);
         // From the whole TMDB list, as the model was told, not only the windows it read.
         if (aired !== null) lastAired[season] = aired;
         const byEpisode = new Map((seasonEpisodes[season] ?? []).map((e) => [e.episode, e]));
@@ -1527,6 +1538,7 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
             .map(([key, f]) => [key, f.info]),
         ),
         seasons,
+        seasonsWithoutEpisodeList,
         seasonEpisodes,
         lastAired,
       };
@@ -1951,6 +1963,8 @@ interface SessionFetches {
    * baseline catalog that lists no episodes (episodesUnavailable).
    */
   seasons: ReadonlySet<number>;
+  /** Seasons get_catalog_season answered with episodesUnavailable. */
+  seasonsWithoutEpisodeList: ReadonlySet<number>;
   seasonEpisodes: Record<number, SeasonEpisode[]>;
   /** Seasons get_catalog_season reported as still airing, by their last aired episode. */
   lastAired: Record<number, number>;
@@ -1968,6 +1982,18 @@ function fetchBlocker(
   const seasons = [...new Set(segments.map((s) => s.season))];
   const unfetched = seasons.filter((s) => !fetched.seasons.has(s));
   return unfetched.length > 0 ? `season_not_fetched: ${unfetched.join(", ")}` : null;
+}
+
+/**
+ * The catalog with the seasons this session fetched: their episodes, and which of them the
+ * baseline catalog lists no episodes for, whose finale the collection's installments verify.
+ */
+function withSessionSeasons(catalog: CatalogEvidence, fetched: SessionFetches): CatalogEvidence {
+  return {
+    ...catalog,
+    seasonEpisodes: fetched.seasonEpisodes,
+    seasonsWithoutEpisodeList: [...fetched.seasonsWithoutEpisodeList],
+  };
 }
 
 /** Why code does not follow the model's approval (ADR 0003 §3), or null when it does. */
@@ -1997,11 +2023,7 @@ function approvalBlocker(
   }
   const coverage =
     catalog &&
-    seasonCoverageConflict(
-      { ...catalog, seasonEpisodes: fetched.seasonEpisodes },
-      collection,
-      cr.segments,
-    );
+    seasonCoverageConflict(withSessionSeasons(catalog, fetched), collection, cr.segments);
   return (
     coverage?.code ??
     positionMisfit(cr.segments, collection, catalog?.seasons ?? [], fetched.lastAired)
@@ -2117,10 +2139,7 @@ async function correctionBlocker(
   }
   const evidence = cr.evidence ?? {};
   const baseline = cr.segments[0]?.baseline ?? "tmdb";
-  const catalog = {
-    ...(evidence.catalog as unknown as CatalogEvidence),
-    seasonEpisodes: fetched.seasonEpisodes,
-  };
+  const catalog = withSessionSeasons(evidence.catalog as unknown as CatalogEvidence, fetched);
   const collection = fetched.fetchedCollections.get(`${cr.namespace}:${cr.nativeId}`)!;
   const derivative = derivativeWorkBlocker(catalog, collection, correction.segments, fetched);
   if (derivative) {

@@ -45,6 +45,68 @@ export function hasVarietyExtraMarker(label: string): boolean {
   return VARIETY_EXTRA_MARKER_PATTERN.test(label);
 }
 
+/** "01案：…", "第1案（上）": detective shows (Mango TV) number cases, the unit catalogs count. */
+const CASE_LABEL_PATTERN = /^第?\s*(\d{1,3})\s*案(?=$|[\s:：（(])/u;
+
+/** A collection title naming an extra cut of a show (纯享版, 加更, 精编 …) instead of its broadcast. */
+export function isVarietyExtraCollection(title: string): boolean {
+  return EXTRA_PREFIX_PATTERN.test(title);
+}
+
+/** A case's trailing part, "…（上）" or "…(二)". */
+const CASE_PART_PATTERN = /[（(]\s*([上中下])?\s*([一二三四五六七八九十])?\s*[)）]\s*$/u;
+
+/**
+ * A story arc's trailing numeral, "沉默的三面羊II（上）", "北方慢车谜案Ⅲ": a Mango TV case may run
+ * over several arcs, or an arc over several cases, so it is not a part by itself.
+ */
+const CASE_ARC_PATTERN =
+  /(?<![A-Za-z])(I{1,3}|IV|V|Ⅰ|Ⅱ|Ⅲ|Ⅳ|Ⅴ)\s*(?:[（(]\s*[上中下一二三四五六七八九十]+\s*[)）])?\s*$/u;
+
+const CHINESE_NUMERALS = "一二三四五六七八九十";
+
+/** Labelled as an extra (加更, 纯享, 超前彩蛋, 花絮 …) rather than a broadcast. */
+export function isVarietyExtraEpisode(episode: FeatureEpisode): boolean {
+  return labels(episode).some(
+    (l) => hasVarietyExtraMarker(l) || EXTRA_PREFIX_PATTERN.test(l.split(/[:：\s]/u, 1)[0] ?? ""),
+  );
+}
+
+export interface EpisodeInstallment {
+  number: number;
+  /** 上, 中 or 下; "" when the label has none. */
+  half: "" | "上" | "中" | "下";
+  /** The numbered part, (一) = 1; null when the label has none. */
+  part: number | null;
+  /** A case's story-arc numeral (I, Ⅱ …), as written; null when the label has none. */
+  arc: string | null;
+}
+
+/**
+ * The broadcast installment an episode belongs to and its part, by its "第N期上(一)" or
+ * "N案：…（上）" label; null for extras (加更, 纯享, 超前彩蛋 …) and for episodes without such a label.
+ */
+export function episodeInstallment(episode: FeatureEpisode): EpisodeInstallment | null {
+  if (isVarietyExtraEpisode(episode)) return null;
+  for (const label of labels(episode)) {
+    const broadcast = broadcastInstallment(label);
+    const caseNumber = Number(label.match(CASE_LABEL_PATTERN)?.[1]);
+    const number = broadcast?.number ?? caseNumber;
+    if (!Number.isSafeInteger(number) || number <= 0) continue;
+    const casePart = broadcast ? null : label.match(CASE_PART_PATTERN);
+    const marks = broadcast ? broadcast.part : `${casePart?.[1] ?? ""}${casePart?.[2] ?? ""}`;
+    const half = /^[上中下]/u.test(marks) ? (marks[0] as "上" | "中" | "下") : "";
+    const numeral = marks.slice(half.length);
+    return {
+      number,
+      half,
+      part: numeral ? CHINESE_NUMERALS.indexOf(numeral) + 1 : null,
+      arc: broadcast ? null : (label.match(CASE_ARC_PATTERN)?.[1] ?? null),
+    };
+  }
+  return null;
+}
+
 function isBroadcastEpisode(episode: FeatureEpisode): boolean {
   const all = labels(episode);
   return (
