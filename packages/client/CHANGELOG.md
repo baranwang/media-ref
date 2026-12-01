@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.0](https://github.com/baranwang/media-ref/compare/client-v1.3.0...client-v1.4.0) (2026-12-01)
+
+
+### Features
+
+* **db,core,website:** show trailer-only film pages as 待上映 and flip them when the feature goes live ([#240](https://github.com/baranwang/media-ref/issues/240)) ([#246](https://github.com/baranwang/media-ref/issues/246)) ([3cddbac](https://github.com/baranwang/media-ref/commit/3cddbac7e651dc6ac7399c7581628850041e50a9))
+
 ## [1.3.0](https://github.com/baranwang/media-ref/compare/client-v1.2.0...client-v1.3.0) (2026-11-30)
 
 
