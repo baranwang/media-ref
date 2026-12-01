@@ -73,6 +73,44 @@ export function jobPhaseOf(error: unknown): string | undefined {
   return typeof error === "object" && error !== null ? jobPhases.get(error) : undefined;
 }
 
+/** SQLSTATE `lock_not_available`: a statement waited longer than its `lock_timeout` (#242). */
+export const LOCK_NOT_AVAILABLE_SQLSTATE = "55P03";
+/**
+ * Prefix of a stored `error_message` for a run that lost a lock wait. Lock contention is expected,
+ * retryable and says nothing about the job's inputs, so readers of failed jobs (e.g. the evidence
+ * failure count) can tell it apart from real failures without the SQLSTATE.
+ */
+export const LOCK_CONTENTION_ERROR_PREFIX = `lock_not_available (${LOCK_NOT_AVAILABLE_SQLSTATE}): `;
+// PostgreSQL's own message for the same error, as stored before the prefix existed.
+const LOCK_TIMEOUT_DRIVER_MESSAGE = "canceling statement due to lock timeout";
+
+/**
+ * Whether a job error is a lock wait that hit its `lock_timeout` (SQLSTATE 55P03), looking through
+ * `cause` in case a layer wrapped the driver error. Callers treat it as transient contention: the
+ * transaction rolled back and a later attempt can take the lock.
+ */
+export function isLockNotAvailableError(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  while (typeof current === "object" && current !== null && !seen.has(current)) {
+    seen.add(current);
+    if ((current as { code?: unknown }).code === LOCK_NOT_AVAILABLE_SQLSTATE) {
+      return true;
+    }
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
+/** Whether a stored job `error_message` records lock contention (see `isLockNotAvailableError`). */
+export function isLockContentionErrorMessage(errorMessage: string | null): boolean {
+  return (
+    errorMessage !== null &&
+    (errorMessage.startsWith(LOCK_CONTENTION_ERROR_PREFIX) ||
+      errorMessage === LOCK_TIMEOUT_DRIVER_MESSAGE)
+  );
+}
+
 export interface EnqueueJobInput {
   jobType: string;
   payload?: Record<string, unknown>;

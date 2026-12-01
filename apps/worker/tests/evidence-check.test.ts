@@ -7,6 +7,7 @@ import {
   createChangeRequest,
   createEvidenceCheckJobHandler,
   ensureExplorationAgentUser,
+  LOCK_CONTENTION_ERROR_PREFIX,
   createTier1Adapter,
   rejectChangeRequest,
   type ExternalHttpRequest,
@@ -816,6 +817,52 @@ describe("Bilibili adapter & Evidence Gate Step 1 end-to-end (#10)", () => {
     expect(reopened).toMatchObject({ status: "open", not_found_count: 1 });
     expect(reopened.next_eligible_at.getTime()).toBeGreaterThan(now.getTime());
     expect(outbound.modelRequests).toHaveLength(0);
+  });
+
+  test("failed jobs that only lost a lock wait do not count as evidence failures (#242)", async () => {
+    const now = new Date("2026-11-24T10:00:00Z");
+    const { db, request, emitted, worker } = await setupPendingEvidence(now);
+    const dedupeKey = `evidence_check:${request.id}`;
+
+    // The initial job exhausted its attempts on the decision's lock timeout; so did a replacement,
+    // recorded before the worker prefixed the SQLSTATE.
+    await db
+      .updateTable("background_jobs")
+      .set({
+        status: "failed",
+        error_message: `${LOCK_CONTENTION_ERROR_PREFIX}canceling statement due to lock timeout`,
+      })
+      .where("dedupe_key", "=", dedupeKey)
+      .execute();
+    await worker.scheduled();
+    expect(emitted.map((job) => job.jobType)).toEqual(["evidence_check"]);
+    await db
+      .updateTable("background_jobs")
+      .set({ status: "failed", error_message: "canceling statement due to lock timeout" })
+      .where("id", "=", emitted[0]!.jobId)
+      .execute();
+    emitted.length = 0;
+
+    // Two failed jobs, but neither says the evidence is unavailable: the cron queues a fresh check.
+    await worker.scheduled();
+    expect(emitted.map((job) => job.jobType)).toEqual(["evidence_check"]);
+    expect(
+      await db
+        .selectFrom("change_requests")
+        .select(["status", "conflict_reason"])
+        .where("id", "=", request.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ status: "pending_evidence", conflict_reason: null });
+
+    // A real failure alongside them still counts, once.
+    await db
+      .updateTable("background_jobs")
+      .set({ status: "failed", error_message: "youku_captcha_challenge" })
+      .where("id", "=", emitted[0]!.jobId)
+      .execute();
+    emitted.length = 0;
+    await worker.scheduled();
+    expect(emitted.map((job) => job.jobType)).toEqual(["evidence_check"]);
   });
 
   test("routes Tier 1-only platform submissions to needs_review without an evidence job, then the review agent rejects them", async () => {
@@ -1998,6 +2045,7 @@ describe("Evidence Gate Step 2 end-to-end (#11)", () => {
     });
 
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
     // Another writer holds the request row, as a long merge transaction would.
     let release!: () => void;
     let locked!: () => void;
@@ -2033,10 +2081,14 @@ describe("Evidence Gate Step 2 end-to-end (#11)", () => {
       .executeTakeFirstOrThrow();
     expect(job.status).toBe("pending");
     expect(job.error_message).toMatch(/lock/i);
-    const errors = logged.mock.calls.map(([entry]) => (entry as { error: string }).error);
+    expect(job.error_message?.startsWith(LOCK_CONTENTION_ERROR_PREFIX)).toBe(true);
+    // Rescheduled contention is a warning, not an alert (#242).
+    const warnings = warned.mock.calls.map(([entry]) => (entry as { error: string }).error);
+    expect(logged).not.toHaveBeenCalled();
     logged.mockRestore();
-    expect(errors).toEqual([
-      "job_execution_failed (evidence_check @ commit.lock_change_request): Operation failed (55P03)",
+    warned.mockRestore();
+    expect(warnings).toEqual([
+      "job_lock_contention_rescheduled (evidence_check @ commit.lock_change_request): Operation failed (55P03)",
     ]);
     expect(
       (
