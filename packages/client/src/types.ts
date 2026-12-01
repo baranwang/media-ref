@@ -179,6 +179,7 @@ export interface Variant {
 }
 
 export type AssociationStatus = "confirmed" | "seed_unconfirmed" | "delisted";
+export type FeatureAvailability = "feature" | "preview_only";
 
 export type ChangeRequestStatus = "pending_evidence" | "approved" | "needs_review" | "rejected";
 
@@ -248,6 +249,11 @@ export interface Association {
   episodeCount?: number;
   /** Douban only: the platforms its "where to watch" lists, snapshotted alongside `title`. */
   listedPlatforms?: readonly PlatformNamespace[];
+  /**
+   * A film's platform page: `feature` plays the film, `preview_only` has only trailers or extras so
+   * far (the platform marks it not released yet). Absent when not known.
+   */
+  availability?: FeatureAvailability;
 }
 
 export interface MediaDocument {

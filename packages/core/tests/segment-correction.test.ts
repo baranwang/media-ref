@@ -1,6 +1,7 @@
 import type { Db } from "@media-ref/db";
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
 import { afterEach, describe, expect, test } from "vite-plus/test";
+import { reopenDemandsAfterRevokeInTx } from "../src/demands.ts";
 import { revokeChangeRequestInTx } from "../src/media-service.ts";
 import { moveAssociationSegments } from "../src/segment-correction.ts";
 
@@ -314,7 +315,7 @@ describe("moving segments rechecks demand coverage (#228)", () => {
   });
 });
 
-describe("moving a Douban subject rechecks platform coverage (#232)", () => {
+describe("moving or revoking a Douban subject rechecks platform coverage (#232, #238)", () => {
   const now = new Date("2026-12-01T00:00:00Z");
 
   async function platformDemand(
@@ -415,5 +416,35 @@ describe("moving a Douban subject rechecks platform coverage (#232)", () => {
     });
     // Season 1 no longer wants iQIYI; Bilibili alone covers it.
     expect((await demand(db, season1)).status).toBe("fulfilled");
+  });
+
+  test("revoking the subject's approval fulfils the platform demands only its list kept open (#238)", async () => {
+    const { db, mediaId, season1, season7 } = await setupPlatformCoverage();
+    const approved = await db
+      .selectFrom("change_requests")
+      .select("id")
+      .where("media_id", "=", mediaId)
+      .executeTakeFirstOrThrow();
+
+    // As the review agent's revoke does: take the approval back, then recheck the demands.
+    await db.transaction().execute(async (trx) => {
+      const { deletedSeasons } = await revokeChangeRequestInTx(trx, {
+        changeRequestId: approved.id,
+        reviewerUserId: "reviewer",
+        reason: "revoked",
+        evidence: {},
+        now,
+      });
+      await reopenDemandsAfterRevokeInTx(trx, {
+        mediaId,
+        seasons: deletedSeasons,
+        namespace: "douban",
+        now,
+      });
+    });
+
+    // Season 1 no longer wants iQIYI; Bilibili alone covers it.
+    expect((await demand(db, season1)).status).toBe("fulfilled");
+    expect((await demand(db, season7)).status).toBe("fulfilled");
   });
 });

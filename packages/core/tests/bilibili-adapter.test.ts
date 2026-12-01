@@ -522,6 +522,67 @@ describe("Bilibili Tier 1 & Tier 2 adapter", () => {
     });
   });
 
+  test("marks a film page previewOnly only when it is not released yet, not when its feature is hidden (#240)", async () => {
+    const SEASON = "https://api.bilibili.com/pgc/view/web/season?season_id=";
+    const SECTION = "https://api.bilibili.com/pgc/web/season/section?season_id=";
+    const film = (
+      seasonId: number,
+      publish: Record<string, unknown>,
+      episodes: unknown[] = [],
+    ) => ({
+      code: 0,
+      message: "success",
+      result: {
+        season_id: seasonId,
+        title: "测试电影",
+        type: 2,
+        // Bilibili sets is_preview on released films too (肖申克的救赎): it is not the mark.
+        rights: { is_preview: 1, can_watch: 0 },
+        publish,
+        episodes,
+        section: [{ title: "预告花絮", episodes: [{ id: 9001, title: "PV1", badge_type: 0 }] }],
+      },
+    });
+    const pages: Record<number, unknown> = {
+      // 复仇者联盟5 ss264806: not started, 敬请期待.
+      2001: film(2001, { is_started: 0, is_finish: 0, pub_time_show: "敬请期待" }),
+      // 奥德赛 ss261280: "started" and "finished", yet still 敬请期待 with only extras.
+      2002: film(2002, { is_started: 1, is_finish: 1, pub_time_show: "敬请期待" }),
+      // A released film whose feature this region cannot see: a real date, no mark (#151).
+      2003: film(2003, { is_started: 1, is_finish: 1, pub_time_show: "2019年09月21日18:00" }),
+      // Gone live: the same page now lists the feature.
+      2004: film(2004, { is_started: 0, pub_time_show: "敬请期待" }, [
+        { id: 284310, title: "正片", badge: "会员", badge_type: 0, section_type: 0 },
+      ]),
+    };
+    const outbound = createFakeOutboundClient({
+      fetchExternal(request) {
+        const seasonId = Number(request.url.split("=").pop());
+        if (request.url.startsWith(SEASON) && pages[seasonId]) {
+          return jsonResponse(request.url, pages[seasonId]);
+        }
+        if (request.url.startsWith(SECTION)) {
+          return jsonResponse(request.url, {
+            code: 0,
+            message: "success",
+            result: { main_section: { episodes: [] } },
+          });
+        }
+        throw new Error(`Unexpected URL: ${request.url}`);
+      },
+    });
+
+    const read = async (id: number) => {
+      const result = await bilibiliAdapter.fetchCollection(`ss${id}`, outbound);
+      if (result.status !== "found") throw new Error(`ss${id} not found`);
+      return { previewOnly: result.info.previewOnly, count: result.info.featureEpisodeCount };
+    };
+    expect(await read(2001)).toEqual({ previewOnly: true, count: null });
+    expect(await read(2002)).toEqual({ previewOnly: true, count: null });
+    expect(await read(2003)).toEqual({ previewOnly: undefined, count: null });
+    expect(await read(2004)).toEqual({ previewOnly: undefined, count: 1 });
+  });
+
   test("a season hidden by region (-404) but listed by the section API is not reported as missing", async () => {
     // ss33973 (遊戲王怪獸之決鬥, 僅限港澳台) answered this way from a mainland IP on 2026-11-28.
     const outbound = createFakeOutboundClient({

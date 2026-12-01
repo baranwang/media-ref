@@ -5,10 +5,12 @@ import type {
 } from "@cloudflare/workers-types";
 import { tracing } from "cloudflare:workers";
 import {
+  AVAILABILITY_REFRESH_JOB_TYPE,
   claimDueJobs,
   startLeasedJob,
   completeJobWithFencing,
   convergeDuplicateMedia,
+  createAvailabilityRefreshJobHandler,
   createEvidenceCheckJobHandler,
   createExplorationAgentExecutor,
   createExplorationJobHandler,
@@ -27,11 +29,14 @@ import {
   failJobWithFencing,
   getJobById,
   inJobPhase,
+  isLockNotAvailableError,
   jobPhaseOf,
+  LOCK_CONTENTION_ERROR_PREFIX,
   releaseDemandAfterFailedExploration,
   INVALIDATION_RECHECK_JOB_TYPE,
   releaseLeaseOnDispatchFailure,
   rescheduleJobWithFencing,
+  enqueueAvailabilityRefreshes,
   enqueuePendingEvidenceChecks,
   enqueuePendingReviews,
   enqueueTmdbLookupDemands,
@@ -208,6 +213,16 @@ async function runScheduledStep(event: string, jobType: string, step: () => Prom
 }
 
 function logJobError(event: string, jobId: string | null, jobType: string, error: unknown) {
+  logJobEvent("error", event, jobId, jobType, error);
+}
+
+function logJobEvent(
+  level: "error" | "warn",
+  event: string,
+  jobId: string | null,
+  jobType: string,
+  error: unknown,
+) {
   // Drivers and upstreams can put request data in exceptions. Only expose diagnostic codes.
   const code =
     error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "";
@@ -227,7 +242,7 @@ function logJobError(event: string, jobId: string | null, jobType: string, error
     "job.id": jobId ?? undefined,
     "job.phase": phase,
   });
-  console.error({
+  console[level]({
     event,
     jobId,
     jobType,
@@ -274,6 +289,12 @@ export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWo
     leaseDurationMs: Math.max(
       resolveExplorationSchedulerConfig(deps.config?.exploration).leaseDurationMs,
       2 * leaseDurationMsByType[EXPLORATION_JOB_TYPE] + 60_000,
+    ),
+    // The seasons of one media sharing a job (#239) share one session budget, so the job keeps
+    // the lease of a single run; a season left without time goes to the next job.
+    batchTimeBudgetMs: Math.min(
+      deps.config?.exploration?.batchTimeBudgetMs ?? explorationBudget,
+      explorationBudget,
     ),
   };
   type JobRef = { id: string; jobType: string; leaseGeneration: number };
@@ -385,6 +406,9 @@ export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWo
       tmdbConfig: deps.config?.catalog?.tmdb ?? deps.config?.tmdb,
       tmdbGateway: deps.config?.catalog?.tmdbGateway ?? deps.tmdbGateway,
     }),
+    [AVAILABILITY_REFRESH_JOB_TYPE]: createAvailabilityRefreshJobHandler({
+      adapterRegistry: deps.adapterRegistry,
+    }),
     [TMDB_SYNC_JOB_TYPE]: createTmdbSyncJobHandler({
       tmdbConfig: deps.config?.tmdb,
       tmdbGateway: deps.tmdbGateway,
@@ -475,6 +499,19 @@ export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWo
       if (!deps.config?.jobTypes || deps.config.jobTypes.includes(REVIEW_AGENT_JOB_TYPE)) {
         await runScheduledStep("review_sweep_failed", REVIEW_AGENT_JOB_TYPE, () =>
           enqueuePendingReviews(deps.db, { now }),
+        );
+      }
+
+      // Film pages with only trailers so far: read them again so they turn to the feature (#240).
+      // Every quarter hour is enough for a daily re-read and keeps the sweep's scan rare.
+      if (
+        now.getUTCMinutes() % 15 === 0 &&
+        (!deps.config?.jobTypes || deps.config.jobTypes.includes(AVAILABILITY_REFRESH_JOB_TYPE))
+      ) {
+        await runScheduledStep(
+          "availability_refresh_sweep_failed",
+          AVAILABILITY_REFRESH_JOB_TYPE,
+          () => enqueueAvailabilityRefreshes(deps.db, { now }),
         );
       }
 
@@ -713,11 +750,24 @@ export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWo
           }
           msg.ack();
         } catch (error) {
-          logJobError("job_execution_failed", body.jobId, body.jobType, error);
-          const errorMessage = error instanceof Error ? error.message : String(error);
+          const exhausted = currentJob.attempts >= currentJob.maxAttempts;
+          // A lock wait that hit its lock_timeout (55P03, e.g. the evidence decision's, #242) is
+          // expected contention: the transaction rolled back and the retry normally takes the lock.
+          // Log it as a warning while the job will be rescheduled, so it raises no alert; the run
+          // that exhausts the job's attempts still logs job_execution_failed. The stored message
+          // keeps the SQLSTATE so failure counts can tell contention from real failures.
+          const lockContention = isLockNotAvailableError(error);
+          if (lockContention && !exhausted) {
+            logJobEvent("warn", "job_lock_contention_rescheduled", body.jobId, body.jobType, error);
+          } else {
+            logJobError("job_execution_failed", body.jobId, body.jobType, error);
+          }
+          const rawErrorMessage = error instanceof Error ? error.message : String(error);
+          const errorMessage = lockContention
+            ? `${LOCK_CONTENTION_ERROR_PREFIX}${rawErrorMessage}`
+            : rawErrorMessage;
           const errorNow = resolveNow(deps.now);
 
-          const exhausted = currentJob.attempts >= currentJob.maxAttempts;
           const recorded = await recordJobError(
             body,
             exhausted

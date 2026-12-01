@@ -72,6 +72,12 @@ export interface CollectionInfo {
   externalIds?: Partial<Record<Namespace, string>>;
   /** Douban only: platforms its "where to watch" lists (ads and unsupported platforms dropped). */
   listedPlatforms?: readonly PlatformNamespace[];
+  /**
+   * The platform itself marks the page as not released yet (预告片, 敬请期待) and it lists no feature
+   * episode: only trailers or extras so far. Set only on such a positive mark, never because the
+   * feature list is empty or unreadable (an old film whose rights expired looks the same) (#240).
+   */
+  previewOnly?: true;
 }
 
 export type CollectionEvidenceResult =

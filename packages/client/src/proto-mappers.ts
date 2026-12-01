@@ -9,6 +9,7 @@ import {
   ErrorInfoDetailSchema,
   ExplicitSegmentInputSchema,
   ExternalIdSchema,
+  FeatureAvailability as ProtoFeatureAvailability,
   MediaDocumentSchema,
   MediaQueryItemSchema,
   MediaRefSchema,
@@ -61,6 +62,7 @@ import type {
   ExternalId,
   ExternalIdNamespace,
   ExternalKey,
+  FeatureAvailability,
   Media,
   MediaDocument,
   MediaRef,
@@ -776,6 +778,26 @@ export function fromProtoUnconfirmedSource(
   return undefined;
 }
 
+export function toProtoFeatureAvailability(
+  availability: FeatureAvailability,
+): ProtoFeatureAvailability {
+  return availability === "preview_only"
+    ? ProtoFeatureAvailability.PREVIEW_ONLY
+    : ProtoFeatureAvailability.FEATURE;
+}
+
+export function fromProtoFeatureAvailability(
+  availability: ProtoFeatureAvailability,
+): FeatureAvailability | undefined {
+  if (availability === ProtoFeatureAvailability.FEATURE) {
+    return "feature";
+  }
+  if (availability === ProtoFeatureAvailability.PREVIEW_ONLY) {
+    return "preview_only";
+  }
+  return undefined;
+}
+
 export function toProtoSubmitterType(type: "human" | "agent"): ProtoSubmitterType {
   return type === "agent" ? ProtoSubmitterType.AGENT : ProtoSubmitterType.HUMAN;
 }
@@ -1018,6 +1040,9 @@ export function toProtoMediaDocument(doc: MediaDocument): ProtoMediaDocument {
           : {}),
         ...(assoc.title !== undefined ? { title: assoc.title } : {}),
         ...(assoc.episodeCount !== undefined ? { episodeCount: assoc.episodeCount } : {}),
+        ...(assoc.availability !== undefined
+          ? { availability: toProtoFeatureAvailability(assoc.availability) }
+          : {}),
       }),
     ),
     matchedAssociationIds: doc.matchedAssociationIds ? [...doc.matchedAssociationIds] : [],
@@ -1076,6 +1101,8 @@ export function fromProtoMediaDocument(proto: ProtoMediaDocument): MediaDocument
       a.unconfirmedSource !== undefined
         ? fromProtoUnconfirmedSource(a.unconfirmedSource)
         : undefined;
+    const availability =
+      a.availability !== undefined ? fromProtoFeatureAvailability(a.availability) : undefined;
 
     return {
       id: a.id,
@@ -1103,6 +1130,7 @@ export function fromProtoMediaDocument(proto: ProtoMediaDocument): MediaDocument
         : {}),
       ...(a.title !== undefined ? { title: a.title } : {}),
       ...(a.episodeCount !== undefined ? { episodeCount: a.episodeCount } : {}),
+      ...(availability !== undefined ? { availability } : {}),
     };
   });
 

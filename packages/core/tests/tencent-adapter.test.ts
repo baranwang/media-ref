@@ -634,6 +634,50 @@ describe("Tencent Video Tier 1 & Tier 2 adapter (#13)", () => {
     }
   });
 
+  test("marks a film cover tagged 预告片 previewOnly while it lists no feature (#240)", async () => {
+    const covers: Record<string, { tag: string; items: Array<Record<string, unknown>> }> = {
+      // 珠穆朗玛：云中彼岸 mzc00200tfbe6n8 before release.
+      mzc00200tfbe6n8: {
+        tag: "预告片",
+        items: [{ vid: "tr1", title: "定档预告", is_trailer: "1" }],
+      },
+      // A released film whose rights ended: no tag, trailers only (#151).
+      sdp001tprrv9h7t: {
+        tag: "",
+        items: [{ vid: "tr2", title: "预告片", is_trailer: "1" }],
+      },
+      // Out now: the feature is listed, even if the tag lags behind.
+      mzc00200wsycz0v: {
+        tag: "预告片",
+        items: [{ vid: "f1", title: "生化危机：爆发夜", is_trailer: "0" }],
+      },
+    };
+    const outbound = createFakeOutboundClient({
+      fetchExternal(request) {
+        const body = JSON.parse(request.body ?? "{}") as {
+          page_params?: { page_id?: string; cid?: string };
+        };
+        const cover = covers[body.page_params?.cid ?? ""];
+        if (!cover) throw new Error(`Unexpected request: ${request.body}`);
+        return jsonResponse(
+          request.url,
+          body.page_params?.page_id === "detail_page_introduction"
+            ? makeIntroPayload({ title: "测试电影", year: "2026", type: "1", tag_text: cover.tag })
+            : makeEpisodePagePayload(cover.items),
+        );
+      },
+    });
+
+    const read = async (cid: string) => {
+      const result = await tencentAdapter.fetchCollection(cid, outbound);
+      if (result.status !== "found") throw new Error(`${cid} not found`);
+      return { previewOnly: result.info.previewOnly, count: result.info.featureEpisodeCount };
+    };
+    expect(await read("mzc00200tfbe6n8")).toEqual({ previewOnly: true, count: 0 });
+    expect(await read("sdp001tprrv9h7t")).toEqual({ previewOnly: undefined, count: 0 });
+    expect(await read("mzc00200wsycz0v")).toEqual({ previewOnly: undefined, count: 1 });
+  });
+
   test("routes outbound requests through per-namespace proxy configuration when enabled", async () => {
     const seenUrls: string[] = [];
     const seenHeaders: Array<Record<string, string>> = [];

@@ -559,6 +559,7 @@ function buildSystemPrompt(
     ...(movie
       ? [
           "   The catalog entry is a movie: the collection's feature is the whole film, so the segments are empty, and that is right. There is no season to fetch or to correct; fetching the collection is enough.",
+          "   A film's official page often goes up before the film, with only trailers or extras (collection.previewOnly: the platform marks it not released yet). It is still the film's page and plays the film once released, and the site shows it as trailers only until then: judge the identity, and do not reject it for having no feature yet.",
         ]
       : []),
     "   The collection must be the work's own feature, not a derivative work about it. Each of these is a veto: a title, alias, tag or episode title saying 同人, 导看, 带你看, 解说, 二创, 混剪, 速看, reaction or the like; episodes much shorter than the catalog's (a 3-minute entry against a 20-minute episode); episode titles that are not the feature's episode titles. Do not explain a title_mismatch away as only a guide's or channel's title when the identity still holds: a guide, commentary or fan-made compilation is another work, even when its entries are numbered like the feature's. A platform labelling such entries 正片 does not make them the feature. With a veto, reject (or revoke) and say which signal you found.",
@@ -1813,7 +1814,7 @@ async function revokeInTx(
     seasons: deletedSeasons,
     // The corrected season is made explorable now below, with no not-found round.
     exceptSeason: input.correction?.season ?? null,
-    namespaceGroup: getNamespaceGroup(cr.namespace),
+    namespace: cr.namespace,
     now: input.now,
   });
   if (input.correction) {

@@ -1007,7 +1007,11 @@ export function createInvalidationRecheckJobHandler(
         : [];
     const conflicts = [...step1.conflicts, ...countConflicts];
     if (conflicts.length === 0) {
-      const display = extractCollectionDisplay({ collection: collectionResult.info });
+      const display = extractCollectionDisplay({
+        checkedAt: ctx.now.toISOString(),
+        catalog: { mediaType: catalogEvidence.mediaType },
+        collection: collectionResult.info,
+      });
       return {
         status: "completed",
         result: {

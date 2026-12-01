@@ -47,7 +47,7 @@ import {
 import { TopNav } from "#/components/top-nav";
 import { useAppStore } from "#/lib/app-store";
 import { PLATFORM_COUNT } from "#/lib/catalogs";
-import { formatDate, formatSegmentEpisodeLabel } from "#/lib/format";
+import { formatDate, formatMovieCoverageLabel, formatSegmentEpisodeLabel } from "#/lib/format";
 import { LONG_SERIES_SEASONS } from "#/lib/mappers";
 import { mergedMediaRedirectTarget, parseMergedFromParam } from "#/lib/merged-media";
 import { associationRevisionsQuery, mediaDetailQuery } from "#/lib/queries";
@@ -191,6 +191,10 @@ function MediaDetailPage() {
   // A platform with nothing for this season has no page to link to, so it gets no row here.
   const platformRows = media.platformRows.filter((row) => segmentsInView(row).length > 0);
   const platformSegments = platformRows.flatMap(segmentsInView);
+  // A film's row is trailers only when none of its pages plays the feature yet (#240).
+  const moviePreviewPlatformCount = isMovie
+    ? platformRows.filter((row) => segmentsInView(row).every((s) => s.previewOnly)).length
+    : 0;
   const hasNonLinearPlatform =
     !isMovie && !isAllSeasons && platformSegments.some((s) => s.nonLinear);
   const allNonLinearPlatform =
@@ -468,7 +472,11 @@ function MediaDetailPage() {
                     ? "还没有任何平台记录"
                     : `第 ${selectedSeason} 季 · 还没有任何平台记录`
                   : isMovie
-                    ? "以下平台可看正片"
+                    ? moviePreviewPlatformCount === 0
+                      ? "以下平台可看正片"
+                      : moviePreviewPlatformCount === platformRows.length
+                        ? "以下平台暂时只有预告，正片待上映"
+                        : "以下平台可看正片；标有「待上映」的平台暂时只有预告"
                     : isAllSeasons
                       ? `全部 ${seasonCount} 季 · 看哪几季缺。切回单季看每一集`
                       : allNonLinearPlatform
@@ -637,7 +645,7 @@ function MediaDetailPage() {
                                                 seg.nonLinear,
                                                 totalEpisodesForAxis,
                                               )
-                                            : "正片"}
+                                            : formatMovieCoverageLabel(seg)}
                                         </span>
                                         <div className="min-w-0 flex-auto lg:flex-1">
                                           {seg.status === "pending" ? (
