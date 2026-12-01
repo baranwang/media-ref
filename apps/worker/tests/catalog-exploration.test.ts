@@ -2026,6 +2026,103 @@ describe("catalog-group exploration", () => {
     expect((await listDemands(testDb.readDb, { mediaId }))[0]?.status).toBe("fulfilled");
   });
 
+  test("a per-season entry merges into the series' holder whose own seasons predate its TMDB ID (#262)", async () => {
+    const { testDb, mediaId, runJobs } = await setup({
+      baseline: "bangumi",
+      type: "tv",
+      title: "冷门剧 第二季",
+      originalTitle: null,
+      year: 2007,
+      seasons: [{ season: 1, episodeCount: 11, airYear: 2007 }],
+      externalIds: [],
+      bangumiAssociation: "499990",
+      explorationAgent: { maxDurationMs: 10 * 60_000, clockMs: () => T0.getTime() },
+      extraHttpStub(request) {
+        const url = new URL(request.url);
+        if (request.namespace === "bangumi" && url.pathname.endsWith("/subjects/499990")) {
+          return json(request.url, { id: 499990, type: 2, name: "冷门剧 第二季", eps: 11 });
+        }
+        if (request.namespace === "tmdb" && url.pathname.endsWith("/search/tv")) {
+          return json(request.url, { results: [] });
+        }
+        if (url.pathname.endsWith("/tv/311850")) {
+          return json(request.url, {
+            id: 311850,
+            name: "冷门剧",
+            first_air_date: "2005-04-01",
+            seasons: [
+              { season_number: 1, episode_count: 9, air_date: "2005-04-01" },
+              { season_number: 2, episode_count: 11, air_date: "2007-01-05" },
+            ],
+            external_ids: {},
+          });
+        }
+        return null;
+      },
+      invokeModel: () => callTool("submit_tmdb_id", { nativeId: "tv:311850", season: 2 }),
+    });
+    // Built from the Douban entry of season 1; its TMDB ID came later, its seasons stayed Douban's.
+    const parent = await testDb.writeDb
+      .insertInto("media")
+      .values({
+        type: "tv",
+        baseline: "douban",
+        title: "冷门剧",
+        year: 2005,
+        seasons: JSON.stringify([{ season: 1, episodeCount: 9, airYear: 2005 }]),
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await testDb.writeDb
+      .insertInto("associations")
+      .values({
+        media_id: parent.id,
+        namespace: "tmdb",
+        native_id: "tv:311850",
+        status: "confirmed",
+        is_external_id: true,
+        source: "agent",
+      })
+      .execute();
+    const entry = await testDb.writeDb
+      .selectFrom("associations")
+      .select("id")
+      .where("media_id", "=", mediaId)
+      .where("namespace", "=", "bangumi")
+      .executeTakeFirstOrThrow();
+    await testDb.writeDb
+      .insertInto("segments")
+      .values({
+        association_id: entry.id,
+        season: 1,
+        episode_start: 1,
+        episode_end: 11,
+        target_episode_start: 1,
+        baseline: "bangumi",
+      })
+      .execute();
+
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    const rows = await testDb.readDb
+      .selectFrom("media")
+      .select(["id", "merged_into_media_id", "seasons"])
+      .where("id", "in", [mediaId, parent.id])
+      .execute();
+    expect(rows.find((r) => r.id === mediaId)?.merged_into_media_id).toBe(parent.id);
+    expect(rows.find((r) => r.id === parent.id)?.seasons).toEqual([
+      { season: 1, episodeCount: 9, airYear: 2005 },
+      { season: 2, episodeCount: 11, airYear: 2007 },
+    ]);
+    const segments = await testDb.readDb
+      .selectFrom("segments")
+      .innerJoin("associations", "associations.id", "segments.association_id")
+      .select(["segments.season", "segments.episode_start", "segments.episode_end"])
+      .where("associations.namespace", "=", "bangumi")
+      .where("associations.native_id", "=", "499990")
+      .execute();
+    expect(segments).toEqual([{ season: 2, episode_start: 1, episode_end: 11 }]);
+  });
+
   // #241: 牧神记 年番2 (Bangumi here, 52 episodes, 2025) is TMDB tv:236534 S1 E53–104 of a season
   // numbered on across years (115 episodes from 2024). 年番1 is already on the parent at E1–52.
   async function setupAnnual(

@@ -18,9 +18,11 @@ import {
   doesCatalogTargetMatchMediaSnapshot,
   loadMediaMergeCandidateSnapshotInTx,
   resolveCanonicalMediaIdInTx,
+  titlesWithoutPlacedSeasonNumber,
   verifyAutoMergeEligibilityInTx,
   type CatalogEntryRange,
   type MergeCandidateMediaSnapshot,
+  type TmdbSeasonStructure,
 } from "./duplicate-merge-policy.ts";
 import { fulfillCoveredCatalogDemandsInTx } from "./demands.ts";
 import { isUuid } from "./media-service.ts";
@@ -42,6 +44,8 @@ export interface VerifyAndAutoMergeDuplicateInput {
   acquireMergeLocks?: boolean;
   /** A per-season entry's episode range in the other media's season, verified upstream (#241). */
   catalogEntryPlacement?: CatalogEntryRange | null;
+  /** TMDB's season structure for the series the target may hold, as fetched upstream (#262). */
+  targetTmdbSeasons?: TmdbSeasonStructure | null;
   now?: Date;
 }
 
@@ -95,6 +99,8 @@ type MergeGuard = (
   trx: Transaction<Database>,
   source: MergeCandidateMediaSnapshot,
   target: MergeCandidateMediaSnapshot,
+  /** The target season the source's own season 1 lands on, or null. */
+  placedSeason: number | null,
 ) => Promise<string | null>;
 
 function blocked(blockReason: string) {
@@ -117,6 +123,7 @@ export async function verifyAndAutoMergeDuplicateMediaInTx(
     extraTitlesByMediaId: input.extraTitlesByMediaId,
     acquireMergeLocks: input.acquireMergeLocks,
     catalogEntryPlacement: input.catalogEntryPlacement ?? null,
+    targetTmdbSeasons: input.targetTmdbSeasons ?? null,
   });
 
   if (!eligibility.eligible) {
@@ -133,7 +140,12 @@ export async function verifyAndAutoMergeDuplicateMediaInTx(
     };
   }
 
-  const reason = await guard?.(trx, eligibility.source, eligibility.target);
+  const reason = await guard?.(
+    trx,
+    eligibility.source,
+    eligibility.target,
+    eligibility.placedSeason,
+  );
   if (reason) return blocked(reason);
 
   const mergeResult = await mergeMediaInTx(trx, {
@@ -147,6 +159,7 @@ export async function verifyAndAutoMergeDuplicateMediaInTx(
           targetEpisodeStart: eligibility.catalogEntryRange.firstEpisode,
         }
       : {}),
+    targetTmdbSeasons: input.targetTmdbSeasons ?? null,
     now,
   });
 
@@ -724,17 +737,17 @@ async function recheckConflict(
    * as exploration checked it: its year against its first episode's air year, not the whole
    * series' start (年番3 of 2026 on a show from 2024), then type, IDs and titles (#241).
    */
-  const corroborates = (snap: MergeCandidateMediaSnapshot) => {
+  const corroborates = (snap: MergeCandidateMediaSnapshot, ownTitles: readonly string[]) => {
     const range = c.catalogEntryPlacement;
     if (!range || snap.id !== range.mediaId) {
-      return doesCatalogTargetMatchMediaSnapshot(snap, [], evidence);
+      return doesCatalogTargetMatchMediaSnapshot(snap, ownTitles, evidence);
     }
     const own = snap.seasons.filter((s) => s.season > 0);
     const entryYear = own.length === 1 ? own[0]!.airYear : null;
     return (
       entryYear != null &&
       entryYear === rangeFirstAirYear &&
-      doesCatalogTargetMatchMediaSnapshot({ ...snap, year: null, seasons: [] }, [], evidence)
+      doesCatalogTargetMatchMediaSnapshot({ ...snap, year: null, seasons: [] }, ownTitles, evidence)
     );
   };
   return attemptAutoMerge(
@@ -742,6 +755,9 @@ async function recheckConflict(
     {
       ...input,
       catalogEntryPlacement: c.catalogEntryPlacement,
+      // The series the anchor's TMDB ID names: the target places the entry on its seasons when it
+      // holds that ID, though its own seasons don't list them yet (#262).
+      targetTmdbSeasons: { nativeId: fetched.externalIds.tmdb, seasons: fetched.snapshot.seasons },
       // A title-matched claimant gets the entry's titles, as in exploration; the holder needs its own.
       extraTitlesByMediaId: new Map([
         [
@@ -750,7 +766,7 @@ async function recheckConflict(
         ],
       ]),
     },
-    async (trx, source, target) => {
+    async (trx, source, target, placedSeason) => {
       const current = await loadConflictAnchor(trx, c);
       if (
         current?.native_id !== anchor.native_id ||
@@ -766,7 +782,12 @@ async function recheckConflict(
       }
       if (
         (c.anchor === "claimant_tmdb" && target.id !== c.mediaId) ||
-        ![source, target].every(corroborates)
+        // The entry's own title without the season number it was placed by: 「花样男子2」 (#262).
+        !corroborates(
+          source,
+          titlesWithoutPlacedSeasonNumber([source.title, source.originalTitle], placedSeason),
+        ) ||
+        !corroborates(target, [])
       ) {
         return "conflicting_catalog_evidence";
       }

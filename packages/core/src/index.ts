@@ -387,10 +387,12 @@ export {
   isSplitEpisodeCount,
   parseMediaSeasonsJson,
   placeCatalogEntrySeason,
+  placeCatalogEntrySeasonWithTmdb,
   rebaseCatalogEntrySegments,
   requestedCatalogEntrySeason,
   selectCanonicalMergeTarget,
   titleSeasonNumber,
+  titlesWithoutPlacedSeasonNumber,
   verifyAutoMergeEligibilityInTx,
   type AutoMergeCompatibilityOptions,
   type AutoMergeCompatibilityResult,
@@ -401,6 +403,7 @@ export {
   type MergeCandidateAssociation,
   type MergeCandidateExternalId,
   type MergeCandidateMediaSnapshot,
+  type TmdbSeasonStructure,
   type VerifyAutoMergeEligibilityInput,
 } from "./duplicate-merge-policy.ts";
 export {

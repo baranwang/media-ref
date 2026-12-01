@@ -2163,6 +2163,8 @@ async function writeTmdbExternalIdsInTx(
           ]),
           acquireMergeLocks: false,
           catalogEntryPlacement,
+          // A holder of this series' TMDB ID places the entry on the series' seasons (#262).
+          targetTmdbSeasons: { nativeId: entry.externalIds.tmdb, seasons: entry.snapshot.seasons },
           now: ctx.now,
         });
 
