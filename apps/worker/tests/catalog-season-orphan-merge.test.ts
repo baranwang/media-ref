@@ -12,8 +12,10 @@ import {
   mergeMedia,
   MediaSyncError,
   placeCatalogEntrySeason,
+  placeCatalogEntrySeasonWithTmdb,
   rebaseCatalogEntrySegments,
   titleSeasonNumber,
+  titlesWithoutPlacedSeasonNumber,
   verifyAndAutoMergeDuplicateMedia,
   type TmdbGateway,
 } from "@media-ref/core";
@@ -1863,5 +1865,322 @@ describe("Platform collections covering part of a split-parts entry (#225)", () 
       { ...seg(7, 12), season: 2, nonLinear: true, needsReview: true },
       { ...seg(7, null), season: 2, nonLinear: true, needsReview: true },
     ]);
+  });
+});
+
+// #262: the parent was built from a Douban entry and later took a confirmed TMDB ID, but TMDB sync
+// hasn't rewritten its seasons: they list only its Douban season 1, not TMDB's later seasons.
+const HANADAN_TMDB: Season[] = [
+  { season: 0, episodeCount: 1, airYear: 2008 },
+  { season: 1, episodeCount: 9, airYear: 2005 },
+  { season: 2, episodeCount: 11, airYear: 2007 },
+];
+const HANADAN: DoubanParent = {
+  title: "花样男子",
+  year: 2005,
+  seasons: [{ season: 1, episodeCount: 9, airYear: 2005 }],
+  tmdb: "tv:17438",
+  douban: [{ id: "1418200", season: 1, episodeEnd: 9 }],
+};
+const BLOODHOUNDS_TMDB: Season[] = [
+  { season: 1, episodeCount: 8, airYear: 2023 },
+  { season: 2, episodeCount: 7, airYear: 2026 },
+];
+const BLOODHOUNDS: DoubanParent = {
+  title: "猎犬",
+  year: 2023,
+  seasons: [{ season: 1, episodeCount: 8, airYear: 2023 }],
+  tmdb: "tv:127529",
+  douban: [{ id: "35314632", season: 1, episodeEnd: 8 }],
+};
+
+describe("Douban per-season entries of a parent whose seasons predate its TMDB ID (#262)", () => {
+  const handles: TestDbHandle[] = [];
+  afterEach(async () => {
+    while (handles.length > 0) await handles.pop()?.cleanup();
+  });
+  async function freshDb() {
+    const testDb = await createTestDb();
+    handles.push(testDb);
+    return testDb.writeDb;
+  }
+  const own = (episodes: number, airYear: number): Season[] => [
+    { season: 1, episodeCount: episodes, airYear },
+  ];
+
+  test("TMDB's seasons place the entry when the parent's own don't and TMDB only adds to them", () => {
+    const place = (
+      title: string,
+      episodes: number,
+      airYear: number,
+      parent: Season[],
+      tmdb: Season[] | null,
+    ) =>
+      placeCatalogEntrySeasonWithTmdb(
+        { baseline: "douban", seasons: own(episodes, airYear), title },
+        { baseline: "douban", seasons: parent },
+        tmdb,
+      );
+    expect(place("花样男子2", 11, 2007, HANADAN.seasons, HANADAN_TMDB)).toEqual({
+      placement: { season: 2, rule: "same_year_and_count" },
+      seasons: HANADAN_TMDB,
+    });
+    expect(place("猎犬 第二季", 7, 2026, BLOODHOUNDS.seasons, BLOODHOUNDS_TMDB)).toEqual({
+      placement: { season: 2, rule: "same_year_and_count" },
+      seasons: BLOODHOUNDS_TMDB,
+    });
+    // The parent's own seasons come first; without TMDB's, nothing changes.
+    expect(place("花样男子", 9, 2005, HANADAN.seasons, HANADAN_TMDB)).toEqual({
+      placement: { season: 1, rule: "same_year_and_count" },
+      seasons: null,
+    });
+    const none = { placement: null, seasons: null };
+    expect(place("花样男子2", 11, 2007, HANADAN.seasons, null)).toEqual(none);
+    // TMDB contradicting a season the parent lists is no structure to take.
+    expect(place("花样男子2", 11, 2007, own(10, 2005), HANADAN_TMDB)).toEqual(none);
+    // 《快乐老友记 第二季》: 12 期 on Douban, 15 in TMDB's same-year season 2.
+    expect(
+      place("快乐老友记 第二季", 12, 2025, own(10, 2024), [
+        { season: 1, episodeCount: 10, airYear: 2024 },
+        { season: 2, episodeCount: 15, airYear: 2025 },
+      ]),
+    ).toEqual(none);
+    // 《疾风劲草》 of 1987 against the 2027 show of the same name.
+    expect(place("疾风劲草", 20, 1987, own(20, 2027), own(20, 2027))).toEqual(none);
+    // Only TMDB's season 0 special shares the entry's year and count.
+    expect(place("花样男子 特别篇", 1, 2008, HANADAN.seasons, HANADAN_TMDB)).toEqual(none);
+
+    expect(titlesWithoutPlacedSeasonNumber(["花样男子2", "花より男子2（リターンズ）"], 2)).toEqual([
+      "花样男子",
+    ]);
+    expect(titlesWithoutPlacedSeasonNumber(["花样男子2"], 3)).toEqual([]);
+    expect(titlesWithoutPlacedSeasonNumber(["某剧1"], 1)).toEqual([]);
+    expect(titlesWithoutPlacedSeasonNumber(["花样男子2"], null)).toEqual([]);
+    expect(titlesWithoutPlacedSeasonNumber(["2046"], 46)).toEqual([]);
+  });
+
+  function tmdbGateway(calls: string[], parent: DoubanParent, seasons: Season[]): TmdbGateway {
+    const unexpected = () => {
+      throw new Error("unexpected TMDB call");
+    };
+    return {
+      findByImdbId: unexpected,
+      async fetchMediaSnapshotAndExternalIds(type, id) {
+        calls.push(`fetch:${type}:${id}`);
+        return {
+          type: "tv",
+          snapshot: {
+            type: "tv",
+            title: parent.title,
+            originalTitle: parent.title,
+            year: parent.year,
+            seasons,
+          },
+          externalIds: { tmdb: parent.tmdb, imdb: null, tvdb: null, trakt: null },
+        };
+      },
+      fetchChanges: unexpected,
+      search: unexpected,
+      searchTrakt: unexpected,
+      lookupTrakt: unexpected,
+      fetchSeasonEpisodes: unexpected,
+      fetchEpisodeImdbId: unexpected,
+    };
+  }
+
+  // What exploration wrote: the TMDB entry it matched by titles is held by the parent.
+  const tmdbAlert = (orphanId: string, parentId: string, tmdb: string) => ({
+    alert_type: "agent_external_id_conflict",
+    media_id: orphanId,
+    status: "open" as const,
+    details: JSON.stringify({
+      namespace: "tmdb",
+      nativeId: tmdb,
+      otherMediaId: parentId,
+      matchedBy: { identityChain: "title" },
+      autoMergeBlockedReason: "season_episode_count_mismatch",
+      autoMergeCheckedAt: "2026-12-01T08:26:52.000Z",
+    }),
+  });
+
+  async function seasonsOf(db: Db, mediaId: string) {
+    const row = await db
+      .selectFrom("media")
+      .select("seasons")
+      .where("id", "=", mediaId)
+      .executeTakeFirstOrThrow();
+    return row.seasons;
+  }
+
+  test.each([
+    ["花样男子2", 2007, "1937077", 11, HANADAN, HANADAN_TMDB],
+    ["猎犬 第二季", 2026, "36884329", 7, BLOODHOUNDS, BLOODHOUNDS_TMDB],
+  ] as const)(
+    "convergence merges %s onto TMDB's season 2 and gives the parent TMDB's seasons",
+    async (title, year, douban, episodes, parent, tmdbSeasons) => {
+      const db = await freshDb();
+      const { parentId, orphanId, orphanDouban } = await seedDoubanParent(db, parent, {
+        title,
+        year,
+        douban,
+        episodes,
+      });
+      // Without TMDB's seasons the entry's season 1 is compared with the parent's, as before.
+      expect(
+        await verifyAndAutoMergeDuplicateMedia(db, {
+          mediaIdA: orphanId,
+          mediaIdB: parentId,
+          actorUserId: null,
+          reason: "test_262",
+        }),
+      ).toMatchObject({ merged: false, blockReason: "season_episode_count_mismatch" });
+
+      const alert = await db
+        .insertInto("review_alerts")
+        .values(tmdbAlert(orphanId, parentId, parent.tmdb))
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      const calls: string[] = [];
+      const result = await convergeDuplicateMedia(db, {
+        now: new Date("2026-12-01T17:00:00Z"),
+        tmdbGateway: tmdbGateway(calls, parent, tmdbSeasons),
+      });
+      expect(result.mergedPairs).toEqual([
+        expect.objectContaining({ sourceMediaId: orphanId, targetMediaId: parentId }),
+      ]);
+      expect(calls).toEqual([`fetch:${parent.tmdb}`]);
+      expect(await mergedInto(db, orphanId)).toBe(parentId);
+      expect(await segmentsOf(db, orphanDouban)).toEqual([
+        {
+          season: 2,
+          episode_start: 1,
+          episode_end: episodes,
+          target_episode_start: 1,
+          baseline: "douban",
+          non_linear: false,
+          needs_review: false,
+        },
+      ]);
+      expect(await seasonsOf(db, parentId)).toEqual(tmdbSeasons);
+      const row = await db
+        .selectFrom("review_alerts")
+        .select("status")
+        .where("id", "=", alert.id)
+        .executeTakeFirstOrThrow();
+      expect(row.status).toBe("resolved");
+    },
+  );
+
+  test.each([
+    // 《快乐老友记 第二季》: 12 期 on Douban, 15 in TMDB's season 2 of the same year.
+    [
+      "a count no TMDB season has",
+      { title: "快乐老友记", year: 2024, seasons: own(10, 2024), tmdb: "tv:3", douban: [] },
+      [
+        { season: 1, episodeCount: 10, airYear: 2024 },
+        { season: 2, episodeCount: 15, airYear: 2025 },
+      ],
+      { title: "快乐老友记 第二季", year: 2025, episodes: 12 },
+      "season_episode_count_mismatch",
+    ],
+    // 《疾风劲草》 of 1987 and 1991 against the 2027 show tv:300451.
+    [
+      "a same-name show of 1987",
+      { title: "疾风劲草", year: 2027, seasons: own(20, 2027), tmdb: "tv:300451", douban: [] },
+      own(20, 2027),
+      { title: "疾风劲草", year: 1987, episodes: 20 },
+      "year_mismatch",
+    ],
+    [
+      "a same-name show of 1991",
+      { title: "疾风劲草", year: 2027, seasons: own(20, 2027), tmdb: "tv:300451", douban: [] },
+      own(20, 2027),
+      { title: "疾风劲草", year: 1991, episodes: 40 },
+      "season_episode_count_mismatch",
+    ],
+    // Only TMDB's season 0 special has the entry's year and count.
+    [
+      "a season 0 special",
+      HANADAN,
+      HANADAN_TMDB,
+      { title: "花样男子 特别篇", year: 2008, episodes: 1 },
+      "season_episode_count_mismatch",
+    ],
+    // TMDB lists the parent's season 1 with another count: not a structure to take.
+    [
+      "a TMDB structure contradicting the parent's",
+      HANADAN,
+      [
+        { season: 1, episodeCount: 10, airYear: 2005 },
+        { season: 2, episodeCount: 11, airYear: 2007 },
+      ],
+      { title: "花样男子2", year: 2007, episodes: 11 },
+      "season_episode_count_mismatch",
+    ],
+  ] as const)(
+    "an entry for %s stays apart",
+    async (_, parent, tmdbSeasons, orphan, blockReason) => {
+      const db = await freshDb();
+      const { parentId, orphanId, orphanDouban } = await seedDoubanParent(
+        db,
+        { ...parent, seasons: [...parent.seasons], douban: [...parent.douban] },
+        { ...orphan, douban: "1000" },
+      );
+      expect(
+        await verifyAndAutoMergeDuplicateMedia(db, {
+          mediaIdA: orphanId,
+          mediaIdB: parentId,
+          actorUserId: null,
+          reason: "test_262",
+          targetTmdbSeasons: { nativeId: parent.tmdb, seasons: [...tmdbSeasons] },
+        }),
+      ).toMatchObject({ merged: false, blockReason });
+      expect(await mergedInto(db, orphanId)).toBeNull();
+      expect(await segmentsOf(db, orphanDouban)).toMatchObject([{ season: 1, baseline: "douban" }]);
+      expect(await seasonsOf(db, parentId)).toEqual(parent.seasons);
+    },
+  );
+
+  test("TMDB's seasons count only for the parent holding that series' ID", async () => {
+    const db = await freshDb();
+    const { parentId, orphanId } = await seedDoubanParent(db, HANADAN, {
+      title: "花样男子2",
+      year: 2007,
+      douban: "1937077",
+      episodes: 11,
+    });
+    expect(
+      await verifyAndAutoMergeDuplicateMedia(db, {
+        mediaIdA: orphanId,
+        mediaIdB: parentId,
+        actorUserId: null,
+        reason: "test_262",
+        targetTmdbSeasons: { nativeId: "tv:99999", seasons: HANADAN_TMDB },
+      }),
+    ).toMatchObject({ merged: false, blockReason: "season_episode_count_mismatch" });
+    expect(await seasonsOf(db, parentId)).toEqual(HANADAN.seasons);
+  });
+
+  test("a direct merge places the entry on TMDB's seasons and gives them to the parent", async () => {
+    const db = await freshDb();
+    const { parentId, orphanId, orphanDouban } = await seedDoubanParent(db, HANADAN, {
+      title: "花样男子2",
+      year: 2007,
+      douban: "1937077",
+      episodes: 11,
+    });
+    expect(
+      await verifyAndAutoMergeDuplicateMedia(db, {
+        mediaIdA: orphanId,
+        mediaIdB: parentId,
+        actorUserId: null,
+        reason: "test_262",
+        targetTmdbSeasons: { nativeId: HANADAN.tmdb, seasons: HANADAN_TMDB },
+      }),
+    ).toMatchObject({ merged: true, sourceMediaId: orphanId, targetMediaId: parentId });
+    expect(await segmentsOf(db, orphanDouban)).toMatchObject([
+      { season: 2, episode_start: 1, episode_end: 11, baseline: "douban", needs_review: false },
+    ]);
+    expect(await seasonsOf(db, parentId)).toEqual(HANADAN_TMDB);
   });
 });

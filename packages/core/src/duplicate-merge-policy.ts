@@ -134,6 +134,17 @@ export interface VerifyAutoMergeEligibilityInput {
    * verified it from TMDB's episode air dates (#241): 牧神记 年番2 is S1 from E53.
    */
   catalogEntryPlacement?: CatalogEntryRange | null;
+  /**
+   * The season structure TMDB lists for a series, as the caller fetched it. It counts only when the
+   * merge target holds that series' TMDB ID, confirmed (see `placeCatalogEntrySeasonWithTmdb`, #262).
+   */
+  targetTmdbSeasons?: TmdbSeasonStructure | null;
+}
+
+/** A TMDB series' season structure: `nativeId` is its TMDB ID (`tv:17438`). */
+export interface TmdbSeasonStructure {
+  nativeId: string;
+  seasons: readonly SeasonSnapshot[];
 }
 
 /** A per-season catalog entry (`mediaId`) placed on `season` of the other media from `firstEpisode`. */
@@ -154,6 +165,8 @@ export type AutoMergeEligibilityResult =
       sharedCollections: Array<{ namespace: AssociationNamespaceRow; nativeId: string }>;
       /** The entry's verified range, for `mergeMediaInTx`'s targetSeason / targetEpisodeStart. */
       catalogEntryRange?: { season: number; firstEpisode: number };
+      /** The target season the source's own season 1 lands on, or null when it doesn't move. */
+      placedSeason: number | null;
     }
   | {
       eligible: false;
@@ -300,6 +313,77 @@ export function catalogEntrySeasonInTarget(
   target: SeasonPlacementSide,
 ): number | null {
   return placeCatalogEntrySeason(source, target)?.season ?? null;
+}
+
+/**
+ * Whether TMDB's season structure agrees with every season the media lists: the same numbers,
+ * episode counts and air years. TMDB may list more seasons; it may not contradict one.
+ */
+function tmdbSeasonsExtend(
+  own: readonly SeasonSnapshot[],
+  tmdb: readonly SeasonSnapshot[],
+): boolean {
+  return own.every((s) =>
+    tmdb.some(
+      (t) =>
+        t.season === s.season &&
+        t.episodeCount === s.episodeCount &&
+        (t.airYear ?? null) === (s.airYear ?? null),
+    ),
+  );
+}
+
+/**
+ * Places a catalog entry like `placeCatalogEntrySeason`, also on the TMDB season structure of a
+ * target that holds a confirmed TMDB ID (#262). Media built from a Douban entry that later took a
+ * TMDB ID keeps its own Douban seasons until TMDB sync next rewrites them, which it does only when
+ * TMDB reports a change to the series or on a full refresh: 「花样男子」 (tv:17438) lists only its
+ * Douban season 1, so 「花样男子2」 (2007, 11 集) finds no season to land on, though TMDB lists S2.
+ *
+ * The target's own seasons are tried first. TMDB's structure is used only when they place nothing
+ * and it agrees with every season the target lists, so the target only gains seasons; it then
+ * returns those `seasons` for the target to take, as TMDB sync would. The same rules apply on it:
+ * no season 0, no other year, no count that fits no season.
+ */
+export function placeCatalogEntrySeasonWithTmdb(
+  source: SeasonPlacementSide,
+  target: SeasonPlacementSide,
+  tmdbSeasons: readonly SeasonSnapshot[] | null,
+): { placement: CatalogEntrySeasonPlacement | null; seasons: readonly SeasonSnapshot[] | null } {
+  const own = placeCatalogEntrySeason(source, target);
+  if (own || !tmdbSeasons || !tmdbSeasonsExtend(target.seasons, tmdbSeasons))
+    return { placement: own, seasons: null };
+  const placement = placeCatalogEntrySeason(source, { ...target, seasons: tmdbSeasons });
+  return placement ? { placement, seasons: tmdbSeasons } : { placement: null, seasons: null };
+}
+
+/** `structure`'s seasons when the media's external IDs hold its TMDB ID, confirmed; else null. */
+export function heldTmdbSeasons(
+  externalIds: readonly { namespace: string; nativeId: string; status: AssociationStatusRow }[],
+  structure: TmdbSeasonStructure | null | undefined,
+): readonly SeasonSnapshot[] | null {
+  if (!structure) return null;
+  const held = externalIds.some(
+    (ext) =>
+      ext.namespace === "tmdb" && ext.status === "confirmed" && ext.nativeId === structure.nativeId,
+  );
+  return held ? structure.seasons : null;
+}
+
+/**
+ * The entry's titles without a bare sequel number that names the season it was placed on: Douban
+ * calls 花样男子 season 2 「花样男子2」 (#262). 「第二季」「Season 2」 are already left out when titles
+ * are compared; a number is left out only when it is the placed season, from season 2 on.
+ */
+export function titlesWithoutPlacedSeasonNumber(
+  titles: readonly (string | null | undefined)[],
+  season: number | null,
+): string[] {
+  if (season === null || season < 2) return [];
+  return titles.flatMap((raw) => {
+    const m = raw ? /^(.*[^\d\s])\s*(\d{1,2})$/u.exec(raw.trim()) : null;
+    return m && Number(m[2]) === season ? [m[1]!.trim()] : [];
+  });
 }
 
 export type RequestedCatalogEntrySeasonResult =
@@ -884,7 +968,7 @@ export async function verifyAutoMergeEligibilityInTx(
   }
 
   const picked = selectCanonicalMergeTarget(snapA, snapB);
-  const target = picked.target;
+  let target = picked.target;
   // A verified episode range is the entry's placement; it applies only with the entry as source.
   const range = input.catalogEntryPlacement ?? null;
   let placement: CatalogEntrySeasonPlacement | null;
@@ -905,7 +989,14 @@ export async function verifyAutoMergeEligibilityInTx(
     placement = requested.placement;
   } else {
     // mergeMediaInTx applies the same rebase, so the checks below see the positions it will write.
-    placement = placeCatalogEntrySeason(picked.source, target);
+    const placed = placeCatalogEntrySeasonWithTmdb(
+      picked.source,
+      target,
+      heldTmdbSeasons(target.externalIds, input.targetTmdbSeasons),
+    );
+    placement = placed.placement;
+    // The merge gives the target TMDB's seasons too: check against them (#262).
+    if (placed.seasons) target = { ...target, seasons: [...placed.seasons] };
   }
   const source =
     placement === null
@@ -1112,7 +1203,13 @@ export async function verifyAutoMergeEligibilityInTx(
   }
 
   // Check snapshot title + year compatibility (including caller-supplied catalog/TMDB aliases).
-  const extraTitlesSource = input.extraTitlesByMediaId?.get(source.id) ?? [];
+  const extraTitlesSource = [
+    ...(input.extraTitlesByMediaId?.get(source.id) ?? []),
+    ...titlesWithoutPlacedSeasonNumber(
+      [source.title, source.originalTitle],
+      placement?.season ?? null,
+    ),
+  ];
   const extraTitlesTarget = input.extraTitlesByMediaId?.get(target.id) ?? [];
   // A verified range already matched the entry's year to its first episode's air year: a later
   // 年番 (2026) of a show that started in 2024 is not another show for its year (#241).
@@ -1147,6 +1244,7 @@ export async function verifyAutoMergeEligibilityInTx(
     target,
     matchingExternalIds,
     sharedCollections,
+    placedSeason: placement?.season ?? null,
     ...(range
       ? { catalogEntryRange: { season: range.season, firstEpisode: range.firstEpisode } }
       : {}),

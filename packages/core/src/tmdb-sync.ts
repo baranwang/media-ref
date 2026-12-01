@@ -27,8 +27,9 @@ import {
 } from "./demands.ts";
 import { backfillMissingExternalIdsInTx } from "./external-ids.ts";
 import {
+  heldTmdbSeasons,
   parseMediaSeasonsJson,
-  placeCatalogEntrySeason,
+  placeCatalogEntrySeasonWithTmdb,
   preferSourceAssociation,
   rebaseCatalogEntrySegments,
   requestedCatalogEntrySeason,
@@ -36,6 +37,7 @@ import {
   resolveCanonicalMediaIdInTx,
   verifyAutoMergeEligibilityInTx,
   type CatalogEntrySeasonPlacement,
+  type TmdbSeasonStructure,
 } from "./duplicate-merge-policy.ts";
 import {
   enqueueJob,
@@ -266,6 +268,12 @@ export interface MergeMediaInput {
    * by it; an open end stops at the entry's last episode.
    */
   targetEpisodeStart?: number | null;
+  /**
+   * The season structure TMDB lists for a series, as the caller fetched it. When the target holds
+   * that series' TMDB ID, confirmed, and its own seasons place nothing, the source's own season 1
+   * is placed on it and the target takes those seasons (#262).
+   */
+  targetTmdbSeasons?: TmdbSeasonStructure | null;
   now?: Date;
 }
 
@@ -2327,6 +2335,8 @@ export async function mergeMediaInTx(
   };
   const targetSide = { baseline: canonicalTarget.baseline, seasons: seasonsOf(canonicalTarget.id) };
   let placement: CatalogEntrySeasonPlacement | null;
+  // TMDB's seasons, when the placement needs the ones the target doesn't list yet (#262).
+  let adoptedSeasons: readonly SeasonSnapshot[] | null = null;
   if (requestedSeason !== null) {
     const requested = requestedCatalogEntrySeason(
       sourceSide,
@@ -2355,7 +2365,22 @@ export async function mergeMediaInTx(
     }
     placement = requested.placement;
   } else {
-    placement = placeCatalogEntrySeason(sourceSide, targetSide);
+    const tmdbIds = input.targetTmdbSeasons
+      ? await trx
+          .selectFrom("associations")
+          .select(["namespace", "native_id as nativeId", "status"])
+          .where("media_id", "=", canonicalTarget.id)
+          .where("is_external_id", "=", true)
+          .where("namespace", "=", "tmdb")
+          .execute()
+      : [];
+    const placed = placeCatalogEntrySeasonWithTmdb(
+      sourceSide,
+      targetSide,
+      heldTmdbSeasons(tmdbIds, input.targetTmdbSeasons),
+    );
+    placement = placed.placement;
+    adoptedSeasons = placed.seasons;
   }
 
   // Lock order steps 3 and 4: job rows, then request rows, before any request is written.
@@ -2430,9 +2455,17 @@ export async function mergeMediaInTx(
       sourceBaseline: source.baseline!,
       targetBaseline: canonicalTarget.baseline!,
       placement,
-      targetSeasons: targetSide.seasons,
+      targetSeasons: adoptedSeasons ?? targetSide.seasons,
       now,
     });
+  }
+  if (adoptedSeasons) {
+    // TMDB only adds seasons to the ones the target lists, so no segment of it moves (#262).
+    await trx
+      .updateTable("media")
+      .set({ seasons: JSON.stringify(adoptedSeasons), updated_at: now })
+      .where("id", "=", canonicalTarget.id)
+      .execute();
   }
 
   // 3. Migrate variants and associations cleanly while preserving status precedence & defaults
