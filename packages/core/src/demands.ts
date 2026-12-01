@@ -914,6 +914,10 @@ export async function settleOrphanedReviewDemandsInTx(
  * group for a whole-media association (`seasons` empty), else the whole-media demand and the
  * covered seasons'. The revocation counts as a not-found round, like a rejection: the demand backs
  * off before exploration looks again.
+ *
+ * A Douban subject's platform list also counts toward platform coverage (#130): once its approval
+ * is taken back, the seasons it covered no longer want those platforms, so platform demands the
+ * remaining associations now cover are fulfilled (#238).
  */
 export async function reopenDemandsAfterRevokeInTx(
   executor: DbExecutor,
@@ -923,15 +927,25 @@ export async function reopenDemandsAfterRevokeInTx(
     seasons: readonly number[];
     /** A season left alone (a correction makes it explorable now instead). */
     exceptSeason?: number | null;
-    namespaceGroup: NamespaceGroup;
+    /** Namespace of the revoked change request. */
+    namespace: Namespace;
     now: Date;
   },
 ): Promise<void> {
+  const { namespace, ...rest } = input;
   await reopenUncoveredDemandsInTx(executor, {
-    ...input,
+    ...rest,
+    namespaceGroup: getNamespaceGroup(namespace),
     statuses: ["open", "not_found", "fulfilled"],
     notFoundRound: true,
   });
+  if (namespace === "douban") {
+    await fulfillCoveredGroupDemandsInTx(executor, {
+      mediaId: input.mediaId,
+      namespaceGroup: "platform",
+      now: input.now,
+    });
+  }
 }
 
 /**
