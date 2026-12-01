@@ -1810,7 +1810,7 @@ async function revokeInTx(
     seasons: deletedSeasons,
     // The corrected season is made explorable now below, with no not-found round.
     exceptSeason: input.correction?.season ?? null,
-    namespaceGroup: getNamespaceGroup(cr.namespace),
+    namespace: cr.namespace,
     now: input.now,
   });
   if (input.correction) {
