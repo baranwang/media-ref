@@ -1,6 +1,10 @@
 import { Tooltip, TooltipContent, TooltipTrigger } from "./tooltip";
 import { cn } from "../lib/utils";
-import { formatSegmentEpisodeLabel, type CoverageSegment } from "../lib/media";
+import {
+  formatMovieCoverageLabel,
+  formatSegmentEpisodeLabel,
+  type CoverageSegment,
+} from "../lib/media";
 
 export function computeRulerTicks(
   total: number,
@@ -139,9 +143,10 @@ export function CoverageTrack({
         const isWholeSeasonNonLinear =
           isNonLinearEpisodeBar && clampedStart === 1 && clampedEnd === safeTotal;
 
+        const isPreviewMovieBar = mode === "movie" && Boolean(seg.previewOnly);
         const rangeText =
           mode === "movie"
-            ? "正片"
+            ? formatMovieCoverageLabel(seg)
             : mode === "season"
               ? clampedStart === clampedEnd
                 ? `第 ${clampedStart} 季`
@@ -186,6 +191,9 @@ export function CoverageTrack({
                   {isWholeSeasonNonLinear ? "· 整季不拆集" : "· 不按集对应"}
                 </span>
               )}
+              {isPreviewMovieBar && !isNarrow && (
+                <span className="ml-1.5 shrink-0 font-normal opacity-80">· 待上映</span>
+              )}
             </TooltipTrigger>
             <TooltipContent side="top" className="max-w-xs">
               <div className="flex flex-col gap-0.5 text-xs">
@@ -196,6 +204,11 @@ export function CoverageTrack({
                 {isNonLinearEpisodeBar && (
                   <div className="text-2xs opacity-80">
                     分集与资料站不逐集对应，可直接打开平台合集观看
+                  </div>
+                )}
+                {isPreviewMovieBar && (
+                  <div className="text-2xs opacity-80">
+                    平台上还没有正片，只有预告或花絮；上线后会自动更新
                   </div>
                 )}
                 <div className="text-2xs opacity-80">

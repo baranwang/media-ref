@@ -4,6 +4,7 @@ export { runMigrations } from "./migrator.ts";
 export type {
   AccountTable,
   ApiKeyTable,
+  AssociationAvailabilityRow,
   AssociationNamespaceRow,
   AssociationRevisionsTable,
   AssociationsTable,

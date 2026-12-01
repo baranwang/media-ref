@@ -498,6 +498,7 @@ async function getCollection(
     year: info.year,
     mediaType: info.mediaType,
     featureEpisodeCount: info.featureEpisodes.length,
+    ...(info.previewOnly ? { previewOnly: true } : {}),
     passesAutomaticCheckWithDefaultMapping: passes,
     episodes: episodes.map((ep) => ({
       index: ep.index,

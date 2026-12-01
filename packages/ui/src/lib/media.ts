@@ -31,6 +31,8 @@ export interface CoverageSegment {
   changeRequestId?: string;
   /** Association that backs this bar (for version history). */
   associationId?: string;
+  /** A film's page with only trailers so far: the platform marks the film not released yet. */
+  previewOnly?: boolean;
 }
 
 export interface PlatformVariantRow {
@@ -229,7 +231,13 @@ function coverageEntry(assoc: Association, id: string) {
     status: associationStatus(assoc),
     ...(assoc.changeRequestId ? { changeRequestId: assoc.changeRequestId } : {}),
     associationId: assoc.id,
+    ...(assoc.availability === "preview_only" ? { previewOnly: true } : {}),
   };
+}
+
+/** What a film's bar holds: the feature, or only trailers while the film is not out there (#240). */
+export function formatMovieCoverageLabel(segment: Pick<CoverageSegment, "previewOnly">): string {
+  return segment.previewOnly ? "预告 · 待上映" : "正片";
 }
 
 function segmentsBySeason(

@@ -95,6 +95,7 @@ const NUMERIC_EPISODE_LABEL_PATTERN = /^0*[1-9]\d*$/;
 const BONUS_OR_TRAILER_LABEL_PATTERN =
   /彩蛋|预告|花絮|特辑|先导|片段|看点|片花|番外|宣传片|幕后|解读|剧透|抢先看|MV/iu;
 const MAX_EPISODE_TAB_PAGES = 100;
+const TENCENT_PREVIEW_TAG = "预告片";
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -748,6 +749,10 @@ export const tencentAdapter: Tier3Adapter<"tencent"> = {
     }
 
     const broadcast = selectBroadcastEpisodes(featureEpisodes);
+    // The cover's own tag reads 预告片 before release (珠穆朗玛：云中彼岸 mzc00200tfbe6n8); a released
+    // film reads VIP, or nothing once its rights end (恐怖游轮 sdp001tprrv9h7t).
+    const previewOnly =
+      broadcast.length === 0 && nonEmptyString(introParams.tag_text) === TENCENT_PREVIEW_TAG;
     return {
       status: "found",
       info: {
@@ -767,6 +772,7 @@ export const tencentAdapter: Tier3Adapter<"tencent"> = {
             ? null
             : broadcast.length,
         featureEpisodes: broadcast,
+        ...(previewOnly ? { previewOnly: true as const } : {}),
       },
     };
   },
