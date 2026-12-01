@@ -27,7 +27,9 @@ import {
   failJobWithFencing,
   getJobById,
   inJobPhase,
+  isLockNotAvailableError,
   jobPhaseOf,
+  LOCK_CONTENTION_ERROR_PREFIX,
   releaseDemandAfterFailedExploration,
   INVALIDATION_RECHECK_JOB_TYPE,
   releaseLeaseOnDispatchFailure,
@@ -208,6 +210,16 @@ async function runScheduledStep(event: string, jobType: string, step: () => Prom
 }
 
 function logJobError(event: string, jobId: string | null, jobType: string, error: unknown) {
+  logJobEvent("error", event, jobId, jobType, error);
+}
+
+function logJobEvent(
+  level: "error" | "warn",
+  event: string,
+  jobId: string | null,
+  jobType: string,
+  error: unknown,
+) {
   // Drivers and upstreams can put request data in exceptions. Only expose diagnostic codes.
   const code =
     error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "";
@@ -227,7 +239,7 @@ function logJobError(event: string, jobId: string | null, jobType: string, error
     "job.id": jobId ?? undefined,
     "job.phase": phase,
   });
-  console.error({
+  console[level]({
     event,
     jobId,
     jobType,
@@ -713,11 +725,24 @@ export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWo
           }
           msg.ack();
         } catch (error) {
-          logJobError("job_execution_failed", body.jobId, body.jobType, error);
-          const errorMessage = error instanceof Error ? error.message : String(error);
+          const exhausted = currentJob.attempts >= currentJob.maxAttempts;
+          // A lock wait that hit its lock_timeout (55P03, e.g. the evidence decision's, #242) is
+          // expected contention: the transaction rolled back and the retry normally takes the lock.
+          // Log it as a warning while the job will be rescheduled, so it raises no alert; the run
+          // that exhausts the job's attempts still logs job_execution_failed. The stored message
+          // keeps the SQLSTATE so failure counts can tell contention from real failures.
+          const lockContention = isLockNotAvailableError(error);
+          if (lockContention && !exhausted) {
+            logJobEvent("warn", "job_lock_contention_rescheduled", body.jobId, body.jobType, error);
+          } else {
+            logJobError("job_execution_failed", body.jobId, body.jobType, error);
+          }
+          const rawErrorMessage = error instanceof Error ? error.message : String(error);
+          const errorMessage = lockContention
+            ? `${LOCK_CONTENTION_ERROR_PREFIX}${rawErrorMessage}`
+            : rawErrorMessage;
           const errorNow = resolveNow(deps.now);
 
-          const exhausted = currentJob.attempts >= currentJob.maxAttempts;
           const recorded = await recordJobError(
             body,
             exhausted

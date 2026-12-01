@@ -25,7 +25,13 @@ import {
   type EvidenceGateStep2Evaluator,
 } from "./evidence-gate.ts";
 import { fetchSegmentEpisodeEvidence, withUnairedSeasons } from "./season-coverage.ts";
-import { enqueueJob, inJobPhase, type JobExecutionOutcome, type JobHandler } from "./jobs.ts";
+import {
+  enqueueJob,
+  inJobPhase,
+  isLockContentionErrorMessage,
+  type JobExecutionOutcome,
+  type JobHandler,
+} from "./jobs.ts";
 import {
   approveChangeRequestInTransaction,
   changeRequestUnchangedInTx,
@@ -120,7 +126,11 @@ async function markChangeRequestNeedsReviewInTx(
 const MAX_PENDING_EVIDENCE_AGE_MS = 24 * 60 * 60_000;
 // Longest a decision waits for a row or advisory lock before it fails and is rescheduled.
 export const EVIDENCE_DECISION_LOCK_TIMEOUT_MS = 10_000;
-// Allow the initial evidence_check job plus one cron replacement before routing to review.
+// Allow the initial evidence_check job plus one cron replacement before routing to review. Jobs
+// that failed only on lock contention (55P03, see EVIDENCE_DECISION_LOCK_TIMEOUT_MS) do not count:
+// the evidence may well have passed and only the decision's write lost a lock wait, so routing the
+// request to `evidence_unavailable` would be wrong (#242). The cron queues a fresh check instead,
+// and MAX_PENDING_EVIDENCE_AGE_MS still ends a request whose decision never gets its locks.
 const MAX_FAILED_EVIDENCE_JOBS = 2;
 
 /**
@@ -179,7 +189,8 @@ export async function enqueuePendingEvidenceChecks(db: Db, { now }: { now: Date 
         .where("dedupe_key", "=", dedupeKey)
         .where("status", "=", "failed")
         .orderBy("updated_at", "desc")
-        .execute();
+        .execute()
+        .then((jobs) => jobs.filter((j) => !isLockContentionErrorMessage(j.error_message)));
 
       if (failedJobs.length >= MAX_FAILED_EVIDENCE_JOBS) {
         const lastError = failedJobs.find((j) => j.error_message)?.error_message ?? null;
