@@ -1209,11 +1209,22 @@ export async function fulfillCoveredCatalogDemandsInTx(
   executor: DbExecutor,
   input: { mediaId: string; now: Date },
 ): Promise<number> {
+  return fulfillCoveredGroupDemandsInTx(executor, { ...input, namespaceGroup: "catalog" });
+}
+
+/**
+ * Fulfills the media's open, not_found or awaiting_review demands in the group that are now
+ * covered, e.g. platform demands after a Douban subject's platform list left their season (#232).
+ */
+export async function fulfillCoveredGroupDemandsInTx(
+  executor: DbExecutor,
+  input: { mediaId: string; namespaceGroup: NamespaceGroup; now: Date },
+): Promise<number> {
   const demands = await executor
     .selectFrom("demands")
     .select(["id", "season"])
     .where("media_id", "=", input.mediaId)
-    .where("namespace_group", "=", "catalog")
+    .where("namespace_group", "=", input.namespaceGroup)
     .where("status", "in", ["open", "not_found", "awaiting_review"])
     .execute();
   let fulfilled = 0;
@@ -1222,7 +1233,7 @@ export async function fulfillCoveredCatalogDemandsInTx(
       await isMediaDemandCoveredInTx(executor, {
         mediaId: input.mediaId,
         season: demand.season,
-        namespaceGroup: "catalog",
+        namespaceGroup: input.namespaceGroup,
       })
     ) {
       await executor
