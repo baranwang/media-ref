@@ -24,6 +24,7 @@ import {
   type CatalogEvidence,
   type EvidenceGateStep2Evaluator,
 } from "./evidence-gate.ts";
+import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
 import { fetchSegmentEpisodeEvidence, withUnairedSeasons } from "./season-coverage.ts";
 import {
   enqueueJob,
@@ -292,13 +293,23 @@ export function createEvidenceCheckJobHandler(options: EvidenceCheckJobOptions =
     const outcome = await check(ctx);
     if (outcome.status !== "completed" || !outcome.onCommit || !read) return outcome;
     const decide = outcome.onCommit;
+    const mediaId = read.mediaId;
     return {
       ...outcome,
-      async onCommit(trx, job) {
+      async lockFirst(trx) {
         // A decision that waits this long on another writer's locks gives up and is retried; the
         // server's statement_timeout would otherwise cancel it at 30 s while it holds the job row,
         // the request row and a pooled connection (#224).
         await sql`select set_config('lock_timeout', ${`${lockTimeoutMs}ms`}, true)`.execute(trx);
+        // An approval takes the media's merge lock. A merge of that media takes it and then this
+        // job's row and the request's (`fenceMigratedEvidenceChecksInTx`): take it before them, in
+        // the order at ADVISORY_LOCK_CLASSES (#254). A merge this waited on fenced the job off or
+        // moved the request, and the commit discards the result.
+        if (mediaId !== null) {
+          await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.MEDIA_MERGE, mediaId);
+        }
+      },
+      async onCommit(trx, job) {
         const unchanged = await inJobPhase("lock_change_request", () =>
           changeRequestUnchangedInTx(trx, read),
         );

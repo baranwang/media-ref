@@ -66,7 +66,7 @@ import { backfillMissingExternalIdsInTx } from "./external-ids.ts";
 export { backfillMissingExternalIdsInTx } from "./external-ids.ts";
 import { enqueueJob, EVIDENCE_CHECK_JOB_TYPE } from "./jobs.ts";
 import { MAX_LEAD_VARIANT_DESCRIPTION_LENGTH } from "./leads.ts";
-import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
+import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES, tryAdvisoryLockOrThrow } from "./locks.ts";
 import type { OutboundClient } from "./outbound.ts";
 import { enforceSubmissionQuotaInTx, type SubmissionQuotaConfig } from "./quota.ts";
 import { type TmdbGateway, type TmdbGatewayConfig, type TmdbMediaFetchResult } from "./tmdb.ts";
@@ -1900,6 +1900,18 @@ export async function approveChangeRequestInTransaction(
     input.prefetchedCatalog ??
     (input.prefetchedTmdb ? buildCatalogTargetSnapshotFromTmdb(input.prefetchedTmdb) : null);
 
+  // The media's merge lock comes before the request row: a merge of that media takes it and then
+  // the requests it moves (`fenceMigratedEvidenceChecksInTx`), and approval takes it below (#254).
+  // A request a merge moved meanwhile has its new media's lock taken late, in `lockMediaInTx`.
+  const peeked = await trx
+    .selectFrom("change_requests")
+    .select("media_id")
+    .where("id", "=", input.changeRequestId)
+    .executeTakeFirst();
+  if (peeked?.media_id) {
+    await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.MEDIA_MERGE, peeked.media_id);
+  }
+
   // 0. Lock the change request row FOR UPDATE to prevent double-approval
   const cr = await trx
     .selectFrom("change_requests")
@@ -1955,6 +1967,13 @@ export async function approveChangeRequestInTransaction(
       row = canonical;
     }
   };
+
+  // A duplicate this approval merges is found only under the locks above, after the order at
+  // ADVISORY_LOCK_CLASSES puts its merge lock. Another approval or merge of the same pair holds it
+  // and waits for ours: take it only if free, and otherwise give up as lock contention (55P03),
+  // which the caller retries (#254).
+  const lockLateMergePartner = (otherId: string) =>
+    tryAdvisoryLockOrThrow(trx, ADVISORY_LOCK_CLASSES.MEDIA_MERGE, otherId);
 
   // 1. Resolve or create target media under media-key advisory lock
   let media: ResolvedMediaRow | null = null;
@@ -2080,6 +2099,7 @@ export async function approveChangeRequestInTransaction(
         if (!otherId || otherId === resolvedOrCreatedMedia.id) continue;
         const other = await loadMediaMergeCandidateSnapshotInTx(trx, otherId);
         if (!other || !doesCatalogTargetMatchMediaSnapshot(other, [], catalog)) continue;
+        await lockLateMergePartner(otherId);
         const merge = await verifyAndAutoMergeDuplicateMediaInTx(trx, {
           mediaIdA: resolvedOrCreatedMedia.id,
           mediaIdB: otherId,
@@ -2480,6 +2500,8 @@ export async function approveChangeRequestInTransaction(
             ].filter((t): t is string => Boolean(t))
           : [];
       for (const otherId of candidateOtherIds) {
+        const partnerId = (await resolveCanonicalMediaIdInTx(trx, otherId)) ?? otherId;
+        if (partnerId !== mediaId) await lockLateMergePartner(partnerId);
         const extraTitlesByMediaId = new Map<string, readonly string[]>();
         if (targetExtra.length > 0) {
           extraTitlesByMediaId.set(mediaId, targetExtra);

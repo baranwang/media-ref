@@ -1754,9 +1754,19 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
       return { id, apply };
     });
 
+    const mediaIds = [
+      ...new Set(group.flatMap((m) => (m.cr.mediaId === null ? [] : [m.cr.mediaId]))),
+    ].sort();
     return {
       status: "completed",
       result: result(),
+      async lockFirst(trx) {
+        // Approval takes its media's merge lock; a merge takes it and then the requests' rows,
+        // which `changedSinceRead` locks first. Take it before them (#254).
+        for (const mediaId of mediaIds) {
+          await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.MEDIA_MERGE, mediaId);
+        }
+      },
       async onCommit(trx) {
         const changed = await changedSinceRead(trx);
         await rejectUnreviewable(trx, changed);
