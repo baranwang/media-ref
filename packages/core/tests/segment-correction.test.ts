@@ -313,3 +313,107 @@ describe("moving segments rechecks demand coverage (#228)", () => {
     expect((await demand(db, season1)).status).toBe("fulfilled");
   });
 });
+
+describe("moving a Douban subject rechecks platform coverage (#232)", () => {
+  const now = new Date("2026-12-01T00:00:00Z");
+
+  async function platformDemand(
+    db: Db,
+    mediaId: string,
+    season: number,
+    status: "fulfilled" | "open",
+  ) {
+    const row = await db
+      .insertInto("demands")
+      .values({
+        media_id: mediaId,
+        season,
+        namespace_group: "platform",
+        status,
+        not_found_count: 2,
+        next_eligible_at: new Date("2030-01-01T00:00:00Z"),
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    return row.id;
+  }
+
+  async function bilibiliOnSeason(db: Db, mediaId: string, season: number) {
+    const variant = await db
+      .insertInto("variants")
+      .values({ media_id: mediaId, platform: "bilibili", description: `season ${season}` })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    const association = await db
+      .insertInto("associations")
+      .values({
+        media_id: mediaId,
+        namespace: "bilibili",
+        native_id: `ss${season}`,
+        variant_id: variant.id,
+        status: "confirmed",
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await db
+      .insertInto("segments")
+      .values({
+        association_id: association.id,
+        season,
+        episode_start: 1,
+        episode_end: 10,
+        target_episode_start: 1,
+        baseline: "tmdb",
+      })
+      .execute();
+  }
+
+  async function demand(db: Db, id: string) {
+    return db
+      .selectFrom("demands")
+      .select(["status", "not_found_count", "next_eligible_at"])
+      .where("id", "=", id)
+      .executeTakeFirstOrThrow();
+  }
+
+  /**
+   * Bilibili covers seasons 1 and 7. Douban 1001, on season 1, lists iQIYI too, so season 1's
+   * platform demand is still open while season 7's is fulfilled.
+   */
+  async function setupPlatformCoverage() {
+    const ctx = await setup();
+    await ctx.db
+      .updateTable("associations")
+      .set({ listed_platforms: ["bilibili", "iqiyi"] })
+      .where("id", "=", ctx.associationId)
+      .execute();
+    await approve(ctx.db, ctx, { season: 1, episodeStart: 1, episodeEnd: 8 });
+    await bilibiliOnSeason(ctx.db, ctx.mediaId, 1);
+    await bilibiliOnSeason(ctx.db, ctx.mediaId, 7);
+    const season1 = await platformDemand(ctx.db, ctx.mediaId, 1, "open");
+    const season7 = await platformDemand(ctx.db, ctx.mediaId, 7, "fulfilled");
+    return { ...ctx, season1, season7 };
+  }
+
+  test("the listed platforms follow the subject to its new season", async () => {
+    const { db, associationId, season1, season7 } = await setupPlatformCoverage();
+
+    await moveAssociationSegments(db, {
+      associationId,
+      fromSeason: 1,
+      toSeason: 7,
+      actorUserId: "reviewer",
+      reason: "season 7, not season 1",
+      now,
+    });
+
+    // Season 7 now wants iQIYI as well: explorable now, without another not-found round.
+    expect(await demand(db, season7)).toEqual({
+      status: "open",
+      not_found_count: 2,
+      next_eligible_at: now,
+    });
+    // Season 1 no longer wants iQIYI; Bilibili alone covers it.
+    expect((await demand(db, season1)).status).toBe("fulfilled");
+  });
+});

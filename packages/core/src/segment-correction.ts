@@ -11,6 +11,7 @@ import type { Transaction } from "kysely";
 import {
   fulfillCoveredCatalogDemandsInTx,
   fulfillCoveredDemandsForAssociationInTx,
+  fulfillCoveredGroupDemandsInTx,
   reopenDemandsAfterSegmentMoveInTx,
 } from "./demands.ts";
 import { parseMediaSeasonsJson } from "./duplicate-merge-policy.ts";
@@ -475,6 +476,21 @@ export async function moveAssociationSegments(
       namespaceGroup,
       now,
     });
+    // A confirmed Douban subject's platform list also counts toward platform coverage (#130): the
+    // season it moved to now wants those platforms too, and the season it left no longer does (#232).
+    if (association.namespace === "douban" && association.status === "confirmed") {
+      await reopenDemandsAfterSegmentMoveInTx(trx, {
+        mediaId: association.media_id,
+        seasons: [input.fromSeason, input.toSeason],
+        namespaceGroup: "platform",
+        now,
+      });
+      await fulfillCoveredGroupDemandsInTx(trx, {
+        mediaId: association.media_id,
+        namespaceGroup: "platform",
+        now,
+      });
+    }
 
     return {
       associationId: association.id,
