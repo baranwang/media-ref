@@ -244,6 +244,11 @@ export interface ExplorationExecutionContext {
    * stops at the lower of this and its own cap.
    */
   timeBudgetMs?: number;
+  /**
+   * Set when the job holds several seasons (#239): the demand this run is for, folded into the
+   * change requests' task ids so each season submits its own. `jobId` still fences the lease.
+   */
+  submissionScope?: string;
 }
 
 export type PlatformExplorationOutcome =
@@ -2350,6 +2355,7 @@ async function runSeasonBatch(
         tmdbGateway,
         now: ctx.now,
         timeBudgetMs: Math.max(0, remainingMs),
+        submissionScope: ref.demandId,
       });
       outcomes = execResult.platformOutcomes;
       durationMs = execResult.durationMs;

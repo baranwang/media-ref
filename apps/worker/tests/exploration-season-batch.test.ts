@@ -2,9 +2,15 @@ import type { Message, MessageBatch, ScheduledController } from "@cloudflare/wor
 import {
   bilibiliAdapter,
   createAdapterRegistry,
+  createChangeRequest,
+  createExplorationAgentExecutor,
+  createExplorationJobHandler,
+  deriveExplorationTaskId,
+  ensureExplorationAgentUser,
   EXPLORATION_JOB_TYPE,
   listDemands,
   listExplorationActivity,
+  scheduleExplorationJobs,
   type ExplorationExecutionContext,
   type ExplorationExecutionResult,
   type JobQueueMessage,
@@ -297,5 +303,85 @@ describe("Platform exploration of several seasons of one media (#239)", () => {
     expect(summary.failed).toBe(1);
     const released = await listDemands(failing.testDb.readDb, { mediaId: failing.mediaId });
     expect(released.map((d) => d.status)).toEqual(["open", "open"]);
+  });
+  test("each season of a job submits its own change request on the same platform", async () => {
+    const t0 = new Date("2026-12-01T09:00:00.000Z");
+    const { testDb, mediaId } = await setup([1, 2], { now: t0 });
+    const db = testDb.writeDb;
+    const adapterRegistry = createAdapterRegistry([bilibiliTier3]);
+    const job = (await scheduleExplorationJobs(db, { now: t0, adapterRegistry })).jobs[0]!;
+    expect((job.payload.seasonDemands as unknown[]).length).toBe(2);
+
+    const agentUser = await ensureExplorationAgentUser(db);
+    const agent = createExplorationAgentExecutor({
+      discover: async () => ({ candidates: [], sources: [], dropped: [] }),
+    });
+    const created = new Map<number | null, string>();
+    const handler = createExplorationJobHandler({
+      adapterRegistry,
+      // Each season submits on bilibili under the task id the agent derives for it, as its
+      // mapping tool would; the agent then has to find that season's request, not another's.
+      executor: async (ctx) => {
+        const taskId = await deriveExplorationTaskId(
+          ctx.jobId,
+          "bilibili",
+          ctx.targetNamespaces.length,
+          ctx.submissionScope,
+        );
+        const cr = await createChangeRequest(db, {
+          submitterUserId: agentUser,
+          submitterType: "agent",
+          targetExternalKey: mediaId,
+          demandId: ctx.demandId,
+          taskId,
+          namespace: "bilibili",
+          nativeId: `ss10${ctx.season}`,
+          variantDescription: "原声",
+          segments: [
+            {
+              season: ctx.season!,
+              episodeStart: 1,
+              episodeEnd: 6,
+              targetEpisodeStart: 1,
+              baseline: "tmdb",
+            },
+          ],
+          initialStatus: "needs_review",
+          now: t0,
+        });
+        created.set(ctx.season, cr.id);
+        return agent(ctx);
+      },
+    });
+    const outcome = await handler({
+      db,
+      outbound: createFakeOutboundClient(),
+      now: t0,
+      job: { ...job, leaseExpiresAt: null },
+    });
+    expect(outcome.status).toBe("completed");
+    const result = (outcome as { result: Record<string, unknown> }).result;
+    const runs = result.seasonRuns as Array<{
+      season: number;
+      platformOutcomes: Array<{ namespace: string; status: string; changeRequestId?: string }>;
+    }>;
+    expect(created.size).toBe(2);
+    expect(created.get(1)).not.toBe(created.get(2));
+    for (const run of runs) {
+      expect(run.platformOutcomes).toEqual([
+        expect.objectContaining({
+          namespace: "bilibili",
+          status: "submitted",
+          changeRequestId: created.get(run.season),
+        }),
+      ]);
+    }
+    const requests = await testDb.readDb
+      .selectFrom("change_requests")
+      .select(["demand_id", "task_id"])
+      .where("namespace", "=", "bilibili")
+      .execute();
+    expect(new Set(requests.map((r) => r.task_id)).size).toBe(2);
+    expect(new Set(requests.map((r) => r.demand_id)).size).toBe(2);
   });
 });
