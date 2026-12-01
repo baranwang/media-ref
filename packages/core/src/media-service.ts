@@ -1991,15 +1991,18 @@ export async function approveChangeRequestInTransaction(
     await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.MEDIA_KEY, target.canonicalKey);
 
     const initAssoc = prefetchedCatalog?.initialAssociation ?? null;
+    // Same order as ensureInitialCatalogAssociationInTx, then step 2 below.
+    const namespacesToLock = [...(initAssoc ? [initAssoc.namespace] : []), cr.namespace];
     const existingConfirmedInTx = await resolveExistingMediaByTarget(trx, target);
     let resolvedOrCreatedMedia: ResolvedMediaRow | null = existingConfirmedInTx?.media ?? null;
     let reusedExisting = existingConfirmedInTx !== null;
 
     if (!resolvedOrCreatedMedia && prefetchedCatalog) {
-      const reusable = await findReusableMediaForPrefetchedCatalogInTx(trx, {
-        ...prefetchedCatalog,
-        aliases: prefetchedCatalog.evidence.aliases,
-      });
+      const reusable = await findReusableMediaForPrefetchedCatalogInTx(
+        trx,
+        { ...prefetchedCatalog, aliases: prefetchedCatalog.evidence.aliases },
+        namespacesToLock,
+      );
       if (reusable) {
         resolvedOrCreatedMedia = reusable;
         reusedExisting = true;
@@ -2040,8 +2043,6 @@ export async function approveChangeRequestInTransaction(
 
     if (prefetchedCatalog) {
       const catalog = { ...prefetchedCatalog, aliases: prefetchedCatalog.evidence.aliases };
-      // Same order as ensureInitialCatalogAssociationInTx, then step 2 below.
-      const namespacesToLock = [...(initAssoc ? [initAssoc.namespace] : []), cr.namespace];
       resolvedOrCreatedMedia = await lockMediaInTx(resolvedOrCreatedMedia, namespacesToLock);
       if (reusedExisting) {
         const snapshot = await loadMediaMergeCandidateSnapshotInTx(trx, resolvedOrCreatedMedia.id);
