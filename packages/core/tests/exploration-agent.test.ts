@@ -14,6 +14,7 @@ import { DOUBAN_API } from "../src/adapters/douban-api.ts";
 import { tencentAdapter } from "../src/adapters/tencent.ts";
 import { youkuAdapter } from "../src/adapters/youku.ts";
 import { createFakeOutboundClient } from "../src/outbound.ts";
+import doubanWholeSeasons from "./fixtures/variety/douban-whole-seasons.json" with { type: "json" };
 
 const collection = (episodes: number): CollectionInfo => ({
   namespace: "bilibili",
@@ -633,6 +634,135 @@ describe("season coverage", () => {
         { ...three[2]!, title: "Special Delivery" },
       ]),
     ).toBeNull();
+  });
+});
+
+// #259: Douban lists no episodes, only the season's count. The five collections are the issue's
+// samples as the platforms list them; each covers its season through the finale.
+describe("season coverage on a catalog without an episode list (#259)", () => {
+  type Sample = (typeof doubanWholeSeasons)[keyof typeof doubanWholeSeasons];
+  const collectionOf = (key: string, sample: Sample, keep = (_index: number) => true) => {
+    const [namespace, canonicalId] = key.split(":") as ["mgtv" | "iqiyi", string];
+    const episodes = sample.episodes
+      .map(([title, longTitle, airDate]) => ({ title, longTitle, airDate }))
+      .filter((_, i) => keep(i + 1))
+      .map((ep, i) => ({ index: i + 1, ...ep }));
+    return {
+      namespace,
+      canonicalId,
+      title: sample.title,
+      year: sample.year,
+      mediaType: "tv",
+      featureEpisodeCount: episodes.length,
+      featureEpisodes: episodes,
+    } satisfies CollectionInfo;
+  };
+  const wholeSeason: SegmentInput[] = [
+    {
+      season: 1,
+      episodeStart: 1,
+      episodeEnd: null,
+      targetEpisodeStart: 1,
+      baseline: "douban",
+      nonLinear: true,
+    },
+  ];
+  const coverage = (
+    sample: Pick<Sample, "episodeCount" | "airYear">,
+    info: CollectionInfo,
+    { listless = true, segments = wholeSeason } = {},
+  ) =>
+    seasonCoverageConflict(
+      {
+        namespace: "douban",
+        canonicalId: "1",
+        title: info.title,
+        year: sample.airYear,
+        mediaType: "tv",
+        externalIds: {},
+        seasons: [{ season: 1, episodeCount: sample.episodeCount, airYear: sample.airYear }],
+        seasonEpisodes: { 1: [] },
+        ...(listless ? { seasonsWithoutEpisodeList: [1] } : {}),
+      },
+      info,
+      segments,
+    )?.code ?? null;
+  const samples = Object.entries(doubanWholeSeasons);
+
+  test.each(samples)("%s reaches the season's finale", (key, sample) => {
+    expect(coverage(sample, collectionOf(key, sample))).toBeNull();
+  });
+
+  test.each(samples)(
+    "%s is still unverified unless the review saw the catalog list no episodes",
+    (key, sample) => {
+      expect(coverage(sample, collectionOf(key, sample), { listless: false })).toBe(
+        "season_finale_unverified",
+      );
+    },
+  );
+
+  test.each(samples)(
+    "%s stopping before its last installment is not the whole season",
+    (key, sample) => {
+      const lastInstallment = new RegExp(
+        `^(?:第${sample.episodeCount}期|${sample.episodeCount}案)`,
+      );
+      // Positions before the last installment's first part, as a collection still airing lists them.
+      const firstOfLast = sample.episodes.findIndex(([title, longTitle]) =>
+        lastInstallment.test(title.startsWith("第") ? title : longTitle),
+      );
+      expect(firstOfLast).toBeGreaterThan(0);
+      const info = collectionOf(key, sample, (index) => index <= firstOfLast);
+      expect(coverage(sample, info)).toBe("season_finale_unverified");
+    },
+  );
+
+  const band = doubanWholeSeasons["iqiyi:247730001"];
+  const bandInfo = collectionOf("iqiyi:247730001", band);
+
+  test("a season of another length or another year is not this season", () => {
+    expect(coverage({ ...band, episodeCount: 14 }, bandInfo)).toBe("season_finale_unverified");
+    expect(coverage({ ...band, episodeCount: 16 }, bandInfo)).toBe("season_finale_unverified");
+    expect(coverage({ ...band, airYear: 2019 }, bandInfo)).toBe("season_finale_unverified");
+  });
+
+  test("a 纯享版 or 加更 collection never reaches the finale", () => {
+    expect(coverage(band, { ...bandInfo, title: "乐队的夏天第2季 纯享版" })).toBe(
+      "season_finale_unverified",
+    );
+    const extras = {
+      ...bandInfo,
+      featureEpisodes: Array.from({ length: 15 }, (_, i) => ({
+        index: i + 1,
+        title: `第${i + 1}期加更`,
+        longTitle: `第${i + 1}期加更：乐队后台故事`,
+      })),
+    };
+    expect(coverage(band, extras)).toBe("season_finale_unverified");
+    const pure = {
+      ...extras,
+      featureEpisodes: extras.featureEpisodes.map((ep) => ({
+        ...ep,
+        title: `第${ep.index}期`,
+        longTitle: `纯享：第${ep.index}期舞台`,
+      })),
+    };
+    expect(coverage(band, pure)).toBe("season_finale_unverified");
+  });
+
+  test("a gap in the installments is not the whole season", () => {
+    const gap = collectionOf(
+      "iqiyi:247730001",
+      band,
+      (index) => !band.episodes[index - 1]![0].startsWith("第8期"),
+    );
+    expect(coverage(band, gap)).toBe("season_finale_unverified");
+  });
+
+  test("segments counted in another catalog's episodes are not checked against this count", () => {
+    const tmdbCounted = [{ ...wholeSeason[0]!, baseline: "tmdb" as const }];
+    expect(coverage(band, bandInfo, { segments: tmdbCounted })).toBe("season_finale_unverified");
   });
 });
 

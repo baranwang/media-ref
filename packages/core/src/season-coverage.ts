@@ -1,6 +1,11 @@
 import { isPlatformNamespace, type Namespace, type SegmentInput } from "@media-ref/client";
 import type { CollectionInfo } from "./adapters/types.ts";
-import { broadcastInstallment, hasVarietyExtraMarker } from "./adapters/variety.ts";
+import {
+  broadcastInstallment,
+  episodeInstallment,
+  hasVarietyExtraMarker,
+  isVarietyExtraCollection,
+} from "./adapters/variety.ts";
 import type { CatalogEvidence, EvidenceGateConflict } from "./evidence-gate.ts";
 import type { TmdbGateway } from "./tmdb.ts";
 
@@ -281,6 +286,38 @@ function matchesSeasonEpisodes(
   };
 }
 
+/**
+ * Whether a collection reaches the finale of a season whose catalog lists no episodes (Douban,
+ * Bangumi), where the episode count is all that says where the season ends (#259). Its broadcast
+ * installments (第N期, or N案 on detective shows) must be exactly 1..count, so a collection that
+ * stops partway or runs past the count does not reach it, and the first one must have aired in the
+ * season's year, so another season of the same length does not either. Extras (加更, 纯享, 彩蛋 …)
+ * count for nothing, and a collection that is itself an extra cut (纯享版) never reaches it.
+ */
+function installmentsReachFinale(
+  info: CollectionInfo,
+  scope: CoverageScope,
+  airYear: number | null,
+): boolean {
+  if (scope.count <= 0 || isVarietyExtraCollection(info.title)) return false;
+  const premieres = new Map<number, string | null>();
+  for (const ep of info.featureEpisodes) {
+    if (ep.index < scope.targetStart || ep.index > scope.targetEnd) continue;
+    const number = episodeInstallment(ep);
+    if (number === null) continue;
+    const dates = [premieres.get(number), ep.airDate].filter((d): d is string => Boolean(d));
+    premieres.set(number, dates.toSorted()[0] ?? null);
+  }
+  for (let number = 1; number <= scope.count; number++) {
+    if (!premieres.has(number)) return false;
+  }
+  const premiere = premieres.get(1);
+  return (
+    premieres.size === scope.count &&
+    (airYear === null || !premiere || Number(premiere.slice(0, 4)) === airYear)
+  );
+}
+
 export function seasonCoverageConflict(
   catalog: CatalogEvidence,
   info: CollectionInfo,
@@ -298,7 +335,12 @@ export function seasonCoverageConflict(
       catalog,
     );
     if (scope.prefixEnd === null) {
-      if (!reachesFinale)
+      const withoutEpisodeList =
+        sameBaseline &&
+        episodes.length === 0 &&
+        Boolean(catalog.seasonsWithoutEpisodeList?.includes(scope.season));
+      const airYear = catalog.seasons.find((s) => s.season === scope.season)?.airYear ?? null;
+      if (!reachesFinale && !(withoutEpisodeList && installmentsReachFinale(info, scope, airYear)))
         return {
           code: "season_finale_unverified",
           message: `${info.canonicalId} has no verified coverage through season ${scope.season}'s final broadcast. Submit only the verified episode range.`,

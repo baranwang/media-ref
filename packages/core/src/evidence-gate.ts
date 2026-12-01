@@ -53,6 +53,11 @@ export interface CatalogEvidence {
    * open-ended segment of one may map a collection with no episodes yet.
    */
   unairedSeasons?: readonly number[];
+  /**
+   * Seasons whose baseline catalog lists no episodes (Douban, Bangumi), as the review agent was
+   * told (episodesUnavailable): their finale is verified from the collection's installments.
+   */
+  seasonsWithoutEpisodeList?: readonly number[];
   /** Optional explicit episode count for single-season catalogs (e.g., Douban/Bangumi) or movies. */
   episodeCount?: number | null;
   /**

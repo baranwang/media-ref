@@ -45,6 +45,35 @@ export function hasVarietyExtraMarker(label: string): boolean {
   return VARIETY_EXTRA_MARKER_PATTERN.test(label);
 }
 
+/** "01案：…", "第1案（上）": detective shows (Mango TV) number cases, the unit catalogs count. */
+const CASE_LABEL_PATTERN = /^第?\s*(\d{1,3})\s*案(?=$|[\s:：（(])/u;
+
+/** A collection title naming an extra cut of a show (纯享版, 加更, 精编 …) instead of its broadcast. */
+export function isVarietyExtraCollection(title: string): boolean {
+  return EXTRA_PREFIX_PATTERN.test(title);
+}
+
+/**
+ * The broadcast installment an episode belongs to, by its "第N期" or "N案" label; null for extras
+ * (加更, 纯享, 超前彩蛋 …) and for episodes without such a label.
+ */
+export function episodeInstallment(episode: FeatureEpisode): number | null {
+  const all = labels(episode);
+  if (
+    all.some(
+      (l) => hasVarietyExtraMarker(l) || EXTRA_PREFIX_PATTERN.test(l.split(/[:：\s]/u, 1)[0] ?? ""),
+    )
+  ) {
+    return null;
+  }
+  for (const label of all) {
+    const number =
+      broadcastInstallment(label)?.number ?? Number(label.match(CASE_LABEL_PATTERN)?.[1]);
+    if (Number.isSafeInteger(number) && number > 0) return number;
+  }
+  return null;
+}
+
 function isBroadcastEpisode(episode: FeatureEpisode): boolean {
   const all = labels(episode);
   return (
