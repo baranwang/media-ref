@@ -5,6 +5,8 @@ import {
   episodeInstallment,
   hasVarietyExtraMarker,
   isVarietyExtraCollection,
+  isVarietyExtraEpisode,
+  type EpisodeInstallment,
 } from "./adapters/variety.ts";
 import type { CatalogEvidence, EvidenceGateConflict } from "./evidence-gate.ts";
 import type { TmdbGateway } from "./tmdb.ts";
@@ -286,13 +288,41 @@ function matchesSeasonEpisodes(
   };
 }
 
+/** A broadcast that closes the season: an entry after the final installment saying so. */
+const SEASON_FINALE_PATTERN = /收官|总决赛|大结局|最终[期集回话篇]/u;
+
+/**
+ * Whether the labels show every part of an installment: an unsplit entry; with 上/中/下, the 下
+ * half, its numbered parts (一)(二)… unbroken up to as many as any earlier installment had; with
+ * numbered parts alone, those up to as many as earlier installments had (they show how many a
+ * split installment runs to). Story arcs (Ⅱ, Ⅲ) say nothing about which one is last.
+ */
+function installmentComplete(parts: readonly EpisodeInstallment[], earlierParts: number): boolean {
+  const numbered = (group: readonly EpisodeInstallment[]) => {
+    const numbers = new Set(group.map((p) => p.part).filter((n): n is number => n !== null));
+    if (numbers.size === 0) return null;
+    const highest = Math.max(...numbers);
+    return numbers.size === highest ? highest : 0;
+  };
+  if (parts.some((p) => p.half === "" && p.part === null && p.arc === null)) return true;
+  const halves = parts.some((p) => p.half !== "");
+  if (!halves && parts.every((p) => p.part === null)) return false; // Arcs alone.
+  const last = halves ? parts.filter((p) => p.half === "下") : parts;
+  if (last.length === 0) return false;
+  const highest = numbered(last);
+  if (highest === null) return true;
+  return highest > 0 && highest >= earlierParts && (halves || earlierParts > 0);
+}
+
 /**
  * Whether a collection reaches the finale of a season whose catalog lists no episodes (Douban,
  * Bangumi), where the episode count is all that says where the season ends (#259). Its broadcast
  * installments (第N期, or N案 on detective shows) must be exactly 1..count, so a collection that
  * stops partway or runs past the count does not reach it, and the first one must have aired in the
- * season's year, so another season of the same length does not either. Extras (加更, 纯享, 彩蛋 …)
- * count for nothing, and a collection that is itself an extra cut (纯享版) never reaches it.
+ * season's year, so another season of the same length does not either. The last installment must
+ * be whole by its part labels, or be followed by an entry closing the season (收官篇), so a
+ * collection cut off inside it does not reach the finale either. Extras (加更, 纯享, 彩蛋 …) count
+ * for nothing, and a collection that is itself an extra cut (纯享版) never reaches it.
  */
 function installmentsReachFinale(
   info: CollectionInfo,
@@ -300,22 +330,44 @@ function installmentsReachFinale(
   airYear: number | null,
 ): boolean {
   if (scope.count <= 0 || isVarietyExtraCollection(info.title)) return false;
+  const inScope = info.featureEpisodes.filter(
+    (ep) => ep.index >= scope.targetStart && ep.index <= scope.targetEnd,
+  );
   const premieres = new Map<number, string | null>();
-  for (const ep of info.featureEpisodes) {
-    if (ep.index < scope.targetStart || ep.index > scope.targetEnd) continue;
-    const number = episodeInstallment(ep);
-    if (number === null) continue;
+  const parts = new Map<number, EpisodeInstallment[]>();
+  let finalEnd = 0;
+  for (const ep of inScope) {
+    const installment = episodeInstallment(ep);
+    if (installment === null) continue;
+    const { number } = installment;
     const dates = [premieres.get(number), ep.airDate].filter((d): d is string => Boolean(d));
     premieres.set(number, dates.toSorted()[0] ?? null);
+    parts.set(number, [...(parts.get(number) ?? []), installment]);
+    if (number === scope.count) finalEnd = Math.max(finalEnd, ep.index);
   }
   for (let number = 1; number <= scope.count; number++) {
     if (!premieres.has(number)) return false;
   }
   const premiere = premieres.get(1);
-  return (
-    premieres.size === scope.count &&
-    (airYear === null || !premiere || Number(premiere.slice(0, 4)) === airYear)
+  if (
+    premieres.size !== scope.count ||
+    (airYear !== null && premiere && Number(premiere.slice(0, 4)) !== airYear)
+  ) {
+    return false;
+  }
+  const earlierParts = Math.max(
+    0,
+    ...[...parts]
+      .filter(([number]) => number < scope.count)
+      .flatMap(([, list]) => list.map((p) => p.part ?? 0)),
   );
+  const closed = inScope.some(
+    (ep) =>
+      ep.index > finalEnd &&
+      !isVarietyExtraEpisode(ep) &&
+      [ep.title, ep.longTitle].some((label) => label && SEASON_FINALE_PATTERN.test(label)),
+  );
+  return closed || installmentComplete(parts.get(scope.count)!, earlierParts);
 }
 
 export function seasonCoverageConflict(

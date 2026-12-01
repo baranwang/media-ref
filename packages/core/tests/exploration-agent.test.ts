@@ -760,6 +760,55 @@ describe("season coverage on a catalog without an episode list (#259)", () => {
     expect(coverage(band, gap)).toBe("season_finale_unverified");
   });
 
+  // Positions up to and including the entry labelled `label`.
+  const cutAfter = (key: keyof typeof doubanWholeSeasons, label: string) => {
+    const sample = doubanWholeSeasons[key];
+    const at = sample.episodes.findIndex(([, longTitle]) => longTitle!.startsWith(label));
+    expect(at).toBeGreaterThanOrEqual(0);
+    return coverage(
+      sample,
+      collectionOf(key, sample, (index) => index <= at + 1),
+    );
+  };
+
+  test.each([
+    ["iqiyi:247730001", "第15期上(一)"],
+    ["iqiyi:247730001", "第15期上(三)"],
+    ["mgtv:613741", "12案：城市暗影（上）"],
+    ["mgtv:613741", "12案：城市暗影（中）"],
+    ["mgtv:331915", "12案：北方慢车谜案Ⅱ"],
+    ["iqiyi:4509475583688401", "第12期上(四)"],
+    ["iqiyi:203779401", "第12期(二)"],
+  ] as const)("%s cut off after %s has not reached the finale", (key, label) => {
+    expect(cutAfter(key, label)).toBe("season_finale_unverified");
+  });
+
+  test.each([
+    ["iqiyi:247730001", "第15期下"],
+    ["mgtv:613741", "12案：城市暗影（下）"],
+    ["mgtv:331915", "收官篇"],
+    ["iqiyi:4509475583688401", "第12期下"],
+    ["iqiyi:203779401", "第12期(三)"],
+  ] as const)("%s through %s has reached the finale", (key, label) => {
+    expect(cutAfter(key, label)).toBeNull();
+  });
+
+  test("a last installment split into more numbered parts than shown is not whole", () => {
+    const split = (last: number) => ({
+      ...bandInfo,
+      featureEpisodes: Array.from({ length: 15 }, (_, i) => i + 1)
+        .flatMap((number) =>
+          Array.from({ length: number === 15 ? last : 3 }, (_, part) => ({
+            index: 0,
+            title: `第${number}期(${"一二三"[part]})`,
+          })),
+        )
+        .map((ep, i) => ({ ...ep, index: i + 1 })),
+    });
+    expect(coverage(band, split(3))).toBeNull();
+    expect(coverage(band, split(2))).toBe("season_finale_unverified");
+  });
+
   test("segments counted in another catalog's episodes are not checked against this count", () => {
     const tmdbCounted = [{ ...wholeSeason[0]!, baseline: "tmdb" as const }];
     expect(coverage(band, bandInfo, { segments: tmdbCounted })).toBe("season_finale_unverified");
