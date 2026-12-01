@@ -2307,6 +2307,21 @@ export function createSeedEvidenceCheckJobHandler(
           matchedBy: gate.step1.matchedBy,
         },
         async onCommit(trx) {
+          // Approval takes these advisory locks and then locks this association FOR UPDATE; the
+          // row lock first makes each wait on the other (#251).
+          await acquireAdvisoryLock(
+            trx,
+            ADVISORY_LOCK_CLASSES.MEDIA_NAMESPACE,
+            `${media.id}:${assoc.namespace}`,
+          );
+          if (assoc.variant_id !== null) {
+            await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.VARIANT, assoc.variant_id);
+          }
+          await acquireAdvisoryLock(
+            trx,
+            ADVISORY_LOCK_CLASSES.COLLECTION,
+            `${assoc.namespace}:${assoc.native_id}`,
+          );
           const current = await trx
             .selectFrom("associations")
             .where("is_external_id", "=", false)
@@ -2318,20 +2333,10 @@ export function createSeedEvidenceCheckJobHandler(
           if (!current || current.status !== "seed_unconfirmed" || current.locked) {
             return;
           }
-
-          await acquireAdvisoryLock(
-            trx,
-            ADVISORY_LOCK_CLASSES.MEDIA_NAMESPACE,
-            `${media.id}:${current.namespace}`,
-          );
-          if (current.variant_id !== null) {
+          if (current.variant_id !== null && current.variant_id !== assoc.variant_id) {
+            // A merge moved the seed to another variant since the check read it.
             await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.VARIANT, current.variant_id);
           }
-          await acquireAdvisoryLock(
-            trx,
-            ADVISORY_LOCK_CLASSES.COLLECTION,
-            `${current.namespace}:${current.native_id}`,
-          );
 
           const currentSegRows = await trx
             .selectFrom("segments")

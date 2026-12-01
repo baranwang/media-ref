@@ -1906,9 +1906,25 @@ export async function approveChangeRequestInTransaction(
 
   // Seed evidence commits take these locks and then insert the catalog's external IDs; writing
   // those IDs first and locking after makes each wait on the other (#192).
-  const lockMediaNamespaces = async (mediaId: string, namespaces: readonly string[]) => {
-    for (const ns of new Set(namespaces)) {
-      await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.MEDIA_NAMESPACE, `${mediaId}:${ns}`);
+  // The media row comes next, before any of its association rows: exploration's TMDB write and
+  // tmdb_sync lock the media FOR UPDATE and then its external IDs. Reading those IDs FOR SHARE
+  // first and taking the row's key-share lock on the next insert makes each wait on the other
+  // (#251). A merge this waited on redirects the media, so lock the canonical one.
+  const lockMediaInTx = async (
+    row: ResolvedMediaRow,
+    namespaces: readonly string[],
+  ): Promise<ResolvedMediaRow> => {
+    for (;;) {
+      for (const ns of new Set(namespaces)) {
+        await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.MEDIA_NAMESPACE, `${row.id}:${ns}`);
+      }
+      await trx.selectFrom("media").select("id").where("id", "=", row.id).forKeyShare().execute();
+      const canonical = await resolveCanonicalMediaById(trx, row.id);
+      if (!canonical) {
+        throw new MediaServiceError("MEDIA_NOT_FOUND", 404, `Target media not found: ${row.id}`);
+      }
+      if (canonical.id === row.id) return canonical;
+      row = canonical;
     }
   };
 
@@ -1927,7 +1943,7 @@ export async function approveChangeRequestInTransaction(
         aliases: prefetchedCatalog.evidence.aliases,
       })
     ) {
-      await lockMediaNamespaces(media.id, [cr.namespace]);
+      media = await lockMediaInTx(media, [cr.namespace]);
       const { insertedKeys } = await backfillMissingExternalIdsInTx(trx, {
         mediaId: media.id,
         externalIds: prefetchedCatalog.externalIds,
@@ -1998,7 +2014,7 @@ export async function approveChangeRequestInTransaction(
       const catalog = { ...prefetchedCatalog, aliases: prefetchedCatalog.evidence.aliases };
       // Same order as ensureInitialCatalogAssociationInTx, then step 2 below.
       const namespacesToLock = [...(initAssoc ? [initAssoc.namespace] : []), cr.namespace];
-      await lockMediaNamespaces(resolvedOrCreatedMedia.id, namespacesToLock);
+      resolvedOrCreatedMedia = await lockMediaInTx(resolvedOrCreatedMedia, namespacesToLock);
       if (reusedExisting) {
         const snapshot = await loadMediaMergeCandidateSnapshotInTx(trx, resolvedOrCreatedMedia.id);
         if (!snapshot || !doesCatalogTargetMatchMediaSnapshot(snapshot, [], catalog)) {
@@ -2051,9 +2067,8 @@ export async function approveChangeRequestInTransaction(
               404,
               `Canonical target media not found: ${merge.targetMediaId}`,
             );
-          resolvedOrCreatedMedia = canonical;
+          resolvedOrCreatedMedia = await lockMediaInTx(canonical, namespacesToLock);
           reusedExisting = true;
-          await lockMediaNamespaces(canonical.id, namespacesToLock);
         }
       }
       const { ownedKeys, hasConflict } = await backfillMissingExternalIdsInTx(trx, {
@@ -2109,7 +2124,8 @@ export async function approveChangeRequestInTransaction(
   const now = input.now ?? new Date();
 
   // 2. Lock media + namespace before resolving/creating variants & reading sibling associations
-  await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.MEDIA_NAMESPACE, `${mediaId}:${namespace}`);
+  media = await lockMediaInTx(media, [namespace]);
+  mediaId = media.id;
 
   let resolvedVariantId: string | null = null;
   if (isPlatformNamespace(namespace)) {
