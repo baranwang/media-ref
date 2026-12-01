@@ -60,6 +60,20 @@ function platformStub(request: ExternalHttpRequest): ExternalHttpResponse {
       },
     });
   }
+  // 复仇者联盟5: no release marker any more, but no feature listed yet either.
+  if (request.url.startsWith("https://api.bilibili.com/pgc/view/web/season?season_id=264806")) {
+    return jsonResponse(request.url, {
+      code: 0,
+      message: "success",
+      result: {
+        season_id: 264806,
+        title: "复仇者联盟5：毁灭之日",
+        type: 2,
+        publish: { is_started: 1, is_finish: 0, pub_time_show: "2026年12月16日00:00" },
+        episodes: [],
+      },
+    });
+  }
   if (request.url.startsWith("https://pbaccess.video.qq.com/")) {
     const body = JSON.parse(request.body ?? "{}") as { page_params?: { page_id?: string } };
     const items =
@@ -174,6 +188,15 @@ describe("availability refresh (#240)", () => {
       availability: "preview_only",
       checkedAt: hoursAgo(48),
     });
+    // Shown as trailers only; today's read is inconclusive, so it stays a preview and is read again.
+    const inconclusive = await addPage({
+      type: "movie",
+      year: 2026,
+      namespace: "bilibili",
+      nativeId: "ss264806",
+      availability: "preview_only",
+      checkedAt: hoursAgo(48),
+    });
     // Read an hour ago: not again today.
     const freshPreview = await addPage({
       type: "movie",
@@ -232,7 +255,7 @@ describe("availability refresh (#240)", () => {
       return refreshes.map((m) => (m.payload as { associationId: string }).associationId).sort();
     };
 
-    expect(await run(now)).toEqual([odyssey, recentUnknown].sort());
+    expect(await run(now)).toEqual([odyssey, inconclusive, recentUnknown].sort());
 
     const rows = await db
       .selectFrom("associations")
@@ -244,6 +267,10 @@ describe("availability refresh (#240)", () => {
       availability_checked_at: now,
     });
     expect(byId.get(recentUnknown)).toMatchObject({
+      availability: "preview_only",
+      availability_checked_at: now,
+    });
+    expect(byId.get(inconclusive)).toMatchObject({
       availability: "preview_only",
       availability_checked_at: now,
     });

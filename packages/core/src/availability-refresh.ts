@@ -156,6 +156,9 @@ export function createAvailabilityRefreshJobHandler(
     }
 
     // A page gone is the invalidation re-check's to take down: keep what is shown, read it again later.
+    // An inconclusive read (no release marker, but no feature listed either) is not evidence the
+    // feature went live: keep the stored state so a preview_only page stays eligible for the next
+    // read instead of being cleared to unknown and shown as 正片.
     const availability =
       collection.status === "found" ? collectionAvailability(collection.info) : undefined;
     return {
@@ -170,7 +173,7 @@ export function createAvailabilityRefreshJobHandler(
         await trx
           .updateTable("associations")
           .set({
-            ...(availability !== undefined ? { availability } : {}),
+            ...(availability != null ? { availability } : {}),
             availability_checked_at: ctx.now,
           })
           .where("id", "=", associationId)
