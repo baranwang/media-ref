@@ -2797,7 +2797,9 @@ export async function rejectChangeRequestInTx(
 /**
  * Takes back the current approval by restoring the preceding confirmed change request or delisting
  * the association. The caller rechecks demand coverage for the seasons in the removed snapshot
- * (an empty list means the whole media).
+ * (an empty list means the whole media), and for the seasons the restored segments sit on (empty
+ * when the association is delisted), which a restored Douban subject's platform list now covers
+ * (#244).
  */
 export async function revokeChangeRequestInTx(
   trx: Transaction<Database>,
@@ -2808,7 +2810,11 @@ export async function revokeChangeRequestInTx(
     evidence: JsonObject;
     now: Date;
   },
-): Promise<{ changeRequest: ChangeRequestRecord; deletedSeasons: number[] }> {
+): Promise<{
+  changeRequest: ChangeRequestRecord;
+  deletedSeasons: number[];
+  restoredSeasons: number[];
+}> {
   const cr = await trx
     .selectFrom("change_requests")
     .selectAll()
@@ -3053,5 +3059,6 @@ export async function revokeChangeRequestInTx(
   return {
     changeRequest: toChangeRequestRecord(updated),
     deletedSeasons: [...new Set(snapshot.map((seg) => seg.season))],
+    restoredSeasons: [...new Set(restoredSegments.map((seg) => seg.season))],
   };
 }

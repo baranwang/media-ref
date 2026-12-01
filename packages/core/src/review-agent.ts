@@ -1802,7 +1802,7 @@ async function revokeInTx(
     now: Date;
   },
 ): Promise<void> {
-  const { deletedSeasons } = await revokeChangeRequestInTx(trx, {
+  const { deletedSeasons, restoredSeasons } = await revokeChangeRequestInTx(trx, {
     changeRequestId: cr.id,
     reviewerUserId: REVIEW_AGENT_USER_ID,
     reason: input.reason,
@@ -1814,6 +1814,7 @@ async function revokeInTx(
     seasons: deletedSeasons,
     // The corrected season is made explorable now below, with no not-found round.
     exceptSeason: input.correction?.season ?? null,
+    restoredSeasons,
     namespace: cr.namespace,
     now: input.now,
   });
