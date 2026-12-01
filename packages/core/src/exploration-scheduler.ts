@@ -13,8 +13,14 @@ import {
   type NamespaceGroup,
   type SeasonSnapshot,
 } from "@media-ref/client";
-import type { Database, Db, ExternalIdNamespaceRow, SeasonSnapshotRow } from "@media-ref/db";
-import { sql, type Transaction } from "kysely";
+import type {
+  Database,
+  Db,
+  DemandsTable,
+  ExternalIdNamespaceRow,
+  SeasonSnapshotRow,
+} from "@media-ref/db";
+import { sql, type ExpressionBuilder, type Selectable, type Transaction } from "kysely";
 import {
   createDefaultAdapterRegistry,
   isTier2Adapter,
@@ -46,6 +52,7 @@ import {
   enqueueJob,
   enqueueSeedEvidenceCheckForAssociation,
   type BackgroundJob,
+  type JobExecutionContext,
   type JobExecutionOutcome,
   type JobHandler,
 } from "./jobs.ts";
@@ -75,6 +82,19 @@ export const DEFAULT_EXPLORATION_DAILY_TOKEN_BUDGET = 1_000_000_000;
 export const DEFAULT_EXPLORATION_BATCH_SIZE = 10;
 export const DEFAULT_EXPLORATION_LEASE_DURATION_MS = 15 * 60 * 1000;
 export const DEFAULT_EXPLORATION_JOB_MAX_ATTEMPTS = 3;
+/**
+ * Platform demands of one media share a job (#239): at most this many seasons, explored one after
+ * another so no two runs search the same platform pages for one show at the same time.
+ */
+export const DEFAULT_EXPLORATION_MAX_SEASONS_PER_JOB = 3;
+/**
+ * Wall clock of a job holding several seasons: the same 5 minutes as one run, shared by its
+ * seasons, so the job keeps a single run's lease and fits one worker invocation. A season that
+ * would start with less than `MIN_SEASON_RUN_MS` left is handed back at once; the scheduler gives
+ * it to the next job of its media.
+ */
+export const DEFAULT_EXPLORATION_BATCH_TIME_BUDGET_MS = 5 * 60 * 1000;
+const MIN_SEASON_RUN_MS = 90 * 1000;
 /** Wait before a demand with a transient outcome (a source down, a timeout) is explored again. */
 export const DEFAULT_EXPLORATION_TRANSIENT_RETRY_DELAY_MS = 60 * 60 * 1000;
 
@@ -102,6 +122,10 @@ export interface ExplorationSchedulerConfig {
   notFoundBackoffSeconds: readonly number[];
   transientRetryDelayMs?: number;
   jobMaxAttempts?: number;
+  /** Seasons of one media explored in one platform job (#239); 1 turns batching off. */
+  maxSeasonsPerJob?: number;
+  /** Wall clock of a job holding several seasons, shared by them. */
+  batchTimeBudgetMs?: number;
 }
 
 export interface SyncTmdbDailyExportsOptions {
@@ -179,6 +203,17 @@ export interface ExplorationJobPayload {
   namespaceGroup: NamespaceGroup;
   targetNamespaces: Namespace[];
   demandLeaseGeneration: number;
+  /**
+   * Every demand of a platform job that holds several seasons of one media (#239), the first being
+   * `demandId`. Absent on single-demand jobs, including those queued before batching.
+   */
+  seasonDemands?: ExplorationSeasonDemand[];
+}
+
+export interface ExplorationSeasonDemand {
+  demandId: string;
+  season: number | null;
+  demandLeaseGeneration: number;
 }
 
 export interface ExplorationTargetMedia {
@@ -204,6 +239,16 @@ export interface ExplorationExecutionContext {
   /** For catalog exploration: TMDB `/find` and detail lookups. */
   tmdbGateway: TmdbGateway;
   now: Date;
+  /**
+   * Wall clock left for this run when it shares a job with other seasons (#239). The executor
+   * stops at the lower of this and its own cap.
+   */
+  timeBudgetMs?: number;
+  /**
+   * Set when the job holds several seasons (#239): the demand this run is for, folded into the
+   * change requests' task ids so each season submits its own. `jobId` still fences the lease.
+   */
+  submissionScope?: string;
 }
 
 export type PlatformExplorationOutcome =
@@ -463,6 +508,20 @@ export function resolveExplorationSchedulerConfig(
       ? partial.jobMaxAttempts
       : DEFAULT_EXPLORATION_JOB_MAX_ATTEMPTS;
 
+  const maxSeasonsPerJob =
+    partial.maxSeasonsPerJob !== undefined &&
+    Number.isInteger(partial.maxSeasonsPerJob) &&
+    partial.maxSeasonsPerJob > 0
+      ? partial.maxSeasonsPerJob
+      : DEFAULT_EXPLORATION_MAX_SEASONS_PER_JOB;
+
+  const batchTimeBudgetMs =
+    partial.batchTimeBudgetMs !== undefined &&
+    Number.isFinite(partial.batchTimeBudgetMs) &&
+    partial.batchTimeBudgetMs > 0
+      ? partial.batchTimeBudgetMs
+      : DEFAULT_EXPLORATION_BATCH_TIME_BUDGET_MS;
+
   return {
     dailyBudget,
     dailyTokenBudget,
@@ -471,6 +530,8 @@ export function resolveExplorationSchedulerConfig(
     notFoundBackoffSeconds,
     transientRetryDelayMs,
     jobMaxAttempts,
+    maxSeasonsPerJob,
+    batchTimeBudgetMs,
   };
 }
 
@@ -853,6 +914,72 @@ export function createTmdbDailyExportsJobHandler(
   };
 }
 
+/** Demands the scheduler may lease now: due ones, and leases that ran out. */
+function eligibleDemand(eb: ExpressionBuilder<Database, "demands">, now: Date) {
+  return eb.or([
+    eb.and([
+      eb("status", "in", ["open", "not_found", "invalid_key"]),
+      eb("next_eligible_at", "<=", now),
+    ]),
+    eb.and([
+      eb("status", "=", "leased"),
+      eb.or([eb("lease_expires_at", "is", null), eb("lease_expires_at", "<=", now)]),
+    ]),
+  ]);
+}
+
+/**
+ * Leases one demand for a new exploration job and returns its lease generation. A demand whose
+ * lease ran out fails the job still holding it, whether it led that job or was one of its seasons.
+ */
+async function leaseDemandForExplorationInTx(
+  trx: Transaction<Database>,
+  demand: Selectable<DemandsTable>,
+  leaseExpiresAt: Date,
+  now: Date,
+): Promise<number> {
+  if (demand.status === "leased" && demand.lease_generation > 0) {
+    await trx
+      .updateTable("background_jobs")
+      .set({
+        status: "failed",
+        error_message: "demand_lease_expired_superseded",
+        lease_expires_at: null,
+        updated_at: now,
+      })
+      .where("job_type", "=", EXPLORATION_JOB_TYPE)
+      .where("status", "in", ["pending", "leased"])
+      .where((eb) =>
+        eb.or([
+          eb(
+            "dedupe_key",
+            "=",
+            `${EXPLORATION_JOB_TYPE}:${demand.id}:gen:${demand.lease_generation}`,
+          ),
+          eb(
+            sql<string>`payload->'seasonDemands'`,
+            "@>",
+            sql<string>`${JSON.stringify([{ demandId: demand.id, demandLeaseGeneration: demand.lease_generation }])}::jsonb`,
+          ),
+        ]),
+      )
+      .execute();
+  }
+
+  const newLeaseGeneration = demand.lease_generation + 1;
+  await trx
+    .updateTable("demands")
+    .set({
+      status: "leased",
+      lease_generation: newLeaseGeneration,
+      lease_expires_at: leaseExpiresAt,
+      updated_at: now,
+    })
+    .where("id", "=", demand.id)
+    .execute();
+  return newLeaseGeneration;
+}
+
 export async function scheduleExplorationJobs(
   db: Db,
   options: ScheduleExplorationJobsOptions = {},
@@ -924,6 +1051,8 @@ export async function scheduleExplorationJobs(
     const scheduledJobs: BackgroundJob[] = [];
     let consumedDelta = 0;
     let invalidKeysMarked = 0;
+    const claimedIds = new Set<string>();
+    const exploringMediaIds = new Set<string>();
 
     while (scheduledJobs.length < maxToClaim) {
       const needed = maxToClaim - scheduledJobs.length;
@@ -931,16 +1060,24 @@ export async function scheduleExplorationJobs(
         .selectFrom("demands")
         .selectAll()
         .where("namespace_group", "in", eligibleGroups)
+        .where((eb) => eligibleDemand(eb, now))
+        // One platform run per media at a time (#239): another season of a media whose platforms
+        // are being explored waits and joins the next job of that media.
         .where((eb) =>
           eb.or([
-            eb.and([
-              eb("status", "in", ["open", "not_found", "invalid_key"]),
-              eb("next_eligible_at", "<=", now),
-            ]),
-            eb.and([
-              eb("status", "=", "leased"),
-              eb.or([eb("lease_expires_at", "is", null), eb("lease_expires_at", "<=", now)]),
-            ]),
+            eb("namespace_group", "!=", "platform"),
+            eb("media_id", "is", null),
+            eb.not(
+              eb.exists(
+                eb
+                  .selectFrom("demands as busy")
+                  .select("busy.id")
+                  .whereRef("busy.media_id", "=", "demands.media_id")
+                  .where("busy.namespace_group", "=", "platform")
+                  .where("busy.status", "=", "leased")
+                  .where("busy.lease_expires_at", ">", now),
+              ),
+            ),
           ]),
         )
         .orderBy("demand_count", "desc")
@@ -959,6 +1096,17 @@ export async function scheduleExplorationJobs(
       let skippedInBatch = 0;
 
       for (const demand of candidates) {
+        if (
+          claimedIds.has(demand.id) ||
+          (demand.namespace_group === "platform" &&
+            demand.media_id !== null &&
+            exploringMediaIds.has(demand.media_id))
+        ) {
+          // Leased in this transaction as another season of an earlier candidate's job, or a
+          // season past that job's cap: it waits for the next job of its media.
+          skippedInBatch += 1;
+          continue;
+        }
         if (demand.media_id === null) {
           const parsedKey = demand.external_key ? parseExternalKey(demand.external_key) : null;
           if (!parsedKey) {
@@ -1054,53 +1202,87 @@ export async function scheduleExplorationJobs(
           }
         }
 
-        const newLeaseGeneration = demand.lease_generation + 1;
         const leaseExpiresAt = new Date(now.getTime() + config.leaseDurationMs);
         const targetNamespaces = tier3ByGroup[demand.namespace_group];
 
-        if (demand.status === "leased" && demand.lease_generation > 0) {
-          await trx
-            .updateTable("background_jobs")
-            .set({
-              status: "failed",
-              error_message: "demand_lease_expired_superseded",
-              lease_expires_at: null,
-              updated_at: now,
-            })
-            .where(
-              "dedupe_key",
-              "=",
-              `${EXPLORATION_JOB_TYPE}:${demand.id}:gen:${demand.lease_generation}`,
-            )
-            .where("status", "in", ["pending", "leased"])
+        // Other seasons of the same media join this job (#239): the agent then looks at each
+        // platform for one show once per job instead of in parallel runs.
+        const batch: (typeof demand)[] = [demand];
+        const maxSeasons = config.maxSeasonsPerJob ?? DEFAULT_EXPLORATION_MAX_SEASONS_PER_JOB;
+        if (demand.namespace_group === "platform" && demand.media_id !== null && maxSeasons > 1) {
+          const siblings = await trx
+            .selectFrom("demands")
+            .selectAll()
+            .where("media_id", "=", demand.media_id)
+            .where("namespace_group", "=", "platform")
+            .where("id", "!=", demand.id)
+            .where((eb) => eligibleDemand(eb, now))
+            .orderBy("season", (ob) => ob.asc().nullsFirst())
+            .orderBy("id", "asc")
+            .forUpdate()
+            .skipLocked()
             .execute();
+          for (const sibling of siblings) {
+            if (batch.length >= maxSeasons) break;
+            if (claimedIds.has(sibling.id)) continue;
+            if (
+              await isMediaDemandCoveredInTx(trx, {
+                mediaId: demand.media_id,
+                season: sibling.season,
+                namespaceGroup: "platform",
+              })
+            ) {
+              await trx
+                .updateTable("demands")
+                .set({ status: "fulfilled", lease_expires_at: null, updated_at: now })
+                .where("id", "=", sibling.id)
+                .execute();
+              claimedIds.add(sibling.id);
+              continue;
+            }
+            batch.push(sibling);
+          }
+          // Earlier seasons first: a later season's run then sees what the earlier ones mapped.
+          batch.sort(
+            (a, b) =>
+              (a.season ?? -1) - (b.season ?? -1) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+          );
         }
 
-        await trx
-          .updateTable("demands")
-          .set({
-            status: "leased",
-            lease_generation: newLeaseGeneration,
-            lease_expires_at: leaseExpiresAt,
-            updated_at: now,
-          })
-          .where("id", "=", demand.id)
-          .execute();
+        if (demand.namespace_group === "platform" && demand.media_id !== null) {
+          exploringMediaIds.add(demand.media_id);
+        }
+        const seasonDemands: ExplorationSeasonDemand[] = [];
+        for (const member of batch) {
+          claimedIds.add(member.id);
+          seasonDemands.push({
+            demandId: member.id,
+            season: member.season,
+            demandLeaseGeneration: await leaseDemandForExplorationInTx(
+              trx,
+              member,
+              leaseExpiresAt,
+              now,
+            ),
+          });
+        }
+        const lead = seasonDemands[0]!;
 
         const payload: ExplorationJobPayload = {
-          demandId: demand.id,
+          demandId: lead.demandId,
           mediaId: demand.media_id,
           externalKey: demand.external_key,
-          season: demand.season,
+          season: lead.season,
           namespaceGroup: demand.namespace_group,
           targetNamespaces: [...targetNamespaces],
-          demandLeaseGeneration: newLeaseGeneration,
+          demandLeaseGeneration: lead.demandLeaseGeneration,
+          ...(seasonDemands.length > 1 ? { seasonDemands } : {}),
         };
 
         const enqueued = await enqueueJob(trx, {
           jobType: EXPLORATION_JOB_TYPE,
-          priority: demand.demand_count,
-          dedupeKey: `${EXPLORATION_JOB_TYPE}:${demand.id}:gen:${newLeaseGeneration}`,
+          priority: Math.max(...batch.map((member) => member.demand_count)),
+          dedupeKey: `${EXPLORATION_JOB_TYPE}:${lead.demandId}:gen:${lead.demandLeaseGeneration}`,
           runAfter: now,
           maxAttempts: config.jobMaxAttempts,
           payload: payload as unknown as Record<string, unknown>,
@@ -1320,7 +1502,9 @@ export async function releaseDemandAfterFailedExploration(
   const delayMs =
     resolveExplorationSchedulerConfig(input.config).transientRetryDelayMs ??
     DEFAULT_EXPLORATION_TRANSIENT_RETRY_DELAY_MS;
-  await releaseLeasedDemand(db, payload, input.now, delayMs);
+  for (const demand of jobSeasonDemands(payload)) {
+    await releaseLeasedDemand(db, demand, input.now, delayMs);
+  }
 }
 
 function parseExplorationJobPayload(raw: Record<string, unknown>): ExplorationJobPayload | null {
@@ -1387,6 +1571,32 @@ function parseExplorationJobPayload(raw: Record<string, unknown>): ExplorationJo
     }
   }
 
+  // Jobs queued before #239 have no seasonDemands: they hold the one demand above.
+  const seasonDemands: ExplorationSeasonDemand[] = [];
+  if (Array.isArray(raw.seasonDemands)) {
+    for (const item of raw.seasonDemands as unknown[]) {
+      const entry = item as Record<string, unknown> | null;
+      if (
+        entry &&
+        typeof entry.demandId === "string" &&
+        isUuid(entry.demandId) &&
+        (entry.season === null ||
+          (typeof entry.season === "number" &&
+            Number.isInteger(entry.season) &&
+            entry.season >= 0)) &&
+        typeof entry.demandLeaseGeneration === "number" &&
+        Number.isInteger(entry.demandLeaseGeneration) &&
+        entry.demandLeaseGeneration > 0
+      ) {
+        seasonDemands.push({
+          demandId: entry.demandId,
+          season: entry.season as number | null,
+          demandLeaseGeneration: entry.demandLeaseGeneration,
+        });
+      }
+    }
+  }
+
   return {
     demandId,
     mediaId,
@@ -1395,7 +1605,21 @@ function parseExplorationJobPayload(raw: Record<string, unknown>): ExplorationJo
     namespaceGroup,
     targetNamespaces,
     demandLeaseGeneration,
+    ...(seasonDemands.length > 1 ? { seasonDemands } : {}),
   };
+}
+
+/** The demands a job holds: every season of a batched job, else its one demand. */
+function jobSeasonDemands(payload: ExplorationJobPayload): ExplorationSeasonDemand[] {
+  return payload.seasonDemands && payload.seasonDemands.length > 0
+    ? payload.seasonDemands
+    : [
+        {
+          demandId: payload.demandId,
+          season: payload.season,
+          demandLeaseGeneration: payload.demandLeaseGeneration,
+        },
+      ];
 }
 
 export function createExplorationJobHandler(
@@ -1412,6 +1636,14 @@ export function createExplorationJobHandler(
         status: "failed",
         errorMessage: "exploration job payload is invalid",
       };
+    }
+
+    if (payload.seasonDemands && payload.mediaId !== null) {
+      return runSeasonBatch(ctx, payload, payload.mediaId, payload.seasonDemands, {
+        adapterRegistry,
+        config,
+        options,
+      });
     }
 
     const currentDemand = await ctx.db
@@ -1954,10 +2186,7 @@ export function createExplorationJobHandler(
     } catch (error) {
       // A media merge deletes the source media's demands; a run still writing for one of them
       // hits this foreign key. The demand lives on in the merge target, so end like a stale lease.
-      if (
-        (error as { code?: unknown })?.code === "23503" &&
-        (error as { constraint?: unknown }).constraint === "change_requests_demand_id_fkey"
-      ) {
+      if (isMergedDemandError(error)) {
         return {
           status: "completed",
           result: { demandId: activeDemandId, skipped: true, reason: "stale_demand_lease" },
@@ -1968,24 +2197,7 @@ export function createExplorationJobHandler(
     const durationMs = execResult.durationMs ?? Math.max(0, Date.now() - execStartMs);
 
     const outcomes = execResult.platformOutcomes;
-    const hasDirectWrite = outcomes.some((o) => o.status === "submitted" && o.directWrite);
-    const hasAlreadyConfirmed = outcomes.some((o) => o.status === "already_confirmed");
-    const hasSubmitted = outcomes.some((o) => o.status === "submitted" && !o.directWrite);
-    const hasTransientError = outcomes.some((o) => o.status === "transient_error");
-    const hasNotFound = outcomes.some((o) => o.status === "not_found");
-
-    let demandOutcome: "rejected" | "submitted" | "not_found" | "transient_error";
-    if (hasSubmitted && !hasTransientError) {
-      demandOutcome = "submitted";
-    } else if (!hasTransientError && outcomes.some((o) => o.status === "rejected")) {
-      demandOutcome = "rejected";
-    } else if (hasNotFound && !hasSubmitted && !hasTransientError) {
-      demandOutcome = "not_found";
-    } else if (hasAlreadyConfirmed && !hasTransientError && !hasNotFound) {
-      demandOutcome = "submitted";
-    } else {
-      demandOutcome = "transient_error";
-    }
+    const { demandOutcome } = classifyPlatformOutcomes(outcomes);
 
     return {
       status: "completed",
@@ -2000,195 +2212,523 @@ export function createExplorationJobHandler(
         durationMs,
       },
       async onCommit(trx) {
-        // The platform_checks insert below takes this key-share lock through its foreign key.
-        // Taking it before the demand matches mergeMediaInTx (media FOR UPDATE, then its
-        // demands); the other way round each waits on the other (#187). A merge the lock waited
-        // on redirects the media, so resolve again until the locked row is still canonical.
-        const resolveCanonical = async () =>
-          (await resolveCanonicalMediaIdInTx(trx, targetMedia.id)) ?? targetMedia.id;
-        let canonicalMediaId = await resolveCanonical();
-        for (;;) {
-          await trx
-            .selectFrom("media")
-            .select("id")
-            .where("id", "=", canonicalMediaId)
-            .forKeyShare()
-            .execute();
-          const resolved = await resolveCanonical();
-          if (resolved === canonicalMediaId) break;
-          canonicalMediaId = resolved;
-        }
-
-        const lockedDemand = await trx
-          .selectFrom("demands")
-          .selectAll()
-          .where("id", "=", activeDemandId)
-          .where("status", "=", "leased")
-          .where("lease_generation", "=", activeDemandLeaseGeneration)
-          .forUpdate()
-          .executeTakeFirst();
-
-        if (!lockedDemand) {
-          return;
-        }
-
-        // Write platform_checks ONLY for genuinely searched & confirmed not_found platforms
-        for (const outcome of outcomes) {
-          if (outcome.status !== "not_found" || !isPlatformNamespace(outcome.namespace)) {
-            continue;
-          }
-
-          // Upsert: two demands of one media (season 1 and 2) can finish together, and a
-          // select-then-insert would hit the unique key and roll the whole commit back.
-          const existingCheck = await trx
-            .selectFrom("platform_checks")
-            .select("attempt_count")
-            .where("media_id", "=", canonicalMediaId)
-            .where("platform", "=", outcome.namespace)
-            .forUpdate()
-            .executeTakeFirst();
-          const nextAttempt = (existingCheck?.attempt_count ?? 0) + 1;
-          const backoffSec = computeNotFoundBackoffSeconds(
-            nextAttempt,
-            config.notFoundBackoffSeconds,
-          );
-          const nextRetryAt = new Date(ctx.now.getTime() + backoffSec * 1000);
-          await trx
-            .insertInto("platform_checks")
-            .values({
-              media_id: canonicalMediaId,
-              platform: outcome.namespace,
-              status: "not_found",
-              checked_at: ctx.now,
-              attempt_count: nextAttempt,
-              next_retry_at: nextRetryAt,
-              created_at: ctx.now,
-              updated_at: ctx.now,
-            })
-            .onConflict((oc) =>
-              oc.columns(["media_id", "platform"]).doUpdateSet({
-                status: "not_found",
-                checked_at: ctx.now,
-                attempt_count: sql<number>`platform_checks.attempt_count + 1`,
-                next_retry_at: nextRetryAt,
-                updated_at: ctx.now,
-              }),
-            )
-            .execute();
-        }
-
-        if (
-          (hasDirectWrite || hasAlreadyConfirmed) &&
-          (await isMediaDemandCoveredInTx(trx, {
-            mediaId: canonicalMediaId,
-            season: activeSeason,
-            namespaceGroup: payload.namespaceGroup,
-          }))
-        ) {
-          await trx
-            .updateTable("demands")
-            .set({
-              status: "fulfilled",
-              last_explored_at: ctx.now,
-              lease_expires_at: null,
-              updated_at: ctx.now,
-            })
-            .where("id", "=", lockedDemand.id)
-            .where("status", "=", "leased")
-            .where("lease_generation", "=", activeDemandLeaseGeneration)
-            .execute();
-          return;
-        }
-
-        // If exploration merged a duplicate media during TMDB resolution without exploring platforms yet,
-        // reopen the migrated platform demand on canonicalMediaId immediately with zero transient backoff.
-        if (
-          hasDirectWrite &&
-          canonicalMediaId !== targetMedia.id &&
-          !hasSubmitted &&
-          !hasNotFound
-        ) {
-          await trx
-            .updateTable("demands")
-            .set({
-              media_id: canonicalMediaId,
-              status: "open",
-              next_eligible_at: ctx.now,
-              lease_expires_at: null,
-              updated_at: ctx.now,
-            })
-            .where("id", "=", lockedDemand.id)
-            .where("status", "=", "leased")
-            .where("lease_generation", "=", activeDemandLeaseGeneration)
-            .execute();
-          return;
-        }
-
-        const corrected = await hasCorrectionForDemandRoundInTx(trx, lockedDemand);
-        if (corrected || demandOutcome === "submitted" || demandOutcome === "rejected") {
-          await settleDemandAfterSubmissionInTx(
-            trx,
-            { ...lockedDemand, media_id: canonicalMediaId },
-            ctx.now,
-            corrected,
-          );
-          return;
-        }
-
-        if (demandOutcome === "not_found") {
-          const newNotFoundCount = lockedDemand.not_found_count + 1;
-          const backoffSec = computeNotFoundBackoffSeconds(
-            newNotFoundCount,
-            config.notFoundBackoffSeconds,
-          );
-          const nextEligibleAt = new Date(ctx.now.getTime() + backoffSec * 1000);
-
-          await trx
-            .updateTable("demands")
-            .set({
-              status: "not_found",
-              not_found_count: newNotFoundCount,
-              next_eligible_at: nextEligibleAt,
-              last_explored_at: ctx.now,
-              lease_expires_at: null,
-              updated_at: ctx.now,
-            })
-            .where("id", "=", lockedDemand.id)
-            .where("status", "=", "leased")
-            .where("lease_generation", "=", activeDemandLeaseGeneration)
-            .execute();
-          return;
-        }
-
-        // Transient error: do NOT mark not_found, do NOT increment not_found_count, reset to open
-        let transientDelayMs =
-          config.transientRetryDelayMs ?? DEFAULT_EXPLORATION_TRANSIENT_RETRY_DELAY_MS;
-        for (const outcome of outcomes) {
-          if (
-            outcome.status === "transient_error" &&
-            outcome.retryAfterMs !== undefined &&
-            outcome.retryAfterMs > transientDelayMs
-          ) {
-            transientDelayMs = outcome.retryAfterMs;
-          }
-        }
-        const nextEligibleAt = new Date(ctx.now.getTime() + transientDelayMs);
-
-        await trx
-          .updateTable("demands")
-          .set({
-            status: "open",
-            next_eligible_at: nextEligibleAt,
-            lease_expires_at: null,
-            updated_at: ctx.now,
-          })
-          .where("id", "=", lockedDemand.id)
-          .where("status", "=", "leased")
-          .where("lease_generation", "=", activeDemandLeaseGeneration)
-          .execute();
+        const canonicalMediaId = await lockCanonicalMediaInTx(trx, targetMedia.id);
+        await settleExploredDemandInTx(trx, {
+          demandId: activeDemandId,
+          demandLeaseGeneration: activeDemandLeaseGeneration,
+          season: activeSeason,
+          namespaceGroup: payload.namespaceGroup,
+          targetMediaId: targetMedia.id,
+          canonicalMediaId,
+          outcomes,
+          now: ctx.now,
+          config,
+          writePlatformChecks: true,
+        });
       },
     };
   };
+}
+
+interface SeasonRun {
+  demandId: string;
+  demandLeaseGeneration: number;
+  season: number | null;
+  outcomes: readonly PlatformExplorationOutcome[];
+  demandOutcome: ReturnType<typeof classifyPlatformOutcomes>["demandOutcome"];
+  durationMs: number;
+}
+
+/** A media merge deletes the source media's demands; a run still writing for one hits this key. */
+function isMergedDemandError(error: unknown): boolean {
+  return (
+    (error as { code?: unknown })?.code === "23503" &&
+    (error as { constraint?: unknown }).constraint === "change_requests_demand_id_fkey"
+  );
+}
+
+/**
+ * A platform job holding several seasons of one media (#239). The seasons run one after another
+ * in this job, each with its own demand lease, agent run and settlement, so no two runs search the
+ * platforms for one show at once and a later season sees what the earlier ones mapped. The runs
+ * share the job's wall clock (`batchTimeBudgetMs`); the job stops starting seasons when it is
+ * nearly spent and hands the rest back for the next tick.
+ */
+async function runSeasonBatch(
+  ctx: JobExecutionContext,
+  payload: ExplorationJobPayload,
+  mediaId: string,
+  seasonDemands: readonly ExplorationSeasonDemand[],
+  deps: {
+    adapterRegistry: AdapterRegistry;
+    config: ExplorationSchedulerConfig;
+    options: ExplorationJobHandlerOptions;
+  },
+): Promise<JobExecutionOutcome> {
+  const { adapterRegistry, config, options } = deps;
+  const tier3Allowed = new Set(
+    getExplorationTargetNamespaces(adapterRegistry, payload.namespaceGroup),
+  );
+  const targetNamespaces = payload.targetNamespaces.filter((ns) => tier3Allowed.has(ns));
+  if (targetNamespaces.length === 0) {
+    return {
+      status: "completed",
+      result: { demandId: payload.demandId, skipped: true, reason: "no_tier3_targets" },
+      async onCommit(trx) {
+        for (const demand of seasonDemands) {
+          await releaseLeasedDemand(trx, demand, ctx.now, 0);
+        }
+      },
+    };
+  }
+  if (!options.executor) {
+    return { status: "failed", errorMessage: "No exploration executor configured" };
+  }
+
+  const batchBudgetMs = config.batchTimeBudgetMs ?? DEFAULT_EXPLORATION_BATCH_TIME_BUDGET_MS;
+  const batchStartMs = Date.now();
+  const tmdbGateway =
+    options.tmdbGateway ??
+    options.catalogConfig?.tmdbGateway ??
+    createTmdbGateway(ctx.outbound, options.catalogConfig?.tmdb ?? options.tmdbConfig);
+
+  const runs: SeasonRun[] = [];
+  const covered: ExplorationSeasonDemand[] = [];
+  const deferred: ExplorationSeasonDemand[] = [];
+  const invalid: ExplorationSeasonDemand[] = [];
+  const stale: ExplorationSeasonDemand[] = [];
+
+  for (const ref of seasonDemands) {
+    const demand = await ctx.db
+      .selectFrom("demands")
+      .select(["status", "lease_generation", "media_id"])
+      .where("id", "=", ref.demandId)
+      .executeTakeFirst();
+    if (
+      !demand ||
+      demand.status !== "leased" ||
+      demand.lease_generation !== ref.demandLeaseGeneration
+    ) {
+      stale.push(ref);
+      continue;
+    }
+    const remainingMs = batchBudgetMs - (Date.now() - batchStartMs);
+    // A media merge moved the demand, or the job's time is nearly spent: the next tick takes it.
+    if (demand.media_id !== mediaId || (runs.length > 0 && remainingMs < MIN_SEASON_RUN_MS)) {
+      deferred.push(ref);
+      continue;
+    }
+    // An earlier season's collection may already cover this one.
+    if (
+      await isMediaDemandCoveredInTx(ctx.db, {
+        mediaId,
+        season: ref.season,
+        namespaceGroup: payload.namespaceGroup,
+      })
+    ) {
+      covered.push(ref);
+      continue;
+    }
+    // Read per season: an earlier season's run may have changed the media.
+    const targetMedia = await loadExplorationTargetMedia(ctx.db, mediaId);
+    if (!targetMedia) {
+      invalid.push(ref);
+      continue;
+    }
+
+    const runStartMs = Date.now();
+    let outcomes: readonly PlatformExplorationOutcome[];
+    let durationMs: number | undefined;
+    try {
+      const execResult = await options.executor({
+        db: ctx.db,
+        outbound: ctx.outbound,
+        adapterRegistry,
+        jobId: ctx.job.id,
+        jobLeaseGeneration: ctx.job.leaseGeneration,
+        demandId: ref.demandId,
+        demandLeaseGeneration: ref.demandLeaseGeneration,
+        media: targetMedia,
+        season: ref.season,
+        namespaceGroup: payload.namespaceGroup,
+        targetNamespaces,
+        tmdbGateway,
+        now: ctx.now,
+        timeBudgetMs: Math.max(0, remainingMs),
+        submissionScope: ref.demandId,
+      });
+      outcomes = execResult.platformOutcomes;
+      durationMs = execResult.durationMs;
+    } catch (error) {
+      if (isMergedDemandError(error)) {
+        stale.push(ref);
+        continue;
+      }
+      // Nothing settled yet: fail the job as a single run would, and the worker retries it.
+      if (runs.length === 0) {
+        throw error;
+      }
+      // Keep what the earlier seasons found; this one is tried again after the transient delay.
+      const reason = error instanceof Error ? error.message : String(error);
+      outcomes = targetNamespaces.map((namespace) => ({
+        namespace,
+        status: "transient_error" as const,
+        reason,
+      }));
+    }
+    runs.push({
+      demandId: ref.demandId,
+      demandLeaseGeneration: ref.demandLeaseGeneration,
+      season: ref.season,
+      outcomes,
+      demandOutcome: classifyPlatformOutcomes(outcomes).demandOutcome,
+      durationMs: durationMs ?? Math.max(0, Date.now() - runStartMs),
+    });
+  }
+
+  const settleSkipped = async (trx: Transaction<Database>) => {
+    for (const ref of covered) {
+      await trx
+        .updateTable("demands")
+        .set({ status: "fulfilled", lease_expires_at: null, updated_at: ctx.now })
+        .where("id", "=", ref.demandId)
+        .where("status", "=", "leased")
+        .where("lease_generation", "=", ref.demandLeaseGeneration)
+        .execute();
+    }
+    for (const ref of invalid) {
+      await trx
+        .updateTable("demands")
+        .set(invalidKeyUpdate(ctx.now))
+        .where("id", "=", ref.demandId)
+        .where("status", "=", "leased")
+        .where("lease_generation", "=", ref.demandLeaseGeneration)
+        .execute();
+    }
+    // Not explored: eligible again at once, with no not-found count.
+    for (const ref of deferred) {
+      await releaseLeasedDemand(trx, ref, ctx.now, 0);
+    }
+  };
+  const skippedSeasons = {
+    ...(covered.length > 0 ? { coveredSeasons: covered.map((ref) => ref.season) } : {}),
+    ...(deferred.length > 0 ? { deferredSeasons: deferred.map((ref) => ref.season) } : {}),
+    ...(stale.length > 0 ? { staleSeasons: stale.map((ref) => ref.season) } : {}),
+  };
+
+  if (runs.length === 0) {
+    return {
+      status: "completed",
+      result: {
+        demandId: payload.demandId,
+        mediaId,
+        skipped: true,
+        reason:
+          covered.length > 0
+            ? "already_covered"
+            : invalid.length > 0
+              ? "media_not_found"
+              : deferred.length > 0
+                ? "deferred"
+                : "stale_demand_lease",
+        ...skippedSeasons,
+      },
+      onCommit: settleSkipped,
+    };
+  }
+
+  const first = runs[0]!;
+  return {
+    status: "completed",
+    result: {
+      // The first run's fields keep the single-run shape for readers that predate batching.
+      demandId: first.demandId,
+      mediaId,
+      season: first.season,
+      seasons: runs.map((run) => run.season),
+      namespaceGroup: payload.namespaceGroup,
+      targetNamespaces,
+      demandOutcome: first.demandOutcome,
+      platformOutcomes: runs.flatMap((run) =>
+        run.outcomes.map((outcome) => ({ ...outcome, season: run.season })),
+      ),
+      seasonRuns: runs.map((run) => ({
+        demandId: run.demandId,
+        season: run.season,
+        demandOutcome: run.demandOutcome,
+        platformOutcomes: run.outcomes,
+        durationMs: run.durationMs,
+      })),
+      ...skippedSeasons,
+      durationMs: Math.max(0, Date.now() - batchStartMs),
+    },
+    async onCommit(trx) {
+      const canonicalMediaId = await lockCanonicalMediaInTx(trx, mediaId);
+      // A platform is checked once for the job, not once per season that missed it.
+      await writePlatformNotFoundChecksInTx(trx, {
+        mediaId: canonicalMediaId,
+        namespaces: runs.flatMap((run) =>
+          run.outcomes.flatMap((o) => (o.status === "not_found" ? [o.namespace] : [])),
+        ),
+        now: ctx.now,
+        config,
+      });
+      for (const run of runs) {
+        await settleExploredDemandInTx(trx, {
+          demandId: run.demandId,
+          demandLeaseGeneration: run.demandLeaseGeneration,
+          season: run.season,
+          namespaceGroup: payload.namespaceGroup,
+          targetMediaId: mediaId,
+          canonicalMediaId,
+          outcomes: run.outcomes,
+          now: ctx.now,
+          config,
+          writePlatformChecks: false,
+        });
+      }
+      await settleSkipped(trx);
+    },
+  };
+}
+
+function classifyPlatformOutcomes(outcomes: readonly PlatformExplorationOutcome[]) {
+  const hasDirectWrite = outcomes.some((o) => o.status === "submitted" && o.directWrite);
+  const hasAlreadyConfirmed = outcomes.some((o) => o.status === "already_confirmed");
+  const hasSubmitted = outcomes.some((o) => o.status === "submitted" && !o.directWrite);
+  const hasTransientError = outcomes.some((o) => o.status === "transient_error");
+  const hasNotFound = outcomes.some((o) => o.status === "not_found");
+
+  let demandOutcome: "rejected" | "submitted" | "not_found" | "transient_error";
+  if (hasSubmitted && !hasTransientError) {
+    demandOutcome = "submitted";
+  } else if (!hasTransientError && outcomes.some((o) => o.status === "rejected")) {
+    demandOutcome = "rejected";
+  } else if (hasNotFound && !hasSubmitted && !hasTransientError) {
+    demandOutcome = "not_found";
+  } else if (hasAlreadyConfirmed && !hasTransientError && !hasNotFound) {
+    demandOutcome = "submitted";
+  } else {
+    demandOutcome = "transient_error";
+  }
+  return { demandOutcome, hasDirectWrite, hasAlreadyConfirmed, hasSubmitted, hasNotFound };
+}
+
+/**
+ * Key-share locks the media a run explored, following merge redirects, and returns the canonical
+ * id. The platform_checks insert takes this lock through its foreign key; taking it before the
+ * demand matches mergeMediaInTx (media FOR UPDATE, then its demands), the other way round each
+ * waits on the other (#187). A merge the lock waited on redirects the media, so resolve again
+ * until the locked row is still canonical.
+ */
+async function lockCanonicalMediaInTx(trx: Transaction<Database>, mediaId: string) {
+  const resolveCanonical = async () => (await resolveCanonicalMediaIdInTx(trx, mediaId)) ?? mediaId;
+  let canonicalMediaId = await resolveCanonical();
+  for (;;) {
+    await trx
+      .selectFrom("media")
+      .select("id")
+      .where("id", "=", canonicalMediaId)
+      .forKeyShare()
+      .execute();
+    const resolved = await resolveCanonical();
+    if (resolved === canonicalMediaId) return canonicalMediaId;
+    canonicalMediaId = resolved;
+  }
+}
+
+/** Records the platforms a run genuinely searched and found nothing on, once each. */
+async function writePlatformNotFoundChecksInTx(
+  trx: Transaction<Database>,
+  input: {
+    mediaId: string;
+    namespaces: Iterable<Namespace>;
+    now: Date;
+    config: ExplorationSchedulerConfig;
+  },
+): Promise<void> {
+  for (const namespace of new Set(input.namespaces)) {
+    if (!isPlatformNamespace(namespace)) {
+      continue;
+    }
+    // Upsert: two demands of one media (season 1 and 2) can finish together, and a
+    // select-then-insert would hit the unique key and roll the whole commit back.
+    const existingCheck = await trx
+      .selectFrom("platform_checks")
+      .select("attempt_count")
+      .where("media_id", "=", input.mediaId)
+      .where("platform", "=", namespace)
+      .forUpdate()
+      .executeTakeFirst();
+    const nextAttempt = (existingCheck?.attempt_count ?? 0) + 1;
+    const backoffSec = computeNotFoundBackoffSeconds(
+      nextAttempt,
+      input.config.notFoundBackoffSeconds,
+    );
+    const nextRetryAt = new Date(input.now.getTime() + backoffSec * 1000);
+    await trx
+      .insertInto("platform_checks")
+      .values({
+        media_id: input.mediaId,
+        platform: namespace,
+        status: "not_found",
+        checked_at: input.now,
+        attempt_count: nextAttempt,
+        next_retry_at: nextRetryAt,
+        created_at: input.now,
+        updated_at: input.now,
+      })
+      .onConflict((oc) =>
+        oc.columns(["media_id", "platform"]).doUpdateSet({
+          status: "not_found",
+          checked_at: input.now,
+          attempt_count: sql<number>`platform_checks.attempt_count + 1`,
+          next_retry_at: nextRetryAt,
+          updated_at: input.now,
+        }),
+      )
+      .execute();
+  }
+}
+
+/**
+ * Settles one demand after its run, in the job's commit: fulfilled, waiting on its change
+ * requests, not found with backoff, or open again after a transient error. A demand no longer
+ * leased under this run's generation is left alone.
+ */
+async function settleExploredDemandInTx(
+  trx: Transaction<Database>,
+  input: {
+    demandId: string;
+    demandLeaseGeneration: number;
+    season: number | null;
+    namespaceGroup: NamespaceGroup;
+    targetMediaId: string;
+    canonicalMediaId: string;
+    outcomes: readonly PlatformExplorationOutcome[];
+    now: Date;
+    config: ExplorationSchedulerConfig;
+    /** False when the job writes the platform checks of all its seasons at once. */
+    writePlatformChecks: boolean;
+  },
+): Promise<void> {
+  const { canonicalMediaId, config, now, outcomes } = input;
+  const { demandOutcome, hasDirectWrite, hasAlreadyConfirmed, hasSubmitted, hasNotFound } =
+    classifyPlatformOutcomes(outcomes);
+  const lockedDemand = await trx
+    .selectFrom("demands")
+    .selectAll()
+    .where("id", "=", input.demandId)
+    .where("status", "=", "leased")
+    .where("lease_generation", "=", input.demandLeaseGeneration)
+    .forUpdate()
+    .executeTakeFirst();
+
+  if (!lockedDemand) {
+    return;
+  }
+
+  // Write platform_checks ONLY for genuinely searched & confirmed not_found platforms
+  if (input.writePlatformChecks) {
+    await writePlatformNotFoundChecksInTx(trx, {
+      mediaId: canonicalMediaId,
+      namespaces: outcomes.flatMap((o) => (o.status === "not_found" ? [o.namespace] : [])),
+      now,
+      config,
+    });
+  }
+
+  const updateLeasedDemand = () =>
+    trx
+      .updateTable("demands")
+      .where("id", "=", lockedDemand.id)
+      .where("status", "=", "leased")
+      .where("lease_generation", "=", input.demandLeaseGeneration);
+
+  if (
+    (hasDirectWrite || hasAlreadyConfirmed) &&
+    (await isMediaDemandCoveredInTx(trx, {
+      mediaId: canonicalMediaId,
+      season: input.season,
+      namespaceGroup: input.namespaceGroup,
+    }))
+  ) {
+    await updateLeasedDemand()
+      .set({
+        status: "fulfilled",
+        last_explored_at: now,
+        lease_expires_at: null,
+        updated_at: now,
+      })
+      .execute();
+    return;
+  }
+
+  // If exploration merged a duplicate media during TMDB resolution without exploring platforms yet,
+  // reopen the migrated platform demand on canonicalMediaId immediately with zero transient backoff.
+  if (hasDirectWrite && canonicalMediaId !== input.targetMediaId && !hasSubmitted && !hasNotFound) {
+    await updateLeasedDemand()
+      .set({
+        media_id: canonicalMediaId,
+        status: "open",
+        next_eligible_at: now,
+        lease_expires_at: null,
+        updated_at: now,
+      })
+      .execute();
+    return;
+  }
+
+  const corrected = await hasCorrectionForDemandRoundInTx(trx, lockedDemand);
+  if (corrected || demandOutcome === "submitted" || demandOutcome === "rejected") {
+    await settleDemandAfterSubmissionInTx(
+      trx,
+      { ...lockedDemand, media_id: canonicalMediaId },
+      now,
+      corrected,
+    );
+    return;
+  }
+
+  if (demandOutcome === "not_found") {
+    const newNotFoundCount = lockedDemand.not_found_count + 1;
+    const backoffSec = computeNotFoundBackoffSeconds(
+      newNotFoundCount,
+      config.notFoundBackoffSeconds,
+    );
+    await updateLeasedDemand()
+      .set({
+        status: "not_found",
+        not_found_count: newNotFoundCount,
+        next_eligible_at: new Date(now.getTime() + backoffSec * 1000),
+        last_explored_at: now,
+        lease_expires_at: null,
+        updated_at: now,
+      })
+      .execute();
+    return;
+  }
+
+  // Transient error: do NOT mark not_found, do NOT increment not_found_count, reset to open
+  let transientDelayMs =
+    config.transientRetryDelayMs ?? DEFAULT_EXPLORATION_TRANSIENT_RETRY_DELAY_MS;
+  for (const outcome of outcomes) {
+    if (
+      outcome.status === "transient_error" &&
+      outcome.retryAfterMs !== undefined &&
+      outcome.retryAfterMs > transientDelayMs
+    ) {
+      transientDelayMs = outcome.retryAfterMs;
+    }
+  }
+  await updateLeasedDemand()
+    .set({
+      status: "open",
+      next_eligible_at: new Date(now.getTime() + transientDelayMs),
+      lease_expires_at: null,
+      updated_at: now,
+    })
+    .execute();
 }
 
 /** Adds model tokens the agent spent to today's budget row (UTC day of `now`). */

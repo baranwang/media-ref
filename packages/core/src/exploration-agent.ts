@@ -243,17 +243,25 @@ export async function ensureExplorationAgentUser(dbWrite: Db): Promise<string> {
  * - Multi-platform exploration tasks derive a deterministic RFC 4122 UUID from `(jobId, namespace)`
  *   so duplicate deliveries never create duplicate change requests while allowing one submission
  *   per target platform.
+ * - A season of a job holding several seasons (#239) passes its demand as `scope`: the UUID is
+ *   derived from `(jobId, scope, namespace)`, so each season submits its own request per platform
+ *   and a redelivery still finds it.
  */
 export async function deriveExplorationTaskId(
   jobId: string,
   namespace: Namespace,
   totalTargets: number,
+  scope?: string,
 ): Promise<string> {
-  if (totalTargets <= 1) {
+  if (totalTargets <= 1 && scope === undefined) {
     return jobId;
   }
 
-  const bytes = new TextEncoder().encode(`media-ref:exploration:${jobId}:${namespace}`);
+  const bytes = new TextEncoder().encode(
+    scope === undefined
+      ? `media-ref:exploration:${jobId}:${namespace}`
+      : `media-ref:exploration:${jobId}:${scope}:${namespace}`,
+  );
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   // Format first 16 bytes as RFC 4122 UUID (version 5 / variant 10xx)
   const uuidBytes = digest.slice(0, 16);
@@ -1168,7 +1176,12 @@ async function prepareTarget(
 ): Promise<{ outcome: PlatformExplorationOutcome } | { open: OpenTarget }> {
   const { ctx, budget } = run;
   const namespace = adapter.namespace;
-  const taskId = await deriveExplorationTaskId(ctx.jobId, namespace, ctx.targetNamespaces.length);
+  const taskId = await deriveExplorationTaskId(
+    ctx.jobId,
+    namespace,
+    ctx.targetNamespaces.length,
+    ctx.submissionScope,
+  );
 
   // Never submit twice for one platform: not on a redelivered job (same task id), and not on a
   // later job for the same demand while an earlier submission is still being checked or reviewed.
@@ -2679,7 +2692,8 @@ export function createExplorationAgentExecutor(
     const registry: AdapterRegistry = ctx.adapterRegistry ?? defaultRegistry;
     const platformOutcomes: PlatformExplorationOutcome[] = [];
     const task: ExplorationTaskBudget = {
-      deadlineMs: startMs + config.maxDurationMs,
+      // A season sharing its job with others (#239) also stops at the time that job has left.
+      deadlineMs: startMs + Math.min(config.maxDurationMs, ctx.timeBudgetMs ?? Infinity),
       clockMs,
       usage: { tokens: 0, byModel: new Map() },
     };

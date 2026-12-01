@@ -79,14 +79,18 @@ const EXPLORATION_STATUSES = new Set<ExplorationStatus>([
 
 export function explorationFromProto(item: proto.ExplorationActivity): ExplorationItem | null {
   if (!item.card) return null;
+  // Jobs from before #239 list no seasons, only `season`.
+  const seasons: readonly number[] = (item.seasons as readonly number[] | undefined) ?? [];
   return {
     id: item.id,
     card: cardFromProto(item.card),
     season: item.season ?? null,
+    seasons: seasons.length > 0 ? [...seasons] : item.season != null ? [item.season] : [],
     startedAt: item.startedAt,
     finishedAt: item.finishedAt ?? null,
     platforms: item.platforms.map((p) => ({
       namespace: p.namespace as Namespace,
+      season: p.season ?? null,
       status: EXPLORATION_STATUSES.has(p.status as ExplorationStatus)
         ? (p.status as ExplorationStatus)
         : "retry",
@@ -97,16 +101,30 @@ export function explorationFromProto(item: proto.ExplorationActivity): Explorati
   };
 }
 
-function explorationScopeText(item: Pick<ExplorationItem, "card" | "season">): string {
+type ExplorationScope = Pick<ExplorationItem, "card" | "season"> & { seasons?: readonly number[] };
+
+/** 「第 2 季」, or 「第 2、3、5 季」 for a job that explored several seasons of one media (#239). */
+export function explorationScopeText(item: ExplorationScope): string {
   if (item.card.type === "movie") return "正片";
-  return item.season === null ? "整部" : `第 ${item.season} 季`;
+  const seasons = item.seasons ?? [];
+  if (seasons.length > 1) return `第 ${seasons.join("、")} 季`;
+  const season = seasons[0] ?? item.season;
+  return season === null ? "整部" : `第 ${season} 季`;
+}
+
+/** Platform names once each: a job of several seasons has one result per season and platform. */
+function uniqueNames(
+  platforms: readonly ExplorationPlatformView[],
+  labelFor: (ns: Namespace) => string,
+): string[] {
+  return [...new Set(platforms.map((p) => labelFor(p.namespace)))];
 }
 
 function formatExplorationPlatformList(
   platforms: readonly ExplorationPlatformView[],
   labelFor: (ns: Namespace) => string,
 ): string {
-  const names = platforms.map((p) => labelFor(p.namespace));
+  const names = uniqueNames(platforms, labelFor);
   if (names.length <= 3) {
     return names.join("、");
   }
@@ -115,27 +133,40 @@ function formatExplorationPlatformList(
 
 /** One sentence for a finished exploration job, avoiding contradictions with library coverage. */
 export function explorationResultText(
-  item: Pick<ExplorationItem, "card" | "season" | "platforms">,
+  item: ExplorationScope & Pick<ExplorationItem, "platforms">,
   labelFor: (ns: Namespace) => string = (ns) => ns,
 ): string {
-  const approved = item.platforms
-    .filter((p) => p.status === "approved")
-    .map((p) => labelFor(p.namespace));
-  const review = item.platforms
-    .filter((p) => p.status === "in_review")
-    .map((p) => labelFor(p.namespace));
+  const approvedPlatforms = item.platforms.filter((p) => p.status === "approved");
+  const reviewPlatforms = item.platforms.filter((p) => p.status === "in_review");
+  const approved = uniqueNames(approvedPlatforms, labelFor);
+  const review = uniqueNames(
+    reviewPlatforms.filter((p) => !approved.includes(labelFor(p.namespace))),
+    labelFor,
+  );
   const covered = item.platforms.filter((p) => p.status === "covered");
   const rejected = item.platforms.filter((p) => p.status === "rejected");
-  const scope = explorationScopeText(item);
+  // Of several seasons, name only those something was found for.
+  const foundSeasons = [
+    ...new Set(
+      [...approvedPlatforms, ...reviewPlatforms].flatMap((p) =>
+        p.season === null ? [] : [p.season],
+      ),
+    ),
+  ].sort((a, b) => a - b);
+  const scope = explorationScopeText(
+    (item.seasons?.length ?? 0) > 1 && foundSeasons.length > 0
+      ? { ...item, seasons: foundSeasons, season: foundSeasons[0]! }
+      : item,
+  );
   const coveredText =
     covered.length > 0 ? `${formatExplorationPlatformList(covered, labelFor)}在库中已收录` : null;
 
   if (approved.length > 0 || review.length > 0) {
     const names = [...approved, ...review].join("、");
     const tail =
-      review.length === 0
+      reviewPlatforms.length === 0
         ? "已生效"
-        : approved.length === 0
+        : approvedPlatforms.length === 0
           ? "等审核 agent 判定"
           : "部分等审核 agent 判定";
     return coveredText
@@ -152,9 +183,10 @@ export function explorationResultText(
   }
   const retry = item.platforms.filter((p) => p.status === "retry");
   if (retry.length > 0) {
-    return `${retry.map((p) => labelFor(p.namespace)).join("、")}这次没查完，稍后再看一次`;
+    return `${uniqueNames(retry, labelFor).join("、")}这次没查完，稍后再看一次`;
   }
-  return item.platforms.length > 1 ? `${item.platforms.length} 个平台都没有找到` : "没有找到";
+  const platformCount = new Set(item.platforms.map((p) => p.namespace)).size;
+  return platformCount > 1 ? `${platformCount} 个平台都没有找到` : "没有找到";
 }
 
 // ---------- Media detail ----------

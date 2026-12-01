@@ -11,6 +11,7 @@ import {
   commentThreadFrom,
   explorationFromProto,
   explorationResultText,
+  explorationScopeText,
   mediaItemFrom,
   OTHER_USAGE_SERIES,
   stackHeights,
@@ -792,6 +793,46 @@ test("exploration activity maps covered platforms and formats unambiguous summar
   expect(explorationResultText(mapped, (ns) => labels[ns] ?? ns)).toBe(
     "找到腾讯视频上的正片，已生效；爱奇艺、优酷、哔哩哔哩在库中已收录",
   );
+});
+
+test("an exploration of several seasons reads as one job and names the seasons found (#239)", () => {
+  const mapped = explorationFromProto({
+    id: "job-2",
+    card: {
+      key: "tmdb:tv:95480",
+      mediaId: "m2",
+      type: 2,
+      title: "Slow Horses",
+      year: 2022,
+      platforms: [],
+    },
+    season: 2,
+    seasons: [2, 3, 5],
+    startedAt: "2026-12-01T08:00:00.000Z",
+    finishedAt: "2026-12-01T08:04:00.000Z",
+    platforms: [
+      { namespace: "bilibili", season: 2, status: "not_found" },
+      { namespace: "iqiyi", season: 2, status: "approved", changeRequestId: "cr-2" },
+      { namespace: "bilibili", season: 3, status: "not_found" },
+      { namespace: "iqiyi", season: 3, status: "in_review", changeRequestId: "cr-3" },
+      { namespace: "bilibili", season: 5, status: "not_found" },
+      { namespace: "iqiyi", season: 5, status: "not_found" },
+    ],
+  } as unknown as Parameters<typeof explorationFromProto>[0])!;
+
+  expect(mapped.seasons).toEqual([2, 3, 5]);
+  expect(mapped.platforms[1]).toMatchObject({ namespace: "iqiyi", season: 2 });
+  expect(explorationScopeText(mapped)).toBe("第 2、3、5 季");
+  const labels: Record<string, string> = { bilibili: "哔哩哔哩", iqiyi: "爱奇艺" };
+  expect(explorationResultText(mapped, (ns) => labels[ns] ?? ns)).toBe(
+    "找到爱奇艺上的第 2、3 季，部分等审核 agent 判定",
+  );
+  expect(
+    explorationResultText(
+      { ...mapped, platforms: mapped.platforms.filter((p) => p.status === "not_found") },
+      (ns) => labels[ns] ?? ns,
+    ),
+  ).toBe("2 个平台都没有找到");
 });
 
 test("propagates nonLinear on whole-season variety associations and change requests", () => {
