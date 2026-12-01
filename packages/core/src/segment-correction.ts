@@ -22,6 +22,8 @@ import { REVIEW_ALERT_TYPES } from "./tmdb-sync.ts";
 export type SegmentCorrectionErrorCode =
   | "INVALID_ASSOCIATION_ID"
   | "INVALID_SEASON"
+  | "INVALID_EPISODE_RANGE"
+  | "EPISODE_RANGE_NEEDS_ONE_SEGMENT"
   | "REASON_REQUIRED"
   | "ASSOCIATION_NOT_FOUND"
   | "ASSOCIATION_DELISTED"
@@ -62,7 +64,35 @@ export interface MoveAssociationSegmentsInput {
   actorUserId: string;
   /** Why the coordinates were wrong and which rule fix goes with it; stored on the revision. */
   reason: string;
+  /**
+   * The moved segment's new episodes on `toSeason`, when the season number alone is not the fix: a
+   * 年番's own episodes 1–52 that are the show's 53–104 in one TMDB season (#241). Only for an
+   * association with exactly one segment on `fromSeason`. Absent: episode positions stay.
+   */
+  episodeRange?: SegmentEpisodeRangeInput | null;
   now?: Date;
+}
+
+export interface SegmentEpisodeRangeInput {
+  episodeStart: number;
+  /** null: open-ended. */
+  episodeEnd: number | null;
+  /** Position of `episodeStart` in the association's own list; null keeps the current one. */
+  targetEpisodeStart?: number | null;
+}
+
+/** Why an episode range is malformed, or null. */
+function episodeRangeError(range: SegmentEpisodeRangeInput): string | null {
+  const positive = (v: number) => Number.isInteger(v) && v >= 1;
+  if (!positive(range.episodeStart)) return "episodeStart must be an integer >= 1";
+  if (
+    range.episodeEnd !== null &&
+    (!positive(range.episodeEnd) || range.episodeEnd < range.episodeStart)
+  )
+    return "episodeEnd must be null or an integer >= episodeStart";
+  const target = range.targetEpisodeStart ?? null;
+  if (target !== null && !positive(target)) return "targetEpisodeStart must be an integer >= 1";
+  return null;
 }
 
 export interface MoveAssociationSegmentsResult {
@@ -157,12 +187,24 @@ function segmentsOverlap(a: NormalizedSegment, b: NormalizedSegment): boolean {
   );
 }
 
+/** Whether `inner` covers no episode `outer` doesn't, on the same season. */
+function segmentsWithin(inner: NormalizedSegment, outer: NormalizedSegment): boolean {
+  return (
+    inner.season === outer.season &&
+    inner.episodeStart >= outer.episodeStart &&
+    (outer.episodeEnd === null ||
+      (inner.episodeEnd !== null && inner.episodeEnd <= outer.episodeEnd))
+  );
+}
+
 /**
  * Moves an association's segments from one season onto a season the media already has, in the
  * media's baseline, and records the result as a new revision (#212). It is the reviewers' formal
  * correction path for coordinates a merge or baseline switch left wrong, so nobody has to write
  * `segments` directly. Episode positions and the page mapping are kept; only season and baseline
- * change. A moved segment stays flagged `needs_review` unless it has an explicit end that lies
+ * change, unless `episodeRange` gives the one moved segment new linear episodes (#241: a Douban
+ * 年番 whose own 1–52 are the parent's S1 E53–104; `fromSeason` may equal `toSeason` then, to bound
+ * an open end such as 年番1's S1 E1.. to E1–52). A moved segment stays flagged `needs_review` unless it has an explicit end that lies
  * within the season's known episode count; an open-ended segment always stays flagged. A move
  * can't take episodes another association (or the association's other seasons) already holds;
  * overlaps that were there before the move, among untouched entries, don't block it.
@@ -198,6 +240,11 @@ export async function moveAssociationSegments(
       400,
       "reason is required: say why the coordinates were wrong and which rule fix goes with it",
     );
+  }
+  const range = input.episodeRange ?? null;
+  const rangeError = range && episodeRangeError(range);
+  if (rangeError) {
+    throw new SegmentCorrectionError("INVALID_EPISODE_RANGE", 400, rangeError);
   }
   const now = input.now ?? new Date();
 
@@ -294,9 +341,25 @@ export async function moveAssociationSegments(
         `Association ${association.id} has no segments on season ${input.fromSeason}`,
       );
     }
+    if (range && toMove.length !== 1) {
+      throw new SegmentCorrectionError(
+        "EPISODE_RANGE_NEEDS_ONE_SEGMENT",
+        409,
+        `An episode range rewrites one segment; association ${association.id} has ${toMove.length} on season ${input.fromSeason}`,
+      );
+    }
 
     const knownCount = target.episodeCount > 0 ? target.episodeCount : null;
-    const moved = toMove.map((seg): NormalizedSegment => {
+    const moved = toMove.map((current): NormalizedSegment => {
+      const seg: NormalizedSegment = range
+        ? {
+            ...current,
+            episodeStart: range.episodeStart,
+            episodeEnd: range.episodeEnd,
+            targetEpisodeStart: range.targetEpisodeStart ?? current.targetEpisodeStart,
+            nonLinear: false,
+          }
+        : current;
       if (knownCount !== null && seg.episodeStart > knownCount) {
         throw new SegmentCorrectionError(
           "SEGMENT_OUTSIDE_SEASON",
@@ -344,8 +407,14 @@ export async function moveAssociationSegments(
     ];
     const overlaps: SegmentValidationError[] = [];
     for (const [segmentIndex, seg] of moved.entries()) {
+      // Narrowing a segment in place adds no overlap: 年番1's open S1 E1.. bounded to E1–52 while a
+      // merged 年番2 still sits on E1–52 (#241) must stay possible, or neither could be fixed.
+      const before = toMove[segmentIndex]!;
+      const narrowed = segmentsWithin(seg, before);
       for (const other of others) {
-        const hit = other.segments.find((o) => segmentsOverlap(seg, o));
+        const hit = other.segments.find(
+          (o) => segmentsOverlap(seg, o) && !(narrowed && segmentsOverlap(before, o)),
+        );
         if (!hit) continue;
         overlaps.push({
           code: "OVERLAPPING_VARIANT_SEGMENTS",

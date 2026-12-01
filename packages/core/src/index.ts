@@ -400,6 +400,7 @@ export {
   type MoveAssociationSegmentsInput,
   type MoveAssociationSegmentsResult,
   type SegmentCorrectionErrorCode,
+  type SegmentEpisodeRangeInput,
 } from "./segment-correction.ts";
 export {
   createTmdbSyncJobHandler,

@@ -166,7 +166,9 @@ export type MediaSyncErrorCode =
   | "MERGE_CYCLE"
   | "MEDIA_ALREADY_MERGED"
   | "INVALID_TARGET_SEASON"
-  | "TARGET_SEASON_NOT_APPLICABLE";
+  | "TARGET_SEASON_NOT_APPLICABLE"
+  | "INVALID_TARGET_EPISODE_START"
+  | "TARGET_SEASON_REQUIRED";
 
 export class MediaSyncError extends Error {
   readonly code: MediaSyncErrorCode;
@@ -258,6 +260,12 @@ export interface MergeMediaInput {
    * must already be in the target's season structure; it overrides the automatic placement.
    */
   targetSeason?: number | null;
+  /**
+   * With `targetSeason`: the target season's episode that the entry's own episode 1 is, for a 年番
+   * the target numbers on in one season (牧神记 年番2 → S1 E53, #241). The entry's segments shift
+   * by it; an open end stops at the entry's last episode.
+   */
+  targetEpisodeStart?: number | null;
   now?: Date;
 }
 
@@ -1982,6 +1990,7 @@ async function rebaseMigratedChangeRequestsInTx(
         ? {
             season: placement.season,
             rule: placement.rule,
+            ...(placement.episodeOffset ? { episodeOffset: placement.episodeOffset } : {}),
             previousSegments: segments,
             note:
               placement.rule === "split_episodes"
@@ -2085,6 +2094,25 @@ export async function mergeMediaInTx(
     );
   }
 
+  const requestedEpisodeStart = input.targetEpisodeStart ?? null;
+  if (
+    requestedEpisodeStart !== null &&
+    (!Number.isInteger(requestedEpisodeStart) || requestedEpisodeStart < 1)
+  ) {
+    throw new MediaSyncError(
+      "INVALID_TARGET_EPISODE_START",
+      400,
+      "targetEpisodeStart must be an integer >= 1",
+    );
+  }
+  if (requestedEpisodeStart !== null && requestedSeason === null) {
+    throw new MediaSyncError(
+      "TARGET_SEASON_REQUIRED",
+      400,
+      "targetEpisodeStart needs targetSeason: it is an episode of that season",
+    );
+  }
+
   const now = input.now ?? new Date();
   const reason = input.reason?.trim() || null;
 
@@ -2166,7 +2194,12 @@ export async function mergeMediaInTx(
   const targetSide = { baseline: canonicalTarget.baseline, seasons: seasonsOf(canonicalTarget.id) };
   let placement: CatalogEntrySeasonPlacement | null;
   if (requestedSeason !== null) {
-    const requested = requestedCatalogEntrySeason(sourceSide, targetSide, requestedSeason);
+    const requested = requestedCatalogEntrySeason(
+      sourceSide,
+      targetSide,
+      requestedSeason,
+      requestedEpisodeStart,
+    );
     if (!requested.ok) {
       throw requested.reason === "season_not_in_target"
         ? new MediaSyncError(
@@ -2174,11 +2207,17 @@ export async function mergeMediaInTx(
             400,
             `Target media ${canonicalTarget.id} has no season ${requestedSeason}`,
           )
-        : new MediaSyncError(
-            "TARGET_SEASON_NOT_APPLICABLE",
-            409,
-            "targetSeason applies only to media built from one Douban/Bangumi entry (its own season 1) merging into media with a baseline",
-          );
+        : requested.reason === "episode_start_outside_season"
+          ? new MediaSyncError(
+              "INVALID_TARGET_EPISODE_START",
+              400,
+              `Season ${requestedSeason} of target media ${canonicalTarget.id} has fewer than ${requestedEpisodeStart} episodes`,
+            )
+          : new MediaSyncError(
+              "TARGET_SEASON_NOT_APPLICABLE",
+              409,
+              "targetSeason applies only to media built from one Douban/Bangumi entry (its own season 1) merging into media with a baseline",
+            );
     }
     placement = requested.placement;
   } else {
@@ -2265,12 +2304,29 @@ export async function mergeMediaInTx(
       non_linear: true,
       needs_review: sql<boolean>`case when ${wholeEntry} then needs_review else true end`,
     };
+    // A 年番 numbered on in the target's season (#241): its episodes shift, an open end stopping at
+    // the entry's last episode; flagged unless the whole run is within the season's known count.
+    const offset = placement?.episodeOffset ?? 0;
+    const targetCount = targetSide.seasons.find((s) => s.season === entrySeason)?.episodeCount ?? 0;
+    const shiftedEnd =
+      placement?.entryEpisodes !== undefined
+        ? sql<number | null>`coalesce(episode_end, ${placement.entryEpisodes}) + ${offset}`
+        : sql<number | null>`episode_end + ${offset}`;
+    const offsetSet = {
+      episode_start: sql<number>`episode_start + ${offset}`,
+      episode_end: shiftedEnd,
+      needs_review:
+        targetCount > 0
+          ? sql<boolean>`case when ${shiftedEnd} <= ${targetCount} then needs_review else true end`
+          : true,
+    };
     await trx
       .updateTable("segments")
       .set({
         season: entrySeason,
         baseline: canonicalTarget.baseline!,
         ...(split ? splitSet : {}),
+        ...(offset > 0 ? offsetSet : {}),
         updated_at: now,
       })
       .where("season", "=", 1)

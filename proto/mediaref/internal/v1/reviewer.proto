@@ -135,6 +135,11 @@ message MergeMediaRequest {
   // confirmed by the reviewer. Must already be in the target's season structure. Absent: the merge
   // places it only when the air year (and episode count) single out one regular season.
   optional int32 target_season = 4;
+  // With target_season: the target season's episode that the entry's own episode 1 is, for a
+  // 年番 the target numbers on from earlier years in one season (牧神记 年番2 → S1 E53). The
+  // entry's segments shift by target_episode_start - 1; an open end stops at the entry's own last
+  // episode. Absent: episode numbers stay as they are.
+  optional int32 target_episode_start = 5;
 }
 
 message MergeMediaResponse {
@@ -176,6 +181,20 @@ message MoveAssociationSegmentsRequest {
   // Required: why the coordinates were wrong and which rule fix goes with it. Stored on the
   // association revision this writes.
   string reason = 4;
+  // Optional: the moved segment's new episode range on to_season, when the season number alone is
+  // not the fix (a 年番's own 1–52 that are the show's 53–104). Only for an association with exactly
+  // one segment on from_season. Absent: episode positions and the page mapping stay as they were.
+  optional SegmentEpisodeRange episode_range = 5;
+}
+
+// Episodes of a season and where they start in the collection or entry.
+message SegmentEpisodeRange {
+  int32 episode_start = 1;
+  // Absent: open-ended.
+  optional int32 episode_end = 2;
+  // Position of episode_start in the association's own episode list, counted from 1. Absent:
+  // keeps the segment's current target_episode_start.
+  optional int32 target_episode_start = 3;
 }
 
 message MoveAssociationSegmentsResponse {
