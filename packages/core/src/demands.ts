@@ -917,7 +917,9 @@ export async function settleOrphanedReviewDemandsInTx(
  *
  * A Douban subject's platform list also counts toward platform coverage (#130): once its approval
  * is taken back, the seasons it covered no longer want those platforms, so platform demands the
- * remaining associations now cover are fulfilled (#238).
+ * remaining associations now cover are fulfilled (#238). When the revoke restores an older
+ * revision that puts the subject on other seasons, those seasons want its platforms again: their
+ * fulfilled platform demands nothing covers any more reopen as after a season move (#244).
  */
 export async function reopenDemandsAfterRevokeInTx(
   executor: DbExecutor,
@@ -927,12 +929,14 @@ export async function reopenDemandsAfterRevokeInTx(
     seasons: readonly number[];
     /** A season left alone (a correction makes it explorable now instead). */
     exceptSeason?: number | null;
+    /** Seasons of the restored association's segments; empty when it was delisted. */
+    restoredSeasons?: readonly number[];
     /** Namespace of the revoked change request. */
     namespace: Namespace;
     now: Date;
   },
 ): Promise<void> {
-  const { namespace, ...rest } = input;
+  const { namespace, restoredSeasons = [], ...rest } = input;
   await reopenUncoveredDemandsInTx(executor, {
     ...rest,
     namespaceGroup: getNamespaceGroup(namespace),
@@ -940,6 +944,14 @@ export async function reopenDemandsAfterRevokeInTx(
     notFoundRound: true,
   });
   if (namespace === "douban") {
+    if (restoredSeasons.length > 0) {
+      await reopenDemandsAfterSegmentMoveInTx(executor, {
+        mediaId: input.mediaId,
+        seasons: restoredSeasons,
+        namespaceGroup: "platform",
+        now: input.now,
+      });
+    }
     await fulfillCoveredGroupDemandsInTx(executor, {
       mediaId: input.mediaId,
       namespaceGroup: "platform",
