@@ -166,7 +166,9 @@ export type MediaSyncErrorCode =
   | "MERGE_CYCLE"
   | "MEDIA_ALREADY_MERGED"
   | "INVALID_TARGET_SEASON"
-  | "TARGET_SEASON_NOT_APPLICABLE";
+  | "TARGET_SEASON_NOT_APPLICABLE"
+  | "INVALID_TARGET_EPISODE_START"
+  | "TARGET_SEASON_REQUIRED";
 
 export class MediaSyncError extends Error {
   readonly code: MediaSyncErrorCode;
@@ -258,6 +260,12 @@ export interface MergeMediaInput {
    * must already be in the target's season structure; it overrides the automatic placement.
    */
   targetSeason?: number | null;
+  /**
+   * With `targetSeason`: the target season's episode that the entry's own episode 1 is, for a 年番
+   * the target numbers on in one season (牧神记 年番2 → S1 E53, #241). The entry's segments shift
+   * by it; an open end stops at the entry's last episode.
+   */
+  targetEpisodeStart?: number | null;
   now?: Date;
 }
 
@@ -1856,10 +1864,12 @@ function rebasedSourceBaseline(input: RebaseMigratedChangeRequestsInput): Baseli
   if (sourceBaseline !== "douban" && sourceBaseline !== "bangumi") return null;
   if (
     sourceBaseline === targetBaseline &&
-    (placement === null || (placement.season === 1 && placement.rule !== "split_episodes"))
+    (placement === null ||
+      (placement.season === 1 && placement.rule !== "split_episodes" && !placement.episodeOffset))
   ) {
     // Same baseline and the same season: the requests' coordinates are already the target's.
-    // Split parts still rewrite them: the season becomes whole and non-linear (#225).
+    // Split parts still rewrite them: the season becomes whole and non-linear (#225). So does an
+    // episode offset: a 年番's own 1–52 are the target's 53–104 (#241).
     return null;
   }
   return sourceBaseline;
@@ -1982,6 +1992,7 @@ async function rebaseMigratedChangeRequestsInTx(
         ? {
             season: placement.season,
             rule: placement.rule,
+            ...(placement.episodeOffset ? { episodeOffset: placement.episodeOffset } : {}),
             previousSegments: segments,
             note:
               placement.rule === "split_episodes"
@@ -2039,6 +2050,137 @@ async function rebaseMigratedChangeRequestsInTx(
 }
 
 /**
+ * Moves a Douban/Bangumi entry's own season-1 segments onto `placement` in the target's baseline,
+ * as a merge places them (#201, #211, #225, #241).
+ */
+async function placeCatalogEntrySegmentsInTx(
+  trx: Transaction<Database>,
+  input: {
+    mediaId: string;
+    sourceBaseline: BaselineSource;
+    targetBaseline: BaselineSource;
+    placement: CatalogEntrySeasonPlacement;
+    targetSeasons: readonly SeasonSnapshot[];
+    now: Date;
+  },
+): Promise<void> {
+  const { placement } = input;
+  const entrySeason = placement.season;
+  // Split parts (#225): no one-to-one positions. A segment covering the whole entry covers the
+  // whole season; one covering part of it keeps its range, non-linear and flagged for review.
+  const split = placement.rule === "split_episodes" ? placement : null;
+  const wholeEntry = sql<boolean>`episode_start = 1 and (episode_end is null or episode_end >= ${
+    split?.entryEpisodes ?? 0
+  })`;
+  const splitSet = {
+    episode_start: sql<number>`case when ${wholeEntry} then 1 else episode_start end`,
+    episode_end: sql<number | null>`case when ${wholeEntry} then null else episode_end end`,
+    target_episode_start: sql<number>`case when ${wholeEntry} then 1 else target_episode_start end`,
+    non_linear: true,
+    needs_review: sql<boolean>`case when ${wholeEntry} then needs_review else true end`,
+  };
+  // A 年番 numbered on in the target's season (#241): its episodes shift, an open end stopping at
+  // the entry's last episode; flagged unless the whole run is within the season's known count.
+  const offset = placement.episodeOffset ?? 0;
+  const targetCount = input.targetSeasons.find((s) => s.season === entrySeason)?.episodeCount ?? 0;
+  const shiftedEnd =
+    placement.entryEpisodes !== undefined
+      ? sql<number | null>`coalesce(episode_end, ${placement.entryEpisodes}) + ${offset}`
+      : sql<number | null>`episode_end + ${offset}`;
+  const offsetSet = {
+    episode_start: sql<number>`episode_start + ${offset}`,
+    episode_end: shiftedEnd,
+    needs_review:
+      targetCount > 0
+        ? sql<boolean>`case when ${shiftedEnd} <= ${targetCount} then needs_review else true end`
+        : true,
+  };
+  await trx
+    .updateTable("segments")
+    .set({
+      season: entrySeason,
+      baseline: input.targetBaseline,
+      ...(split ? splitSet : {}),
+      ...(offset > 0 ? offsetSet : {}),
+      updated_at: input.now,
+    })
+    .where("season", "=", 1)
+    .where("baseline", "=", input.sourceBaseline)
+    .where("association_id", "in", (eb) =>
+      eb
+        .selectFrom("associations")
+        .select("id")
+        .where("media_id", "=", input.mediaId)
+        .where("is_external_id", "=", false),
+    )
+    .execute();
+}
+
+/**
+ * A Douban/Bangumi entry's media that took the TMDB ID of the series it is a 年番 of, when no
+ * other media held it (#241): its own season 1 is `season` of that series from `firstEpisode`.
+ * Places its segments and pending requests there in TMDB coordinates, as a merge into the series
+ * would, and takes the series' TMDB season structure, so the next TMDB refresh finds them placed.
+ * Call in the transaction that writes the ID, with the media row locked.
+ */
+export async function placeCatalogEntryOnOwnTmdbSeriesInTx(
+  trx: Transaction<Database>,
+  input: {
+    mediaId: string;
+    season: number;
+    firstEpisode: number;
+    /** The series' season structure, as TMDB lists it. */
+    tmdbSeasons: readonly SeasonSnapshot[];
+    actorUserId: string | null;
+    now: Date;
+  },
+): Promise<boolean> {
+  const media = await trx
+    .selectFrom("media")
+    .select(["id", "baseline", "seasons", "title"])
+    .where("id", "=", input.mediaId)
+    .executeTakeFirst();
+  if (!media) return false;
+  const requested = requestedCatalogEntrySeason(
+    { baseline: media.baseline, seasons: parseMediaSeasonsJson(media.seasons), title: media.title },
+    { baseline: "tmdb", seasons: input.tmdbSeasons },
+    input.season,
+    input.firstEpisode,
+  );
+  if (!requested.ok) return false;
+  const rebaseInput: RebaseMigratedChangeRequestsInput = {
+    sourceMediaId: media.id,
+    sourceBaseline: media.baseline,
+    targetMediaId: media.id,
+    targetBaseline: "tmdb",
+    placement: requested.placement,
+    actorUserId: input.actorUserId,
+    now: input.now,
+  };
+  // The same lock order as a merge: job rows, then request rows, before any request is written.
+  const checksHeldElsewhere = await fenceMigratedEvidenceChecksInTx(trx, rebaseInput);
+  await placeCatalogEntrySegmentsInTx(trx, {
+    mediaId: media.id,
+    sourceBaseline: media.baseline!,
+    targetBaseline: "tmdb",
+    placement: requested.placement,
+    targetSeasons: input.tmdbSeasons,
+    now: input.now,
+  });
+  await rebaseMigratedChangeRequestsInTx(trx, rebaseInput, checksHeldElsewhere);
+  await trx
+    .updateTable("media")
+    .set({
+      baseline: "tmdb",
+      seasons: JSON.stringify(input.tmdbSeasons),
+      updated_at: input.now,
+    })
+    .where("id", "=", media.id)
+    .execute();
+  return true;
+}
+
+/**
  * Merges the source media into the target's canonical media.
  *
  * Lock order. Every step takes its locks in this order, so the merge can't deadlock with another
@@ -2082,6 +2224,25 @@ export async function mergeMediaInTx(
       "INVALID_TARGET_SEASON",
       400,
       "targetSeason must be a non-negative integer",
+    );
+  }
+
+  const requestedEpisodeStart = input.targetEpisodeStart ?? null;
+  if (
+    requestedEpisodeStart !== null &&
+    (!Number.isInteger(requestedEpisodeStart) || requestedEpisodeStart < 1)
+  ) {
+    throw new MediaSyncError(
+      "INVALID_TARGET_EPISODE_START",
+      400,
+      "targetEpisodeStart must be an integer >= 1",
+    );
+  }
+  if (requestedEpisodeStart !== null && requestedSeason === null) {
+    throw new MediaSyncError(
+      "TARGET_SEASON_REQUIRED",
+      400,
+      "targetEpisodeStart needs targetSeason: it is an episode of that season",
     );
   }
 
@@ -2166,7 +2327,12 @@ export async function mergeMediaInTx(
   const targetSide = { baseline: canonicalTarget.baseline, seasons: seasonsOf(canonicalTarget.id) };
   let placement: CatalogEntrySeasonPlacement | null;
   if (requestedSeason !== null) {
-    const requested = requestedCatalogEntrySeason(sourceSide, targetSide, requestedSeason);
+    const requested = requestedCatalogEntrySeason(
+      sourceSide,
+      targetSide,
+      requestedSeason,
+      requestedEpisodeStart,
+    );
     if (!requested.ok) {
       throw requested.reason === "season_not_in_target"
         ? new MediaSyncError(
@@ -2174,11 +2340,17 @@ export async function mergeMediaInTx(
             400,
             `Target media ${canonicalTarget.id} has no season ${requestedSeason}`,
           )
-        : new MediaSyncError(
-            "TARGET_SEASON_NOT_APPLICABLE",
-            409,
-            "targetSeason applies only to media built from one Douban/Bangumi entry (its own season 1) merging into media with a baseline",
-          );
+        : requested.reason === "episode_start_outside_season"
+          ? new MediaSyncError(
+              "INVALID_TARGET_EPISODE_START",
+              400,
+              `Season ${requestedSeason} of target media ${canonicalTarget.id} has fewer than ${requestedEpisodeStart} episodes`,
+            )
+          : new MediaSyncError(
+              "TARGET_SEASON_NOT_APPLICABLE",
+              409,
+              "targetSeason applies only to media built from one Douban/Bangumi entry (its own season 1) merging into media with a baseline",
+            );
     }
     placement = requested.placement;
   } else {
@@ -2251,38 +2423,15 @@ export async function mergeMediaInTx(
   }
 
   const entrySeason = placement?.season ?? null;
-  if (entrySeason !== null) {
-    // Split parts (#225): no one-to-one positions. A segment covering the whole entry covers the
-    // whole season; one covering part of it keeps its range, non-linear and flagged for review.
-    const split = placement?.rule === "split_episodes" ? placement : null;
-    const wholeEntry = sql<boolean>`episode_start = 1 and (episode_end is null or episode_end >= ${
-      split?.entryEpisodes ?? 0
-    })`;
-    const splitSet = {
-      episode_start: sql<number>`case when ${wholeEntry} then 1 else episode_start end`,
-      episode_end: sql<number | null>`case when ${wholeEntry} then null else episode_end end`,
-      target_episode_start: sql<number>`case when ${wholeEntry} then 1 else target_episode_start end`,
-      non_linear: true,
-      needs_review: sql<boolean>`case when ${wholeEntry} then needs_review else true end`,
-    };
-    await trx
-      .updateTable("segments")
-      .set({
-        season: entrySeason,
-        baseline: canonicalTarget.baseline!,
-        ...(split ? splitSet : {}),
-        updated_at: now,
-      })
-      .where("season", "=", 1)
-      .where("baseline", "=", source.baseline!)
-      .where("association_id", "in", (eb) =>
-        eb
-          .selectFrom("associations")
-          .select("id")
-          .where("media_id", "=", source.id)
-          .where("is_external_id", "=", false),
-      )
-      .execute();
+  if (placement !== null) {
+    await placeCatalogEntrySegmentsInTx(trx, {
+      mediaId: source.id,
+      sourceBaseline: source.baseline!,
+      targetBaseline: canonicalTarget.baseline!,
+      placement,
+      targetSeasons: targetSide.seasons,
+      now,
+    });
   }
 
   // 3. Migrate variants and associations cleanly while preserving status precedence & defaults

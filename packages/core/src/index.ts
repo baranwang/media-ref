@@ -390,6 +390,7 @@ export {
   type AutoMergeCompatibilityOptions,
   type AutoMergeCompatibilityResult,
   type AutoMergeEligibilityResult,
+  type CatalogEntryRange,
   type CatalogEntrySeasonPlacement,
   type CatalogEntrySeasonRule,
   type MergeCandidateAssociation,
@@ -416,6 +417,7 @@ export {
   type MoveAssociationSegmentsInput,
   type MoveAssociationSegmentsResult,
   type SegmentCorrectionErrorCode,
+  type SegmentEpisodeRangeInput,
 } from "./segment-correction.ts";
 export {
   createTmdbSyncJobHandler,

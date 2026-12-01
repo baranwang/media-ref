@@ -107,7 +107,13 @@ export interface TmdbGateway {
     tmdbId: string,
     season: number,
     signal?: AbortSignal,
-  ): Promise<Array<{ episode: number; title: string | null; airDate: string | null }> | null>;
+  ): Promise<Array<{
+    episode: number;
+    title: string | null;
+    airDate: string | null;
+    /** TMDB `runtime` in minutes, when listed. */
+    runtimeMinutes?: number | null;
+  }> | null>;
   /** IMDb ID of one TV episode (`/tv/{id}/season/{n}/episode/{e}/external_ids`), or null. */
   fetchEpisodeImdbId(
     tmdbId: string,
@@ -788,6 +794,9 @@ export function createTmdbGateway(
                 episode: row.episode_number,
                 title: nonEmptyString(row.name),
                 airDate: nonEmptyString(row.air_date),
+                ...(typeof row.runtime === "number" && row.runtime > 0
+                  ? { runtimeMinutes: row.runtime }
+                  : {}),
               },
             ]
           : [];

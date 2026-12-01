@@ -46,6 +46,7 @@ import {
   type CatalogGatewayConfig,
   type CatalogTargetSnapshot,
 } from "./catalog-gateway.ts";
+import { catalogRuntimeSeconds, derivativeWorkSignal } from "./derivative-work.ts";
 import { ensureDemandExplorableNowInTx, reopenDemandsAfterRevokeInTx } from "./demands.ts";
 import {
   evaluateEvidenceGateStep1,
@@ -561,6 +562,8 @@ function buildSystemPrompt(
           "   A film's official page often goes up before the film, with only trailers or extras (collection.previewOnly: the platform marks it not released yet). It is still the film's page and plays the film once released, and the site shows it as trailers only until then: judge the identity, and do not reject it for having no feature yet.",
         ]
       : []),
+    "   The collection must be the work's own feature, not a derivative work about it. Each of these is a veto: a title, alias, tag or episode title saying 同人, 导看, 带你看, 解说, 二创, 混剪, 速看, reaction or the like; episodes much shorter than the catalog's (a 3-minute entry against a 20-minute episode); episode titles that are not the feature's episode titles. Do not explain a title_mismatch away as only a guide's or channel's title when the identity still holds: a guide, commentary or fan-made compilation is another work, even when its entries are numbered like the feature's. A platform labelling such entries 正片 does not make them the feature. With a veto, reject (or revoke) and say which signal you found.",
+    "   Example: Youku 「带你看《牧神记》」 (2025·同人, 610 entries of about 3 minutes, titled 「带你看《牧神记》 第53话 黄金宫余波」) is not 牧神记 (20-minute episodes; episode 53 is 麻翻黄金宫), although Youku marks the entries 正片 and its numbering lines up.",
     "3. A platform episode number is the position in the collection's feature episode list, counted from 1, not the number in the episode title.",
     "4. Extras (chapters, recaps, specials) mixed into the platform's list shift every later position. Check that each segment's episodes land on the right positions.",
     "   Example: 灵笼 season 1 on Bilibili has 16 entries: 001–006, 中章, 007–012, 终章上, 终章下, 特别篇. TMDB season 1 has 12 episodes; 中章, 终章 and 特别篇 are in TMDB season 0. Mapping the whole season from position 1 puts TMDB 7–12 on positions 7–12, one off. The right segments are episodes 1–6 at positions 1–6 and 7–12 at positions 8–13. Extras at the end of the list need no split.",
@@ -1919,6 +1922,10 @@ function approvalBlocker(
   }
   const collection = fetched.fetchedCollections.get(`${cr.namespace}:${cr.nativeId}`)!;
   const catalog = cr.evidence?.catalog as unknown as CatalogEvidence | undefined;
+  const derivative = derivativeWorkBlocker(catalog, collection, cr.segments, fetched);
+  if (derivative) {
+    return derivative;
+  }
   const coverage =
     catalog &&
     seasonCoverageConflict(
@@ -1983,6 +1990,29 @@ export function keepsSubmission(
   return kept.map(segmentKey).join() === cr.segments.map(segmentKey).join();
 }
 
+/**
+ * A collection that is a derivative work (同人, 导看, 解说 …, or episodes far shorter than the
+ * catalog's) is never the feature, whatever the model concluded and however the platform labels
+ * it (#241). The catalog runtime comes from the seasons this session fetched.
+ */
+function derivativeWorkBlocker(
+  catalog: Pick<CatalogEvidence, "title" | "originalTitle" | "aliases"> | undefined,
+  collection: CollectionInfo,
+  segments: ReadonlyArray<{ season: number }>,
+  fetched: SessionFetches,
+): string | null {
+  const seasons = new Set(segments.map((s) => s.season));
+  const episodes = Object.entries(fetched.seasonEpisodes)
+    .filter(([season]) => seasons.has(Number(season)))
+    .flatMap(([, list]) => list);
+  const signal = derivativeWorkSignal(
+    [catalog?.title, catalog?.originalTitle, ...(catalog?.aliases ?? [])],
+    collection,
+    catalogRuntimeSeconds(episodes),
+  );
+  return signal ? `${signal.code}: ${signal.detail}` : null;
+}
+
 /** The gate conflicts no review approves over (§1), as a blocker. */
 function nonOverridableBlocker(conflictCodes: readonly string[]): string | null {
   const blocking = conflictCodes.filter((code) => NON_OVERRIDABLE_CONFLICT_CODES.has(code));
@@ -2023,6 +2053,10 @@ async function correctionBlocker(
     seasonEpisodes: fetched.seasonEpisodes,
   };
   const collection = fetched.fetchedCollections.get(`${cr.namespace}:${cr.nativeId}`)!;
+  const derivative = derivativeWorkBlocker(catalog, collection, correction.segments, fetched);
+  if (derivative) {
+    return derivative;
+  }
   const segments = correction.segments.map((s): NormalizedSegment => ({
     season: s.season,
     episodeStart: s.episodeStart,

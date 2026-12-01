@@ -19,6 +19,7 @@ import {
   loadMediaMergeCandidateSnapshotInTx,
   resolveCanonicalMediaIdInTx,
   verifyAutoMergeEligibilityInTx,
+  type CatalogEntryRange,
   type MergeCandidateMediaSnapshot,
 } from "./duplicate-merge-policy.ts";
 import { fulfillCoveredCatalogDemandsInTx } from "./demands.ts";
@@ -39,6 +40,8 @@ export interface VerifyAndAutoMergeDuplicateInput {
   reason: string;
   extraTitlesByMediaId?: ReadonlyMap<string, readonly (string | null | undefined)[]>;
   acquireMergeLocks?: boolean;
+  /** A per-season entry's episode range in the other media's season, verified upstream (#241). */
+  catalogEntryPlacement?: CatalogEntryRange | null;
   now?: Date;
 }
 
@@ -113,6 +116,7 @@ export async function verifyAndAutoMergeDuplicateMediaInTx(
     mediaIdB: input.mediaIdB,
     extraTitlesByMediaId: input.extraTitlesByMediaId,
     acquireMergeLocks: input.acquireMergeLocks,
+    catalogEntryPlacement: input.catalogEntryPlacement ?? null,
   });
 
   if (!eligibility.eligible) {
@@ -137,6 +141,12 @@ export async function verifyAndAutoMergeDuplicateMediaInTx(
     targetMediaId: eligibility.targetMediaId,
     actorUserId: input.actorUserId,
     reason: input.reason,
+    ...(eligibility.catalogEntryRange
+      ? {
+          targetSeason: eligibility.catalogEntryRange.season,
+          targetEpisodeStart: eligibility.catalogEntryRange.firstEpisode,
+        }
+      : {}),
     now,
   });
 
@@ -556,6 +566,23 @@ function parseConflict(row: AlertRow) {
   } else {
     return null;
   }
+  // Exploration's verified episode range for a 年番 (#241); a malformed one is ignored, so the
+  // retry places the entry by the automatic rules, as before.
+  const range = d.catalogEntryPlacement as Record<string, unknown> | undefined;
+  const catalogEntryPlacement =
+    range &&
+    typeof range === "object" &&
+    range.mediaId === row.media_id &&
+    Number.isInteger(range.season) &&
+    (range.season as number) > 0 &&
+    Number.isInteger(range.firstEpisode) &&
+    (range.firstEpisode as number) > 1
+      ? {
+          mediaId: row.media_id,
+          season: range.season as number,
+          firstEpisode: range.firstEpisode as number,
+        }
+      : null;
   return {
     row,
     mediaId: row.media_id,
@@ -564,6 +591,7 @@ function parseConflict(row: AlertRow) {
     nativeId: d.nativeId,
     imdb,
     anchor,
+    catalogEntryPlacement,
   };
 }
 
@@ -652,6 +680,8 @@ async function recheckConflict(
   if (!gateway) return blocked("tmdb_gateway_unavailable");
 
   let fetched;
+  // A saved 年番 range (#241): the air year of its first episode on TMDB, as exploration checked it.
+  let rangeFirstAirYear: number | null = null;
   try {
     const holderImdb = c.anchor === "holder" && c.namespace === "imdb" ? c.nativeId : null;
     let tmdb = holderImdb ? null : parseTmdbNativeId(anchor.native_id);
@@ -677,15 +707,41 @@ async function recheckConflict(
     ) {
       return blocked("stale_merge_evidence");
     }
+    const range = c.catalogEntryPlacement;
+    if (range) {
+      const episodes = await gateway.fetchSeasonEpisodes(tmdb.id, range.season);
+      const airDate = episodes?.find((e) => e.episode === range.firstEpisode)?.airDate ?? null;
+      if (!airDate) return blocked("incomplete_catalog_evidence");
+      rangeFirstAirYear = Number(airDate.slice(0, 4));
+    }
   } catch {
     return blocked("tmdb_lookup_failed");
   }
 
   const evidence = buildCatalogTargetSnapshotFromTmdb(fetched);
+  /**
+   * Whether the catalog entry corroborates `snap`. The entry holding a saved 年番 range is checked
+   * as exploration checked it: its year against its first episode's air year, not the whole
+   * series' start (年番3 of 2026 on a show from 2024), then type, IDs and titles (#241).
+   */
+  const corroborates = (snap: MergeCandidateMediaSnapshot) => {
+    const range = c.catalogEntryPlacement;
+    if (!range || snap.id !== range.mediaId) {
+      return doesCatalogTargetMatchMediaSnapshot(snap, [], evidence);
+    }
+    const own = snap.seasons.filter((s) => s.season > 0);
+    const entryYear = own.length === 1 ? own[0]!.airYear : null;
+    return (
+      entryYear != null &&
+      entryYear === rangeFirstAirYear &&
+      doesCatalogTargetMatchMediaSnapshot({ ...snap, year: null, seasons: [] }, [], evidence)
+    );
+  };
   return attemptAutoMerge(
     db,
     {
       ...input,
+      catalogEntryPlacement: c.catalogEntryPlacement,
       // A title-matched claimant gets the entry's titles, as in exploration; the holder needs its own.
       extraTitlesByMediaId: new Map([
         [
@@ -710,7 +766,7 @@ async function recheckConflict(
       }
       if (
         (c.anchor === "claimant_tmdb" && target.id !== c.mediaId) ||
-        ![source, target].every((snap) => doesCatalogTargetMatchMediaSnapshot(snap, [], evidence))
+        ![source, target].every(corroborates)
       ) {
         return "conflicting_catalog_evidence";
       }

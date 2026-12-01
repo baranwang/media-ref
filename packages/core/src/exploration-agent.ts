@@ -86,6 +86,7 @@ import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
 import { createChangeRequest, MediaServiceError } from "./media-service.ts";
 import { recordExplorationTokens } from "./exploration-scheduler.ts";
 import { reportPiUsage } from "./tokens-report.ts";
+import { placeCatalogEntryOnOwnTmdbSeriesInTx } from "./tmdb-sync.ts";
 import {
   buildCatalogLookupTools,
   buildQueryTools,
@@ -1813,10 +1814,15 @@ async function loadTmdbLookupSourceContext(
   };
 }
 
+/** 「牧神记 年番2」 → 「牧神记」: a yearly part's title names the show plus the part (#241). */
+const ANNUAL_PART_SUFFIX = /\s*年番\s*[一二三四五六七八九十\d]+\s*$/u;
+
 function countMatchedIndependentTitles(
   media: ExplorationTargetMedia,
   source: TmdbLookupSourceContext,
   candidate: TmdbIdentityDetails,
+  /** The target is a verified yearly part of the candidate: its 「年番N」 is not part of the title. */
+  annualPart = false,
 ): number {
   const groupByForm = new Map<string, Set<string>>();
   const collect = (titles: readonly (string | null)[], year: number | null) => {
@@ -1835,8 +1841,11 @@ function countMatchedIndependentTitles(
     }
     return catalogForms;
   };
+  const targetTitles = [media.snapshot.title, media.snapshot.originalTitle, ...source.aliases];
   const targetForms = collect(
-    [media.snapshot.title, media.snapshot.originalTitle, ...source.aliases],
+    annualPart
+      ? targetTitles.map((t) => (t ? t.replace(ANNUAL_PART_SUFFIX, "").trim() || t : t))
+      : targetTitles,
     source.year,
   );
   const candidateForms = collect(
@@ -1863,6 +1872,11 @@ function evaluateTmdbIdentityMatch(
    * rules reach the same season: TMDB may list its episodes in parts (12 期 as 23 上/下, #225).
    */
   placedSeason = false,
+  /**
+   * The entry is an episode range of one candidate season whose first episode aired in the entry's
+   * year (a 年番, #241): that year check replaces the whole-show one, which a later 年番 fails.
+   */
+  rangeVerified = false,
 ): TmdbIdentityMatch {
   if (candidate.type !== media.type) return { reason: "type_mismatch" };
 
@@ -1882,7 +1896,7 @@ function evaluateTmdbIdentityMatch(
   }
   if (sharedId) return { matchedBy: sharedId };
 
-  const titleCount = countMatchedIndependentTitles(media, source, candidate);
+  const titleCount = countMatchedIndependentTitles(media, source, candidate, rangeVerified);
   if (titleCount === 0) return { reason: "title_mismatch" };
   const { year, seasons } = candidate.snapshot;
   const targetYears = [source.year, ...source.seasons.map((s) => s.airYear)].filter(
@@ -1890,6 +1904,7 @@ function evaluateTmdbIdentityMatch(
   );
   const candidateYears = [year, ...seasons.map((s) => s.airYear)].filter((y) => y != null);
   if (
+    !rangeVerified &&
     targetYears.length &&
     candidateYears.length &&
     !targetYears.some((y) => candidateYears.some((cy) => Math.abs(y - cy) <= 1))
@@ -1976,8 +1991,11 @@ async function writeTmdbExternalIdsInTx(
   sourceIds: TmdbLookupSourceContext["externalIds"],
   matchedBy: Record<string, string>,
   budget?: SessionBudget,
+  /** The entry's verified episode range in one season of `entry` (#241). */
+  entryRange: { season: number; firstEpisode: number } | null = null,
 ): Promise<TmdbExplorationStepResult> {
   const namespace = "tmdb";
+  const catalogEntryPlacement = entryRange ? { mediaId: ctx.media.id, ...entryRange } : null;
   const submitted = {
     namespace,
     status: "submitted",
@@ -2081,6 +2099,7 @@ async function writeTmdbExternalIdsInTx(
               nativeId,
               otherMediaId,
               matchedBy,
+              ...(catalogEntryPlacement ? { catalogEntryPlacement } : {}),
               autoMergeBlockedReason: blockReason,
               autoMergeCheckedAt: ctx.now.toISOString(),
               jobId: ctx.jobId,
@@ -2143,6 +2162,7 @@ async function writeTmdbExternalIdsInTx(
             [mediaId, [entry.snapshot.title, entry.snapshot.originalTitle, ...entry.aliases]],
           ]),
           acquireMergeLocks: false,
+          catalogEntryPlacement,
           now: ctx.now,
         });
 
@@ -2185,6 +2205,18 @@ async function writeTmdbExternalIdsInTx(
           source: "agent",
         })
         .execute();
+    }
+    // Nobody held the series' ID, so this media is the series now: its 年番 segments go where the
+    // verified range puts them, as a merge would have put them (#241).
+    if (entryRange) {
+      await placeCatalogEntryOnOwnTmdbSeriesInTx(trx, {
+        mediaId,
+        season: entryRange.season,
+        firstEpisode: entryRange.firstEpisode,
+        tmdbSeasons: entry.snapshot.seasons,
+        actorUserId: EXPLORATION_AGENT_USER_ID,
+        now: ctx.now,
+      });
     }
     await fulfillCoveredCatalogDemandsInTx(trx, { mediaId, now: ctx.now });
     return submitted;
@@ -2300,13 +2332,86 @@ function createTmdbLookup(
     const placed = candidate.snapshot.seasons.find((s) => s.season === placement.season);
     return (placed?.episodeCount ?? 0) >= MIN_IDENTITY_SEASON_EPISODES;
   };
+  /**
+   * Checks that this per-season entry is episodes `firstEpisode`… of `season` of `candidate`, a
+   * 年番 TMDB numbers on in one season (牧神记 年番2 → S1 E53, #241): the entry is one Douban/Bangumi
+   * season, the season is a regular one that lists that episode, and the episode first aired in
+   * the entry's year. Returns why not, or null.
+   */
+  const checkEntryRange = async (
+    candidate: TmdbIdentityDetails,
+    season: number,
+    firstEpisode: number,
+    signal: AbortSignal,
+  ): Promise<string | null> => {
+    const own = ctx.media.snapshot.seasons.filter((s) => s.season > 0);
+    const entry = own.length === 1 && own[0]!.season === 1 ? own[0]! : null;
+    if (
+      (ctx.media.baseline !== "douban" && ctx.media.baseline !== "bangumi") ||
+      !entry ||
+      entry.airYear == null
+    )
+      return "The target is not one season of a Douban/Bangumi entry with a known air year.";
+    if (season < 1 || !candidate.snapshot.seasons.some((s) => s.season === season))
+      return "That season is not a regular season of the submitted series.";
+    const parsed = parseTmdbNativeId(candidate.externalIds.tmdb ?? "");
+    const episodes = parsed
+      ? await withinTmdbBudget(taskBudget, () =>
+          gateway.fetchSeasonEpisodes(parsed.id, season, signal),
+        )
+      : null;
+    const first = episodes?.find((e) => e.episode === firstEpisode);
+    if (!first?.airDate)
+      return "TMDB lists no air date for that episode, so its year cannot be checked.";
+    if (Number(first.airDate.slice(0, 4)) !== entry.airYear)
+      return `Episode ${firstEpisode} first aired ${first.airDate}, not in the target's year ${entry.airYear}.`;
+    return null;
+  };
+  /**
+   * Whether `rival` could hold this entry as a yearly part as well: one of its regular seasons
+   * lists an episode after its first that first aired in the entry's year. A rival with that much
+   * range evidence is judged as the submission was, so a parent title without 「年番N」 or an earlier
+   * start year does not rule it out (#241).
+   */
+  const couldHoldEntryRange = async (
+    rival: TmdbIdentityDetails,
+    signal: AbortSignal,
+  ): Promise<boolean> => {
+    const own = ctx.media.snapshot.seasons.filter((s) => s.season > 0);
+    const entryYear = own.length === 1 ? own[0]!.airYear : null;
+    const parsed = parseTmdbNativeId(rival.externalIds.tmdb ?? "");
+    if (entryYear == null || !parsed) return false;
+    for (const season of rival.snapshot.seasons) {
+      if (season.season < 1 || (season.airYear != null && season.airYear > entryYear)) continue;
+      const episodes = await withinTmdbBudget(taskBudget, () =>
+        gateway.fetchSeasonEpisodes(parsed.id, season.season, signal),
+      );
+      // Unknown episodes can't rule the rival out.
+      if (!episodes) return true;
+      if (
+        episodes.some(
+          (e) => e.episode > 1 && e.airDate !== null && Number(e.airDate.slice(0, 4)) === entryYear,
+        )
+      )
+        return true;
+    }
+    return false;
+  };
   const submit = async (
     candidate: TmdbIdentityDetails,
     budget = taskBudget,
     placedSeason = false,
+    entryRange: { season: number; firstEpisode: number } | null = null,
   ) => {
     if (budget.expired()) throw new Error(BUDGET_EXCEEDED);
-    const match = evaluateTmdbIdentityMatch(ctx.media, source, finds, candidate, placedSeason);
+    const match = evaluateTmdbIdentityMatch(
+      ctx.media,
+      source,
+      finds,
+      candidate,
+      placedSeason,
+      entryRange !== null,
+    );
     if ("reason" in match) return match;
     const byTitle = match.matchedBy === "title";
     if (byTitle && truncated) return { reason: "incomplete_tmdb_search" };
@@ -2314,8 +2419,16 @@ function createTmdbLookup(
       if (byTitle && other === undefined) return { reason: "incomplete_tmdb_search" };
       if (!other || key === candidate.externalIds.tmdb) continue;
       // A rival the same placement rules reach has the same evidence the submission relied on.
-      const rivalPlaced = placedSeason && countPlacesEntry(other);
-      const rival = evaluateTmdbIdentityMatch(ctx.media, source, finds, other, rivalPlaced);
+      const rivalRange = entryRange !== null && (await couldHoldEntryRange(other, budget.signal));
+      const rivalPlaced = (placedSeason && countPlacesEntry(other)) || rivalRange;
+      const rival = evaluateTmdbIdentityMatch(
+        ctx.media,
+        source,
+        finds,
+        other,
+        rivalPlaced,
+        rivalRange,
+      );
       if ("matchedBy" in rival && (byTitle || rival.matchedBy !== "title")) {
         return { reason: "ambiguous_tmdb_find" };
       }
@@ -2324,9 +2437,16 @@ function createTmdbLookup(
       match.matchedBy === "title"
         ? { identityChain: ctx.media.snapshot.title }
         : { [match.matchedBy]: source.externalIds[match.matchedBy]! };
-    return writeTmdbExternalIdsInTx(ctx, candidate, source.externalIds, evidence, budget);
+    return writeTmdbExternalIdsInTx(
+      ctx,
+      candidate,
+      source.externalIds,
+      evidence,
+      budget,
+      entryRange,
+    );
   };
-  return { tmdb, candidates, submit, placeEntrySeason, countPlacesEntry };
+  return { tmdb, candidates, submit, placeEntrySeason, countPlacesEntry, checkEntryRange };
 }
 
 interface ExplorationTaskBudget {
@@ -2378,6 +2498,11 @@ async function runTmdbAgentFallback(
               description:
                 "When the target is one season of the submitted TMDB series: that season's number on TMDB.",
             },
+            episodeStart: {
+              type: "integer",
+              description:
+                "With season, when the target is a later part of that one TMDB season numbered on from earlier parts (a 年番, 第53-104集): the TMDB episode number of the target's first episode, e.g. 53.",
+            },
           },
           required: ["nativeId"],
         },
@@ -2401,6 +2526,7 @@ async function runTmdbAgentFallback(
           'Search TMDB (including original title, Traditional/Simplified variants, English aliases), inspect Douban/Bangumi entries or use web search to find the exact TMDB URL/ID, then ALWAYS call `get_catalog_entry(source="tmdb", id=...)` to inspect the candidate before submitting.',
           "Verify a reciprocal external ID or a title from the linked catalogs (including TMDB translations and aliases) supported by independent titles, credits or a matching season's air year and episode count. Inspect competing hits before relying on titles. If uncertain, call `mark_not_found`.",
           "A target that is one season of a series (a Douban/Bangumi entry such as 「X 第二季」 with a single season) belongs to the TMDB series when TMDB has no separate entry for it: submit the series ID with `season` set to the matching TMDB season. That season must air the same year and either have the same episode count or a count TMDB's splitting explains: each episode listed in parts (上/下), so an integer multiple of the target's count or about twice it ±1 (12 期 listed as 23 parts). Never submit a series for a spin-off or special (特别篇, 衍生), for a season 0 special, or for a same-title show from another year.",
+          "A yearly part (年番2, 年番3 …) of a show TMDB lists as one long season numbered on across years (牧神记 年番2 is 第53-104集 of TMDB S1, 115 episodes from 2024) is that show, not a show TMDB lacks: when titles, credits and story confirm the same work, submit the series ID with `season` and `episodeStart` set to the TMDB episode the part starts at (53), found from its aliases (第53-104集), the earlier parts' episode counts or web search. Code checks that TMDB's episode episodeStart of that season first aired in the part's year. Do not call `mark_not_found` because the TMDB season's year or episode count differs from the part's. A spin-off with its own title (牧神记之延康变法) is still another work.",
         ].join("\n"),
       },
       {
@@ -2470,6 +2596,40 @@ async function runTmdbAgentFallback(
         return { ok: false, error: "TIME_UP", message: "Session budget expired." };
       if (!candidate) return { ok: false, error: "NOT_FOUND_ON_TMDB" };
       const namedSeason = args.season !== undefined && args.season !== null;
+      const episodeStart =
+        args.episodeStart !== undefined && args.episodeStart !== null ? args.episodeStart : null;
+      if (episodeStart !== null && episodeStart !== 1) {
+        // A 年番 numbered on in one TMDB season (#241): code checks the range, the merge places it.
+        if (
+          !namedSeason ||
+          typeof args.season !== "number" ||
+          !Number.isInteger(args.season) ||
+          typeof episodeStart !== "number" ||
+          !Number.isInteger(episodeStart) ||
+          episodeStart < 2
+        ) {
+          return {
+            ok: false,
+            error: "BAD_EPISODE_RANGE",
+            message: "episodeStart needs season and must be a TMDB episode number above 1.",
+          };
+        }
+        const notPlaceable = await lookup.checkEntryRange(
+          candidate,
+          args.season,
+          episodeStart,
+          budget.signal,
+        );
+        if (notPlaceable) {
+          return { ok: false, error: "EPISODE_RANGE_NOT_PLACEABLE", message: notPlaceable };
+        }
+        const entryRange = { season: args.season, firstEpisode: episodeStart };
+        const result = await lookup.submit(candidate, budget, true, entryRange);
+        if (!("status" in result))
+          return { ok: false, error: "IDENTITY_CHECK_FAILED", reason: result.reason };
+        outcome = result;
+        return { ok: true };
+      }
       if (namedSeason) {
         // The merge places the target's season by these rules; a season they don't reach is a guess.
         const placement = lookup.placeEntrySeason(candidate);

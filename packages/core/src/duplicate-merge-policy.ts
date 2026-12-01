@@ -129,6 +129,18 @@ export interface VerifyAutoMergeEligibilityInput {
   extraTitlesByMediaId?: ReadonlyMap<string, readonly (string | null | undefined)[]>;
   /** Set false when caller already acquired `MEDIA_MERGE` locks in sorted order. */
   acquireMergeLocks?: boolean;
+  /**
+   * Where a per-season catalog entry's episodes sit in the other media's season, as exploration
+   * verified it from TMDB's episode air dates (#241): 牧神记 年番2 is S1 from E53.
+   */
+  catalogEntryPlacement?: CatalogEntryRange | null;
+}
+
+/** A per-season catalog entry (`mediaId`) placed on `season` of the other media from `firstEpisode`. */
+export interface CatalogEntryRange {
+  mediaId: string;
+  season: number;
+  firstEpisode: number;
 }
 
 export type AutoMergeEligibilityResult =
@@ -140,6 +152,8 @@ export type AutoMergeEligibilityResult =
       target: MergeCandidateMediaSnapshot;
       matchingExternalIds: Array<{ namespace: ExternalIdNamespace; nativeId: string }>;
       sharedCollections: Array<{ namespace: AssociationNamespaceRow; nativeId: string }>;
+      /** The entry's verified range, for `mergeMediaInTx`'s targetSeason / targetEpisodeStart. */
+      catalogEntryRange?: { season: number; firstEpisode: number };
     }
   | {
       eligible: false;
@@ -202,8 +216,16 @@ export type CatalogEntrySeasonRule =
 export interface CatalogEntrySeasonPlacement {
   season: number;
   rule: CatalogEntrySeasonRule;
-  /** `split_episodes`: the entry's own episode count, to tell segments covering it all apart. */
+  /**
+   * `split_episodes`: the entry's own episode count, to tell segments covering it all apart.
+   * `requested` with `episodeOffset`: the entry's count, where an open end stops.
+   */
   entryEpisodes?: number;
+  /**
+   * `requested` only: the target season numbers the entry's episode n as n + episodeOffset, for a
+   * 年番 the target numbers on from earlier years in one season (牧神记 年番2 → S1 E53–104, #241).
+   */
+  episodeOffset?: number;
 }
 
 /** Below this an episode count is too small for a multiple of it to say anything. */
@@ -282,24 +304,71 @@ export function catalogEntrySeasonInTarget(
 
 export type RequestedCatalogEntrySeasonResult =
   | { ok: true; placement: CatalogEntrySeasonPlacement }
-  | { ok: false; reason: "source_not_catalog_entry_season" | "season_not_in_target" };
+  | {
+      ok: false;
+      reason:
+        | "source_not_catalog_entry_season"
+        | "season_not_in_target"
+        | "episode_start_outside_season";
+    };
 
 /**
  * A season a reviewer confirmed for the source's own season 1 (#211). It must already be in the
  * target's season structure, and the source must be media built from one Douban/Bangumi entry.
+ * `firstEpisode` is the target season's episode that the entry's episode 1 is (#241); it must lie
+ * within the season's known episode count.
  */
 export function requestedCatalogEntrySeason(
   source: SeasonPlacementSide,
   target: SeasonPlacementSide,
   season: number,
+  firstEpisode: number | null = null,
 ): RequestedCatalogEntrySeasonResult {
-  if (!catalogEntryOwnSeason(source, target)) {
+  const own = catalogEntryOwnSeason(source, target);
+  if (!own) {
     return { ok: false, reason: "source_not_catalog_entry_season" };
   }
-  if (!target.seasons.some((s) => s.season === season)) {
+  const targetSeason = target.seasons.find((s) => s.season === season);
+  if (!targetSeason) {
     return { ok: false, reason: "season_not_in_target" };
   }
-  return { ok: true, placement: { season, rule: "requested" } };
+  if (firstEpisode === null || firstEpisode === 1) {
+    return { ok: true, placement: { season, rule: "requested" } };
+  }
+  if (targetSeason.episodeCount > 0 && firstEpisode > targetSeason.episodeCount) {
+    return { ok: false, reason: "episode_start_outside_season" };
+  }
+  return {
+    ok: true,
+    placement: {
+      season,
+      rule: "requested",
+      episodeOffset: firstEpisode - 1,
+      ...(own.episodeCount > 0 ? { entryEpisodes: own.episodeCount } : {}),
+    },
+  };
+}
+
+/**
+ * Where the entry's episodes land with an `episodeOffset` placement: shifted by the offset, an open
+ * end stopping at the entry's last episode (the next 年番 starts after it). Flagged for review when
+ * the range runs past the target season's known count or stays open.
+ */
+export function offsetCatalogEntryEpisodes(
+  segment: { episodeStart: number; episodeEnd: number | null; needsReview?: boolean },
+  placement: CatalogEntrySeasonPlacement,
+  targetSeasonEpisodes: number | null,
+): { episodeStart: number; episodeEnd: number | null; needsReview: boolean } {
+  const offset = placement.episodeOffset ?? 0;
+  const end = segment.episodeEnd ?? placement.entryEpisodes ?? null;
+  const episodeEnd = end === null ? null : end + offset;
+  const fits =
+    episodeEnd !== null && targetSeasonEpisodes !== null && episodeEnd <= targetSeasonEpisodes;
+  return {
+    episodeStart: segment.episodeStart + offset,
+    episodeEnd,
+    needsReview: Boolean(segment.needsReview) || !fits,
+  };
 }
 
 /**
@@ -343,6 +412,11 @@ export function rebaseCatalogEntrySegments<
   return segments.map((s) => {
     if (s.season !== 1 || s.baseline !== sourceBaseline) return s;
     const moved = { ...s, season: placement.season, baseline: targetBaseline };
+    if (placement.episodeOffset) {
+      const shifted = offsetCatalogEntryEpisodes(s, placement, null);
+      // A change request's segments carry no review flag of their own: the evidence check decides.
+      return { ...moved, episodeStart: shifted.episodeStart, episodeEnd: shifted.episodeEnd };
+    }
     if (placement.rule !== "split_episodes") return moved;
     return coversWholeCatalogEntrySeason(s, placement)
       ? { ...moved, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1, nonLinear: true }
@@ -811,8 +885,28 @@ export async function verifyAutoMergeEligibilityInTx(
 
   const picked = selectCanonicalMergeTarget(snapA, snapB);
   const target = picked.target;
-  // mergeMediaInTx applies the same rebase, so the checks below see the positions it will write.
-  const placement = placeCatalogEntrySeason(picked.source, target);
+  // A verified episode range is the entry's placement; it applies only with the entry as source.
+  const range = input.catalogEntryPlacement ?? null;
+  let placement: CatalogEntrySeasonPlacement | null;
+  if (range) {
+    const requested =
+      picked.source.id === range.mediaId
+        ? requestedCatalogEntrySeason(picked.source, target, range.season, range.firstEpisode)
+        : null;
+    if (!requested?.ok) {
+      return {
+        eligible: false,
+        blockReason: "catalog_entry_range_not_placeable",
+        sourceMediaId: picked.source.id,
+        targetMediaId: target.id,
+        details: { ...range, reason: requested ? requested.reason : "entry_is_merge_target" },
+      };
+    }
+    placement = requested.placement;
+  } else {
+    // mergeMediaInTx applies the same rebase, so the checks below see the positions it will write.
+    placement = placeCatalogEntrySeason(picked.source, target);
+  }
   const source =
     placement === null
       ? picked.source
@@ -1020,10 +1114,13 @@ export async function verifyAutoMergeEligibilityInTx(
   // Check snapshot title + year compatibility (including caller-supplied catalog/TMDB aliases).
   const extraTitlesSource = input.extraTitlesByMediaId?.get(source.id) ?? [];
   const extraTitlesTarget = input.extraTitlesByMediaId?.get(target.id) ?? [];
-  const compatibility = areMediaSnapshotsCompatibleForAutoMerge(source, target, {
-    extraTitlesA: extraTitlesSource,
-    extraTitlesB: extraTitlesTarget,
-  });
+  // A verified range already matched the entry's year to its first episode's air year: a later
+  // 年番 (2026) of a show that started in 2024 is not another show for its year (#241).
+  const compatibility = areMediaSnapshotsCompatibleForAutoMerge(
+    range ? { ...source, year: null, seasons: [] } : source,
+    target,
+    { extraTitlesA: extraTitlesSource, extraTitlesB: extraTitlesTarget },
+  );
 
   if (!compatibility.compatible) {
     return {
@@ -1050,6 +1147,9 @@ export async function verifyAutoMergeEligibilityInTx(
     target,
     matchingExternalIds,
     sharedCollections,
+    ...(range
+      ? { catalogEntryRange: { season: range.season, firstEpisode: range.firstEpisode } }
+      : {}),
   };
 }
 

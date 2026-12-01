@@ -7,7 +7,9 @@ import {
   createDefaultAdapterRegistry,
   createTmdbGateway,
   createFakeOutboundClient,
+  ensureExplorationAgentUser,
   EVIDENCE_CHECK_JOB_TYPE,
+  EXPLORATION_AGENT_USER_ID,
   EXPLORATION_JOB_TYPE,
   listDemands,
   mergeMedia,
@@ -1997,6 +1999,342 @@ describe("catalog-group exploration", () => {
       { namespace: "tmdb", native_id: "tv:311842", source: "agent" },
     ]);
     expect((await listDemands(testDb.readDb, { mediaId }))[0]?.status).toBe("fulfilled");
+  });
+
+  // #241: 牧神记 年番2 (Bangumi here, 52 episodes, 2025) is TMDB tv:236534 S1 E53–104 of a season
+  // numbered on across years (115 episodes from 2024). 年番1 is already on the parent at E1–52.
+  async function setupAnnual(
+    invokeModel: FakeOutboundHandlers["invokeModel"],
+    options: {
+      title?: string;
+      year?: number;
+      year1Open?: boolean;
+      rival?: boolean;
+      /** No media holds tv:236534 yet. */
+      unclaimed?: boolean;
+    } = {},
+  ) {
+    const title = options.title ?? "牧神记 年番2";
+    const year = options.year ?? 2025;
+    const ctx = await setup({
+      baseline: "bangumi",
+      type: "tv",
+      title,
+      originalTitle: null,
+      year,
+      seasons: [{ season: 1, episodeCount: 52, airYear: year }],
+      externalIds: [],
+      bangumiAssociation: "499991",
+      explorationAgent: { maxDurationMs: 10 * 60_000, clockMs: () => T0.getTime() },
+      extraHttpStub(request) {
+        const url = new URL(request.url);
+        if (request.namespace === "bangumi" && url.pathname.endsWith("/subjects/499991")) {
+          return json(request.url, { id: 499991, type: 2, name: title, eps: 52 });
+        }
+        if (request.namespace === "tmdb" && url.pathname.endsWith("/search/tv")) {
+          return json(request.url, { results: [] });
+        }
+        // A rival series with the same title, numbered on across the same years.
+        const series = options.rival
+          ? /\/tv\/(23653[45])(\/season\/1)?$/
+          : /\/tv\/(236534)(\/season\/1)?$/;
+        const hit = series.exec(url.pathname);
+        if (hit?.[2]) {
+          return json(request.url, {
+            episodes: Array.from({ length: 115 }, (_, i) => ({
+              episode_number: i + 1,
+              name: `第${i + 1}话`,
+              air_date: i < 52 ? "2024-12-01" : i < 104 ? "2025-10-19" : "2026-10-18",
+            })),
+          });
+        }
+        if (hit) {
+          return json(request.url, {
+            id: Number(hit[1]),
+            name: "牧神记",
+            original_name: "牧神记",
+            first_air_date: "2024-10-27",
+            seasons: [{ season_number: 1, episode_count: 115, air_date: "2024-10-27" }],
+            external_ids: {},
+          });
+        }
+        return null;
+      },
+      invokeModel,
+    });
+    const db = ctx.testDb.writeDb;
+    const parent = await db
+      .insertInto("media")
+      .values({
+        type: "tv",
+        baseline: "tmdb",
+        title: "牧神记",
+        original_title: "牧神记",
+        year: 2024,
+        seasons: JSON.stringify([{ season: 1, episodeCount: 115, airYear: 2024 }]),
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    if (!options.unclaimed) {
+      await db
+        .insertInto("associations")
+        .values({
+          media_id: parent.id,
+          namespace: "tmdb",
+          native_id: "tv:236534",
+          status: "confirmed",
+          is_external_id: true,
+          source: "sync",
+        })
+        .execute();
+    }
+    const year1 = await db
+      .insertInto("associations")
+      .values({
+        media_id: parent.id,
+        namespace: "bangumi",
+        native_id: "499990",
+        status: "confirmed",
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await db
+      .insertInto("segments")
+      .values({
+        association_id: year1.id,
+        season: 1,
+        episode_start: 1,
+        episode_end: options.year1Open ? null : 52,
+        target_episode_start: 1,
+        baseline: "tmdb",
+      })
+      .execute();
+    const orphanAssociation = await db
+      .selectFrom("associations")
+      .select("id")
+      .where("media_id", "=", ctx.mediaId)
+      .where("namespace", "=", "bangumi")
+      .executeTakeFirstOrThrow();
+    await db
+      .insertInto("segments")
+      .values({
+        association_id: orphanAssociation.id,
+        season: 1,
+        episode_start: 1,
+        episode_end: 52,
+        target_episode_start: 1,
+        baseline: "bangumi",
+      })
+      .execute();
+    const mergedInto = async () =>
+      (
+        await ctx.testDb.readDb
+          .selectFrom("media")
+          .select("merged_into_media_id")
+          .where("id", "=", ctx.mediaId)
+          .executeTakeFirstOrThrow()
+      ).merged_into_media_id;
+    const segments = () =>
+      ctx.testDb.readDb
+        .selectFrom("segments")
+        .select(["season", "episode_start", "episode_end", "baseline", "needs_review"])
+        .where("association_id", "=", orphanAssociation.id)
+        .execute();
+    return { ...ctx, parentId: parent.id, mergedInto, segments };
+  }
+
+  test("TMDB fallback places a 年番 on its parent's one season from the episode it starts at (#241)", async () => {
+    const toolReplies: unknown[] = [];
+    let step = 0;
+    let systemPrompt = "";
+    const ctx = await setupAnnual((request) => {
+      const last = request.messages.at(-1);
+      if (last?.role === "tool") toolReplies.push(JSON.parse(last.content));
+      if (step === 0) systemPrompt = String(request.messages[0]?.content);
+      step += 1;
+      // First a range whose first episode aired in 2024, then the right one.
+      return callTool("submit_tmdb_id", {
+        nativeId: "tv:236534",
+        season: 1,
+        episodeStart: step === 1 ? 20 : 53,
+      });
+    });
+
+    expect(await ctx.runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(systemPrompt).toContain("episodeStart");
+    expect(toolReplies[0]).toMatchObject({ ok: false, error: "EPISODE_RANGE_NOT_PLACEABLE" });
+    expect(await ctx.mergedInto()).toBe(ctx.parentId);
+    expect(await ctx.segments()).toEqual([
+      { season: 1, episode_start: 53, episode_end: 104, baseline: "tmdb", needs_review: false },
+    ]);
+  });
+
+  test("a 年番 merge blocked by 年番1's open end keeps the verified range on its alert (#241)", async () => {
+    const ctx = await setupAnnual(
+      () => callTool("submit_tmdb_id", { nativeId: "tv:236534", season: 1, episodeStart: 53 }),
+      { year1Open: true },
+    );
+    await ctx.runJobs();
+    // 年番1 still claims S1 E1.. on the parent: E53–104 would overlap it, so nothing merges yet.
+    expect(await ctx.mergedInto()).toBeNull();
+    const alert = await ctx.testDb.readDb
+      .selectFrom("review_alerts")
+      .select("details")
+      .where("media_id", "=", ctx.mediaId)
+      .where("alert_type", "=", "agent_external_id_conflict")
+      .executeTakeFirstOrThrow();
+    expect(alert.details).toMatchObject({
+      namespace: "tmdb",
+      nativeId: "tv:236534",
+      otherMediaId: ctx.parentId,
+      autoMergeBlockedReason: "conflicting_catalog_association:bangumi",
+      catalogEntryPlacement: { mediaId: ctx.mediaId, season: 1, firstEpisode: 53 },
+    });
+  });
+
+  test("once 年番1 is bounded, the convergence retry merges the blocked 年番3 with its saved range (#241)", async () => {
+    // 年番3 (2026) of a show TMDB starts in 2024: only its range's first episode shares its year.
+    const ctx = await setupAnnual(
+      () => callTool("submit_tmdb_id", { nativeId: "tv:236534", season: 1, episodeStart: 105 }),
+      { title: "牧神记 年番3", year: 2026, year1Open: true },
+    );
+    await ctx.runJobs();
+    expect(await ctx.mergedInto()).toBeNull();
+
+    // The data fix bounds 年番1 to its own 52 episodes; the sweep then retries the saved alert.
+    await ctx.testDb.writeDb
+      .updateTable("segments")
+      .set({ episode_end: 52 })
+      .where("episode_end", "is", null)
+      .where("association_id", "in", (eb) =>
+        eb
+          .selectFrom("associations")
+          .select("id")
+          .where("media_id", "=", ctx.parentId)
+          .where("namespace", "=", "bangumi"),
+      )
+      .execute();
+    const converged = await convergeDuplicateMedia(ctx.testDb.writeDb, {
+      outbound: ctx.outbound,
+      now: new Date(T0.getTime() + 7 * 86_400_000),
+    });
+    expect(converged.mergedPairs).toEqual([
+      expect.objectContaining({ sourceMediaId: ctx.mediaId, targetMediaId: ctx.parentId }),
+    ]);
+    expect(await ctx.mergedInto()).toBe(ctx.parentId);
+    // TMDB lists 115 episodes so far: placed on E105–156, flagged until the season catches up.
+    expect(await ctx.segments()).toEqual([
+      { season: 1, episode_start: 105, episode_end: 156, baseline: "tmdb", needs_review: true },
+    ]);
+  });
+
+  test("a 年番 that takes an unclaimed series ID is placed on its verified range in TMDB coordinates (#241)", async () => {
+    const ctx = await setupAnnual(
+      () => callTool("submit_tmdb_id", { nativeId: "tv:236534", season: 1, episodeStart: 105 }),
+      { title: "牧神记 年番3", year: 2026, unclaimed: true },
+    );
+    const db = ctx.testDb.writeDb;
+    await ensureExplorationAgentUser(db);
+    const pending = await db
+      .insertInto("change_requests")
+      .values({
+        status: "needs_review",
+        submitter_user_id: EXPLORATION_AGENT_USER_ID,
+        media_id: ctx.mediaId,
+        target_external_key: "bangumi:499991",
+        namespace: "bilibili",
+        raw_native_id: "ss45969",
+        native_id: "ss45969",
+        segments: JSON.stringify([
+          {
+            season: 1,
+            episodeStart: 1,
+            episodeEnd: 52,
+            targetEpisodeStart: 105,
+            baseline: "bangumi",
+            nonLinear: false,
+            needsReview: false,
+          },
+        ]),
+        evidence: JSON.stringify({ gate: { conflicts: [] } }),
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+
+    await ctx.runJobs();
+    expect(await externalIds(ctx.testDb, ctx.mediaId)).toEqual([
+      { namespace: "tmdb", native_id: "tv:236534", source: "agent" },
+    ]);
+    expect(await ctx.mergedInto()).toBeNull();
+    // TMDB lists 115 episodes so far: placed on E105–156, flagged until the season catches up.
+    expect(await ctx.segments()).toEqual([
+      { season: 1, episode_start: 105, episode_end: 156, baseline: "tmdb", needs_review: true },
+    ]);
+    // The series' season structure, so a TMDB refresh finds no changed season to flag.
+    const media = await ctx.testDb.readDb
+      .selectFrom("media")
+      .select(["baseline", "seasons"])
+      .where("id", "=", ctx.mediaId)
+      .executeTakeFirstOrThrow();
+    expect(media).toMatchObject({
+      baseline: "tmdb",
+      seasons: [{ season: 1, episodeCount: 115, airYear: 2024 }],
+    });
+    const request = await ctx.testDb.readDb
+      .selectFrom("change_requests")
+      .select(["status", "segments"])
+      .where("id", "=", pending.id)
+      .executeTakeFirstOrThrow();
+    expect(request).toMatchObject({
+      status: "pending_evidence",
+      segments: [{ season: 1, episodeStart: 105, episodeEnd: 156, baseline: "tmdb" }],
+    });
+  });
+
+  test("a rival series that could hold the 年番 as well makes the range submission ambiguous (#241)", async () => {
+    const toolReplies: unknown[] = [];
+    let step = 0;
+    const ctx = await setupAnnual(
+      (request) => {
+        const last = request.messages.at(-1);
+        if (last?.role === "tool") toolReplies.push(JSON.parse(last.content));
+        step += 1;
+        if (step === 1) return callTool("get_catalog_entry", { source: "tmdb", id: "tv:236535" });
+        if (step === 2)
+          return callTool("submit_tmdb_id", { nativeId: "tv:236534", season: 1, episodeStart: 53 });
+        return callTool("mark_not_found", { reason: "two candidate series" });
+      },
+      { rival: true },
+    );
+    await ctx.runJobs();
+    // The rival's title lacks 年番2 and it started in 2024, as the submitted series did: it is
+    // judged with the same range evidence, not ruled out by its title or year.
+    expect(toolReplies[1]).toMatchObject({
+      ok: false,
+      error: "IDENTITY_CHECK_FAILED",
+      reason: "ambiguous_tmdb_find",
+    });
+    expect(await ctx.mergedInto()).toBeNull();
+    expect(await externalIds(ctx.testDb, ctx.mediaId)).toEqual([]);
+  });
+
+  test("a 年番 whose range starts in another year, or another work's title, stays separate (#241)", async () => {
+    // 2026's 年番3 named as starting at E53, which aired in 2025.
+    const wrongYear = await setupAnnual(
+      () => callTool("submit_tmdb_id", { nativeId: "tv:236534", season: 1, episodeStart: 53 }),
+      { title: "牧神记 年番3", year: 2026 },
+    );
+    await wrongYear.runJobs();
+    expect(await wrongYear.mergedInto()).toBeNull();
+
+    // A spin-off with its own title: the range fits, the identity does not.
+    const spinOff = await setupAnnual(
+      () => callTool("submit_tmdb_id", { nativeId: "tv:236534", season: 1, episodeStart: 53 }),
+      { title: "牧神记之延康变法" },
+    );
+    await spinOff.runJobs();
+    expect(await spinOff.mergedInto()).toBeNull();
+    expect(await externalIds(spinOff.testDb, spinOff.mediaId)).toEqual([]);
   });
 
   test("a rival series the same season placement reaches makes a per-season submission ambiguous (#225)", async () => {

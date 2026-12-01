@@ -211,6 +211,7 @@ export const reviewerServiceImpl: ServiceImpl<typeof internalProto.ReviewerServi
         actorUserId: reviewer.userId,
         reason: req.reason ?? null,
         targetSeason: req.targetSeason ?? null,
+        targetEpisodeStart: req.targetEpisodeStart ?? null,
         now: runtime.now(),
       });
 
@@ -278,6 +279,15 @@ export const reviewerServiceImpl: ServiceImpl<typeof internalProto.ReviewerServi
         toSeason: req.toSeason,
         actorUserId: reviewer.userId,
         reason: req.reason,
+        ...(req.episodeRange
+          ? {
+              episodeRange: {
+                episodeStart: req.episodeRange.episodeStart,
+                episodeEnd: req.episodeRange.episodeEnd ?? null,
+                targetEpisodeStart: req.episodeRange.targetEpisodeStart ?? null,
+              },
+            }
+          : {}),
         now: runtime.now(),
       });
 

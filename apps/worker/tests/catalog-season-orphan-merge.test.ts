@@ -1668,6 +1668,75 @@ describe("Change requests moved with a split-parts entry (#225)", () => {
   });
 });
 
+describe("Change requests moved with a 年番 numbered on in one season (#241)", () => {
+  const handles: TestDbHandle[] = [];
+  afterEach(async () => {
+    while (handles.length > 0) await handles.pop()?.cleanup();
+  });
+
+  test("a same-baseline 年番 merged onto season 1 from E53 shifts its pending requests too", async () => {
+    const testDb = await createTestDb();
+    handles.push(testDb);
+    const db = testDb.writeDb;
+    // The parent keeps the Douban baseline, one season of 115 numbered on across years.
+    const { parentId, orphanId, orphanDouban } = await seedDoubanParent(
+      db,
+      {
+        title: "牧神记",
+        year: 2024,
+        seasons: [{ season: 1, episodeCount: 115, airYear: 2024 }],
+        tmdb: "tv:236534",
+        douban: [],
+      },
+      { title: "牧神记 年番2", year: 2025, douban: "37449251", episodes: 52 },
+    );
+    const submitter = await ensureReviewAgentUser(db);
+    const youku = await insertChangeRequest(db, {
+      mediaId: orphanId,
+      submitterUserId: submitter,
+      status: "needs_review",
+      namespace: "youku",
+      nativeId: "year2feature",
+      targetExternalKey: "douban:37449251",
+      segments: [
+        { season: 1, episodeStart: 1, episodeEnd: 52, targetEpisodeStart: 1, baseline: "douban" },
+      ],
+      evidence: { gate: { conflicts: [] }, catalog: DOUBAN_CATALOG },
+    });
+
+    const result = await mergeMedia(db, {
+      sourceMediaId: orphanId,
+      targetMediaId: parentId,
+      actorUserId: null,
+      targetSeason: 1,
+      targetEpisodeStart: 53,
+      now: new Date("2026-12-01T11:00:00Z"),
+    });
+    expect(result).toMatchObject({ reassignedSeason: 1, migratedChangeRequestCount: 1 });
+    expect(await mergedSegments(db, orphanDouban)).toEqual([
+      { season: 1, episode_start: 53, episode_end: 104, baseline: "douban", needs_review: false },
+    ]);
+
+    const after = await readChangeRequest(db, youku);
+    expect(after.media_id).toBe(parentId);
+    expect(after.segments).toEqual([
+      {
+        season: 1,
+        episodeStart: 53,
+        episodeEnd: 104,
+        targetEpisodeStart: 1,
+        baseline: "douban",
+        nonLinear: false,
+        needsReview: false,
+      },
+    ]);
+    expect(after.status).toBe("pending_evidence");
+    expect(after.evidence).toMatchObject({
+      mediaMerge: { seasonReassigned: true, season: 1, episodeOffset: 52, evidenceRechecked: true },
+    });
+  });
+});
+
 describe("Platform collections covering part of a split-parts entry (#225)", () => {
   const handles: TestDbHandle[] = [];
   afterEach(async () => {
