@@ -1864,10 +1864,12 @@ function rebasedSourceBaseline(input: RebaseMigratedChangeRequestsInput): Baseli
   if (sourceBaseline !== "douban" && sourceBaseline !== "bangumi") return null;
   if (
     sourceBaseline === targetBaseline &&
-    (placement === null || (placement.season === 1 && placement.rule !== "split_episodes"))
+    (placement === null ||
+      (placement.season === 1 && placement.rule !== "split_episodes" && !placement.episodeOffset))
   ) {
     // Same baseline and the same season: the requests' coordinates are already the target's.
-    // Split parts still rewrite them: the season becomes whole and non-linear (#225).
+    // Split parts still rewrite them: the season becomes whole and non-linear (#225). So does an
+    // episode offset: a 年番's own 1–52 are the target's 53–104 (#241).
     return null;
   }
   return sourceBaseline;
