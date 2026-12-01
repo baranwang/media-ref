@@ -202,10 +202,12 @@ describe("MCP OAuth", () => {
       readKeyLimiter: createInMemoryRateLimiter({
         limit: options.readKeyLimit ?? 100,
         periodSeconds: 60,
+        now: () => clock.now,
       }),
       readIpLimiter: createInMemoryRateLimiter({
         limit: options.readIpLimit ?? 100,
         periodSeconds: 60,
+        now: () => clock.now,
       }),
       config: {
         baseUrl: TEST_BASE_URL,

@@ -6,7 +6,13 @@ import {
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
 import { afterEach, describe, expect, test } from "vite-plus/test";
 import { createApiApp, createInMemoryRateLimiter } from "../src/lib.ts";
-import { approveInCore, issueApiKeyRpc, signUpUser, TEST_BASE_URL } from "./rpc-helpers.ts";
+import {
+  approveInCore,
+  issueApiKeyRpc,
+  signUpUser,
+  stoppedClock,
+  TEST_BASE_URL,
+} from "./rpc-helpers.ts";
 
 const TEST_AUTH_SECRET = "test-secret-for-media-ref-mcp-integration-tests-0123456789abcdef";
 
@@ -114,8 +120,16 @@ describe("MCP server at /mcp", () => {
       dbWrite: testDb.writeDb,
       outbound,
       adapterRegistry: createAdapterRegistry(),
-      readKeyLimiter: createInMemoryRateLimiter({ limit: readKeyLimit, periodSeconds: 60 }),
-      readIpLimiter: createInMemoryRateLimiter({ limit: 100, periodSeconds: 60 }),
+      readKeyLimiter: createInMemoryRateLimiter({
+        limit: readKeyLimit,
+        periodSeconds: 60,
+        now: stoppedClock(),
+      }),
+      readIpLimiter: createInMemoryRateLimiter({
+        limit: 100,
+        periodSeconds: 60,
+        now: stoppedClock(),
+      }),
       config: {
         baseUrl: TEST_BASE_URL,
         authSecret: TEST_AUTH_SECRET,

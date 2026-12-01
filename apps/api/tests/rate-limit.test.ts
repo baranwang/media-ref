@@ -6,7 +6,7 @@ import {
   type ExternalHttpRequest,
 } from "@media-ref/core";
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
-import { afterEach, describe, expect, test } from "vite-plus/test";
+import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import worker from "../src/index.ts";
 import { createApiApp, createInMemoryRateLimiter } from "../src/lib.ts";
 import {
@@ -15,6 +15,7 @@ import {
   issueApiKeyRpc,
   mediaRef,
   signUpUser,
+  stoppedClock,
   TEST_BASE_URL,
   approveInCore,
 } from "./rpc-helpers.ts";
@@ -102,6 +103,7 @@ describe("API Worker rate limiting & submission quotas (#19)", () => {
   const handles: TestDbHandle[] = [];
 
   afterEach(async () => {
+    vi.useRealTimers();
     while (handles.length > 0) {
       const handle = handles.pop();
       if (handle) {
@@ -207,8 +209,16 @@ describe("API Worker rate limiting & submission quotas (#19)", () => {
       dbWrite: testDb.writeDb,
       outbound,
       adapterRegistry: createAdapterRegistry(),
-      readKeyLimiter: createInMemoryRateLimiter({ limit: 10, periodSeconds: 60 }),
-      readIpLimiter: createInMemoryRateLimiter({ limit: 3, periodSeconds: 60 }),
+      readKeyLimiter: createInMemoryRateLimiter({
+        limit: 10,
+        periodSeconds: 60,
+        now: stoppedClock(),
+      }),
+      readIpLimiter: createInMemoryRateLimiter({
+        limit: 3,
+        periodSeconds: 60,
+        now: stoppedClock(),
+      }),
       config: {
         baseUrl: TEST_BASE_URL,
         authSecret: TEST_AUTH_SECRET,
@@ -290,7 +300,7 @@ describe("API Worker rate limiting & submission quotas (#19)", () => {
       dbRead: testDb.readDb,
       dbWrite: testDb.writeDb,
       outbound: createFakeOutboundClient(),
-      config: { readIpLimit: 1 },
+      config: { readIpLimit: 1, now: stoppedClock() },
     });
     const rpc = (ip: string) =>
       createRpcClients(app, {
@@ -335,8 +345,16 @@ describe("API Worker rate limiting & submission quotas (#19)", () => {
     });
     const readKey = await issueApiKeyRpc(setupApp, user.cookie, { name: "Worker Read Key" });
 
-    const keyBinding = createInMemoryRateLimiter({ limit: 1, periodSeconds: 60 });
-    const ipBinding = createInMemoryRateLimiter({ limit: 10, periodSeconds: 60 });
+    const keyBinding = createInMemoryRateLimiter({
+      limit: 1,
+      periodSeconds: 60,
+      now: stoppedClock(),
+    });
+    const ipBinding = createInMemoryRateLimiter({
+      limit: 10,
+      periodSeconds: 60,
+      now: stoppedClock(),
+    });
 
     const pending: Promise<unknown>[] = [];
     const ctx = {
@@ -434,6 +452,10 @@ describe("API Worker rate limiting & submission quotas (#19)", () => {
       apiKey: readKey.key,
       headers: { "cf-connecting-ip": "203.0.113.88" },
     });
+
+    // The Worker builds its fallback limiters without a clock to inject: stop Date instead, so
+    // the three reads land in the same fixed window.
+    vi.useFakeTimers({ toFake: ["Date"] });
 
     expect(
       (await workerRpc.media.getMedia({ ref: mediaRef({ tmdb: { type: "tv", id: 95479 } }) }))
@@ -805,6 +827,8 @@ describe("API Worker rate limiting & submission quotas (#19)", () => {
         submitBaseHourlyLimit: 2,
         readKeyLimit: 2,
         readRetryAfterSeconds: 15,
+        // Stopped clock: the three reads land in the same read-limit window.
+        now: stoppedClock(),
       },
     });
 

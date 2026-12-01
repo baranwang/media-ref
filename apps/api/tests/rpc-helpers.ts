@@ -32,6 +32,16 @@ export function mediaRef(input: MediaRef | proto.MediaRef | string): proto.Media
 
 export const TEST_BASE_URL = "https://api.mediaref.org";
 
+/**
+ * A clock stopped at the moment it is made. The in-memory read limiters use fixed windows, so a
+ * test that counts requests against one needs a stopped clock: otherwise two requests can fall
+ * on either side of a window boundary and the count resets.
+ */
+export function stoppedClock(): () => Date {
+  const at = Date.now();
+  return () => new Date(at);
+}
+
 export function extractCookieHeader(response: Response): string {
   const setCookies = response.headers.getSetCookie();
   return setCookies

@@ -4,7 +4,13 @@ import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
 import { afterEach, describe, expect, test } from "vite-plus/test";
 import { createApiApp } from "../src/lib.ts";
 import { INTERNAL_VISITOR_IP_HEADER } from "../src/app.ts";
-import { createRpcClients, expectRpcError, mediaRef, TEST_BASE_URL } from "./rpc-helpers.ts";
+import {
+  createRpcClients,
+  expectRpcError,
+  mediaRef,
+  stoppedClock,
+  TEST_BASE_URL,
+} from "./rpc-helpers.ts";
 
 const TEST_AUTH_SECRET = "test-internal-read-secret-6b2f-1c7e-9a44-0d3b-5e8f-12ab34cd56ef";
 
@@ -27,7 +33,13 @@ describe("internal (service-binding) public reads", () => {
       dbRead: testDb.readDb,
       dbWrite: testDb.writeDb,
       outbound: createFakeOutboundClient(),
-      config: { baseUrl: TEST_BASE_URL, authSecret: TEST_AUTH_SECRET, readIpLimit: 1 },
+      // Stopped clock: both requests of a visitor land in the same read-limit window.
+      config: {
+        baseUrl: TEST_BASE_URL,
+        authSecret: TEST_AUTH_SECRET,
+        readIpLimit: 1,
+        now: stoppedClock(),
+      },
     });
     return Object.assign(app, { testDb });
   }
