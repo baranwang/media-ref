@@ -374,6 +374,7 @@ export {
   type AutoMergeCompatibilityOptions,
   type AutoMergeCompatibilityResult,
   type AutoMergeEligibilityResult,
+  type CatalogEntryRange,
   type CatalogEntrySeasonPlacement,
   type CatalogEntrySeasonRule,
   type MergeCandidateAssociation,

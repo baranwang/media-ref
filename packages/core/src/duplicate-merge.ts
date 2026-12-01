@@ -19,6 +19,7 @@ import {
   loadMediaMergeCandidateSnapshotInTx,
   resolveCanonicalMediaIdInTx,
   verifyAutoMergeEligibilityInTx,
+  type CatalogEntryRange,
   type MergeCandidateMediaSnapshot,
 } from "./duplicate-merge-policy.ts";
 import { fulfillCoveredCatalogDemandsInTx } from "./demands.ts";
@@ -39,6 +40,8 @@ export interface VerifyAndAutoMergeDuplicateInput {
   reason: string;
   extraTitlesByMediaId?: ReadonlyMap<string, readonly (string | null | undefined)[]>;
   acquireMergeLocks?: boolean;
+  /** A per-season entry's episode range in the other media's season, verified upstream (#241). */
+  catalogEntryPlacement?: CatalogEntryRange | null;
   now?: Date;
 }
 
@@ -113,6 +116,7 @@ export async function verifyAndAutoMergeDuplicateMediaInTx(
     mediaIdB: input.mediaIdB,
     extraTitlesByMediaId: input.extraTitlesByMediaId,
     acquireMergeLocks: input.acquireMergeLocks,
+    catalogEntryPlacement: input.catalogEntryPlacement ?? null,
   });
 
   if (!eligibility.eligible) {
@@ -137,6 +141,12 @@ export async function verifyAndAutoMergeDuplicateMediaInTx(
     targetMediaId: eligibility.targetMediaId,
     actorUserId: input.actorUserId,
     reason: input.reason,
+    ...(eligibility.catalogEntryRange
+      ? {
+          targetSeason: eligibility.catalogEntryRange.season,
+          targetEpisodeStart: eligibility.catalogEntryRange.firstEpisode,
+        }
+      : {}),
     now,
   });
 
@@ -556,6 +566,23 @@ function parseConflict(row: AlertRow) {
   } else {
     return null;
   }
+  // Exploration's verified episode range for a 年番 (#241); a malformed one is ignored, so the
+  // retry places the entry by the automatic rules, as before.
+  const range = d.catalogEntryPlacement as Record<string, unknown> | undefined;
+  const catalogEntryPlacement =
+    range &&
+    typeof range === "object" &&
+    range.mediaId === row.media_id &&
+    Number.isInteger(range.season) &&
+    (range.season as number) > 0 &&
+    Number.isInteger(range.firstEpisode) &&
+    (range.firstEpisode as number) > 1
+      ? {
+          mediaId: row.media_id,
+          season: range.season as number,
+          firstEpisode: range.firstEpisode as number,
+        }
+      : null;
   return {
     row,
     mediaId: row.media_id,
@@ -564,6 +591,7 @@ function parseConflict(row: AlertRow) {
     nativeId: d.nativeId,
     imdb,
     anchor,
+    catalogEntryPlacement,
   };
 }
 
@@ -686,6 +714,7 @@ async function recheckConflict(
     db,
     {
       ...input,
+      catalogEntryPlacement: c.catalogEntryPlacement,
       // A title-matched claimant gets the entry's titles, as in exploration; the holder needs its own.
       extraTitlesByMediaId: new Map([
         [
