@@ -2459,18 +2459,23 @@ function createTmdbLookup(
     );
     if ("reason" in match) return match;
     const byTitle = match.matchedBy === "title";
+    let seasonPlaced = placedSeason;
     if (byTitle) {
       // A hit found but not yet inspected is inspected now, so it is judged as a rival (#271).
       await inspectUncheckedCandidates(budget);
-      if (truncated && !(await isPlacedSeasonOfConfirmedParent(candidate)))
-        return { reason: "incomplete_tmdb_search" };
+      if (truncated) {
+        if (!(await isPlacedSeasonOfConfirmedParent(candidate)))
+          return { reason: "incomplete_tmdb_search" };
+        // The submission now rests on its season placement, so rivals are judged on theirs too.
+        seasonPlaced = true;
+      }
     }
     for (const [key, other] of candidates) {
       if (byTitle && other === undefined) return { reason: "incomplete_tmdb_search" };
       if (!other || key === candidate.externalIds.tmdb) continue;
       // A rival the same placement rules reach has the same evidence the submission relied on.
       const rivalRange = entryRange !== null && (await couldHoldEntryRange(other, budget.signal));
-      const rivalPlaced = (placedSeason && countPlacesEntry(other)) || rivalRange;
+      const rivalPlaced = (seasonPlaced && countPlacesEntry(other)) || rivalRange;
       const rival = evaluateTmdbIdentityMatch(
         ctx.media,
         source,

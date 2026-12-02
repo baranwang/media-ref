@@ -2648,13 +2648,23 @@ describe("catalog-group exploration", () => {
     fillers?: number;
     /** Another series also titled 老友记 / Friends, listed last, with a 1996 season of 25 episodes. */
     remake?: boolean;
+    /**
+     * Another series sharing only the title 老友记, listed last, whose 1996 S3 lists the 25
+     * episodes as 50 parts.
+     */
+    splitRival?: boolean;
   }) {
     const entry = options.entry ?? { year: 1996, episodes: 25 };
     const toolReplies: unknown[] = [];
-    const series = (id: number, seasons: Array<[number, number, number]>, first: string) => ({
+    const series = (
+      id: number,
+      seasons: Array<[number, number, number]>,
+      first: string,
+      originalName = "Friends",
+    ) => ({
       id,
       name: "老友记",
-      original_name: "Friends",
+      original_name: originalName,
       first_air_date: first,
       seasons: seasons.map(([season, count, year]) => ({
         season_number: season,
@@ -2673,7 +2683,22 @@ describe("catalog-group exploration", () => {
     }));
     const friends = series(1668, FRIENDS_SEASONS, "1994-09-22");
     const remake = series(311_871, [[1, 25, 1996]], "1996-01-05");
-    const hits = [...fillers, friends, ...(options.remake ? [remake] : [])];
+    const splitRival = series(
+      311_872,
+      [
+        [1, 20, 1994],
+        [2, 20, 1995],
+        [3, 50, 1996],
+      ],
+      "1994-03-01",
+      "Amici",
+    );
+    const hits = [
+      ...fillers,
+      friends,
+      ...(options.remake ? [remake] : []),
+      ...(options.splitRival ? [splitRival] : []),
+    ];
     const ctx = await setup({
       baseline: "douban",
       type: "tv",
@@ -2820,6 +2845,25 @@ describe("catalog-group exploration", () => {
       truncated: true,
       fillers: 6,
       remake: true,
+    });
+
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({
+      ok: false,
+      error: "IDENTITY_CHECK_FAILED",
+      reason: "ambiguous_tmdb_find",
+    });
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+    expect(await mergedInto()).toBeNull();
+  });
+
+  test("a returned series whose same season holds the entry in parts stays ambiguous under the parent waiver (#271)", async () => {
+    // One shared title and no shared credits: only its split S3 makes it a rival, as it does for
+    // a submission that names the season.
+    const { testDb, mediaId, toolReplies, mergedInto, runJobs } = await setupFriendsSeason({
+      parent: true,
+      truncated: true,
+      splitRival: true,
     });
 
     expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
