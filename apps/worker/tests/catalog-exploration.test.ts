@@ -1522,7 +1522,7 @@ describe("catalog-group exploration", () => {
       expect(outbound.modelRequests).toHaveLength(2);
       expect(
         outbound.httpRequests.filter((r) => /\/movie\/\d+$/.test(new URL(r.url).pathname)),
-      ).toHaveLength(Math.min(count, 5));
+      ).toHaveLength(count);
     },
   );
 
@@ -2621,6 +2621,215 @@ describe("catalog-group exploration", () => {
       reason: "insufficient_identity_evidence",
     });
     expect(await externalIds(testDb, mediaId)).toEqual([]);
+  });
+
+  // #271: 老友记 第三季 (Douban 3286531, 1996, 25 集) is Friends (tv:1668) S3. A search for 「老友记」
+  // or 「Friends」 has hundreds of results, so it is always cut short.
+  const FRIENDS_SEASONS: Array<[number, number, number]> = [
+    [1, 24, 1994],
+    [2, 24, 1995],
+    [3, 25, 1996],
+    [4, 24, 1997],
+    [5, 24, 1998],
+    [6, 25, 1999],
+    [7, 24, 2000],
+    [8, 24, 2001],
+    [9, 24, 2002],
+    [10, 18, 2003],
+  ];
+  async function setupFriendsSeason(options: {
+    /** The entry's own season: 老友记 第三季 aired 1996 with 25 episodes. */
+    entry?: { year: number; episodes: number };
+    /** A media already holds tv:1668, confirmed. */
+    parent?: boolean;
+    /** TMDB reports more results than the search returned. */
+    truncated?: boolean;
+    /** Unrelated hits listed before Friends, past the up-front detail fetches. */
+    fillers?: number;
+    /** Another series also titled 老友记 / Friends, listed last, with a 1996 season of 25 episodes. */
+    remake?: boolean;
+  }) {
+    const entry = options.entry ?? { year: 1996, episodes: 25 };
+    const toolReplies: unknown[] = [];
+    const series = (id: number, seasons: Array<[number, number, number]>, first: string) => ({
+      id,
+      name: "老友记",
+      original_name: "Friends",
+      first_air_date: first,
+      seasons: seasons.map(([season, count, year]) => ({
+        season_number: season,
+        episode_count: count,
+        air_date: `${year}-09-22`,
+      })),
+      external_ids: {},
+    });
+    const fillers = Array.from({ length: options.fillers ?? 0 }, (_, i) => ({
+      id: 900_000 + i,
+      name: `老友记之外 ${i}`,
+      original_name: `Not Friends ${i}`,
+      first_air_date: "2015-01-01",
+      seasons: [{ season_number: 1, episode_count: 10, air_date: "2015-01-01" }],
+      external_ids: {},
+    }));
+    const friends = series(1668, FRIENDS_SEASONS, "1994-09-22");
+    const remake = series(311_871, [[1, 25, 1996]], "1996-01-05");
+    const hits = [...fillers, friends, ...(options.remake ? [remake] : [])];
+    const ctx = await setup({
+      baseline: "douban",
+      type: "tv",
+      title: "老友记 第三季",
+      originalTitle: "Friends Season 3",
+      year: entry.year,
+      seasons: [{ season: 1, episodeCount: entry.episodes, airYear: entry.year }],
+      externalIds: [],
+      doubanAssociation: "3286531",
+      explorationAgent: { maxDurationMs: 10 * 60_000, clockMs: () => T0.getTime() },
+      extraHttpStub(request) {
+        const url = new URL(request.url);
+        if (url.hostname === "frodo.douban.com" && url.pathname.endsWith("/subject/3286531")) {
+          return json(request.url, {
+            title: "老友记 第三季",
+            original_title: "Friends Season 3",
+            year: String(entry.year),
+            episodes_count: entry.episodes,
+            is_tv: true,
+            subtype: "tv",
+          });
+        }
+        if (request.namespace === "tmdb" && url.pathname.endsWith("/search/tv")) {
+          return json(request.url, {
+            results: hits.map(({ id, name, original_name, first_air_date }) => ({
+              id,
+              name,
+              original_name,
+              first_air_date,
+            })),
+            total_pages: options.truncated ? 12 : 1,
+            total_results: options.truncated ? 231 : hits.length,
+          });
+        }
+        const hit = hits.find((h) => url.pathname.endsWith(`/tv/${h.id}`));
+        return hit ? json(request.url, hit) : null;
+      },
+      invokeModel(request) {
+        const last = request.messages.at(-1);
+        if (last?.role === "tool") {
+          toolReplies.push(JSON.parse(last.content));
+          return callTool("mark_not_found", { reason: "rejected" });
+        }
+        return callTool("submit_tmdb_id", { nativeId: "tv:1668", season: 3 });
+      },
+    });
+    let parentId: string | null = null;
+    if (options.parent) {
+      const parent = await ctx.testDb.writeDb
+        .insertInto("media")
+        .values({
+          type: "tv",
+          baseline: "tmdb",
+          title: "老友记",
+          original_title: "Friends",
+          year: 1994,
+          seasons: JSON.stringify(
+            FRIENDS_SEASONS.map(([season, episodeCount, airYear]) => ({
+              season,
+              episodeCount,
+              airYear,
+            })),
+          ),
+        })
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      await ctx.testDb.writeDb
+        .insertInto("associations")
+        .values({
+          media_id: parent.id,
+          namespace: "tmdb",
+          native_id: "tv:1668",
+          status: "confirmed",
+          is_external_id: true,
+          source: "sync",
+        })
+        .execute();
+      parentId = parent.id;
+    }
+    const mergedInto = async () =>
+      (
+        await ctx.testDb.readDb
+          .selectFrom("media")
+          .select("merged_into_media_id")
+          .where("id", "=", ctx.mediaId)
+          .executeTakeFirstOrThrow()
+      ).merged_into_media_id;
+    return { ...ctx, parentId, toolReplies, mergedInto };
+  }
+
+  test("a cut-short search does not block a season placed on its parent's confirmed TMDB series (#271)", async () => {
+    const { mediaId, outbound, parentId, mergedInto, runJobs } = await setupFriendsSeason({
+      parent: true,
+      truncated: true,
+    });
+
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(outbound.modelRequests).toHaveLength(0);
+    expect(await mergedInto()).toBe(parentId);
+    expect(mediaId).not.toBe(parentId);
+  });
+
+  test("a cut-short search still blocks a title match no parent confirms (#271)", async () => {
+    const { testDb, mediaId, toolReplies, runJobs } = await setupFriendsSeason({
+      truncated: true,
+    });
+
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({
+      ok: false,
+      error: "IDENTITY_CHECK_FAILED",
+      reason: "incomplete_tmdb_search",
+    });
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+  });
+
+  test("a cut-short search still blocks a season whose title names another placed season (#271)", async () => {
+    // 1997 with 24 episodes places on S4, not the S3 the title names.
+    const { testDb, mediaId, mergedInto, runJobs } = await setupFriendsSeason({
+      parent: true,
+      truncated: true,
+      entry: { year: 1997, episodes: 24 },
+    });
+
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+    expect(await mergedInto()).toBeNull();
+  });
+
+  test("hits past the up-front detail fetches are inspected before a title match is submitted (#271)", async () => {
+    const { testDb, mediaId, toolReplies, runJobs } = await setupFriendsSeason({ fillers: 6 });
+
+    // The agent's submission of the seventh hit is accepted, not refused as an incomplete search.
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies).toEqual([]);
+    expect(await externalIds(testDb, mediaId)).toEqual([
+      { namespace: "tmdb", native_id: "tv:1668", source: "agent" },
+    ]);
+  });
+
+  test("a same-title series with the same season, found past the up-front fetches, stays ambiguous (#271)", async () => {
+    const { testDb, mediaId, toolReplies, mergedInto, runJobs } = await setupFriendsSeason({
+      parent: true,
+      truncated: true,
+      fillers: 6,
+      remake: true,
+    });
+
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({
+      ok: false,
+      error: "IDENTITY_CHECK_FAILED",
+      reason: "ambiguous_tmdb_find",
+    });
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+    expect(await mergedInto()).toBeNull();
   });
 
   test("approving the Douban request while TMDB is still missing reopens the demand to retry TMDB", async () => {

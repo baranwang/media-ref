@@ -78,7 +78,11 @@ import {
   verifyAndAutoMergeDuplicateMedia,
   verifyAndAutoMergeDuplicateMediaInTx,
 } from "./duplicate-merge.ts";
-import { placeCatalogEntrySeason, resolveCanonicalMediaIdInTx } from "./duplicate-merge-policy.ts";
+import {
+  placeCatalogEntrySeason,
+  resolveCanonicalMediaIdInTx,
+  titleSeasonNumber,
+} from "./duplicate-merge-policy.ts";
 import { ANNUAL_PART_SUFFIX } from "./annual-part.ts";
 import { parseCatalogTargetKey } from "./catalog-gateway.ts";
 import { loadCatalogEvidenceForMedia } from "./invalidation.ts";
@@ -2399,6 +2403,45 @@ function createTmdbLookup(
     }
     return false;
   };
+  const inspectUncheckedCandidates = async (budget: SessionBudget) => {
+    const unchecked = [...candidates].filter(([, detail]) => detail === undefined);
+    for (let i = 0; i < unchecked.length; i += 5) {
+      await Promise.all(
+        unchecked.slice(i, i + 5).map(([key]) => {
+          const ref = parseTmdbNativeId(key)!;
+          return tmdb.fetchIdentityDetails(ref.type, ref.id, budget.signal);
+        }),
+      );
+    }
+  };
+  /**
+   * Whether `candidate` is another media's confirmed TMDB ID (the parent series) and this
+   * per-season entry lands on the season its title names, by air year and episode count. A search
+   * cut short could hide a same-title show, but not one that is also linked to the parent and
+   * holds that season: the parent's own link tells the series apart (老友记 第三季 → tv:1668 S3,
+   * #271). Rivals the search did return are still judged below.
+   */
+  const isPlacedSeasonOfConfirmedParent = async (candidate: TmdbIdentityDetails) => {
+    const tmdbId = candidate.externalIds.tmdb;
+    if (ctx.media.type !== "tv" || !tmdbId || !countPlacesEntry(candidate)) return false;
+    const named =
+      titleSeasonNumber(ctx.media.snapshot.title) ??
+      titleSeasonNumber(ctx.media.snapshot.originalTitle);
+    if (named === null || placeEntrySeason(candidate)?.season !== named) return false;
+    const parent = await ctx.db
+      .selectFrom("associations")
+      .innerJoin("media", "media.id", "associations.media_id")
+      .select("media.id")
+      .where("associations.is_external_id", "=", true)
+      .where("associations.namespace", "=", "tmdb")
+      .where("associations.native_id", "=", tmdbId)
+      .where("associations.status", "=", "confirmed")
+      .where("associations.media_id", "!=", ctx.media.id)
+      .where("media.merged_into_media_id", "is", null)
+      .where("media.type", "=", ctx.media.type)
+      .executeTakeFirst();
+    return parent !== undefined;
+  };
   const submit = async (
     candidate: TmdbIdentityDetails,
     budget = taskBudget,
@@ -2416,7 +2459,12 @@ function createTmdbLookup(
     );
     if ("reason" in match) return match;
     const byTitle = match.matchedBy === "title";
-    if (byTitle && truncated) return { reason: "incomplete_tmdb_search" };
+    if (byTitle) {
+      // A hit found but not yet inspected is inspected now, so it is judged as a rival (#271).
+      await inspectUncheckedCandidates(budget);
+      if (truncated && !(await isPlacedSeasonOfConfirmedParent(candidate)))
+        return { reason: "incomplete_tmdb_search" };
+    }
     for (const [key, other] of candidates) {
       if (byTitle && other === undefined) return { reason: "incomplete_tmdb_search" };
       if (!other || key === candidate.externalIds.tmdb) continue;
@@ -2817,7 +2865,7 @@ async function exploreTmdbExternalId(
         await lookup.tmdb.search(query, { type: ctx.media.type });
     }
 
-    // Bound detail requests; unchecked hits remain visible to the same gate in the model session.
+    // Inspect the first hits up front; a title match inspects the rest before it is submitted.
     const unchecked = [...lookup.candidates].filter(([, detail]) => detail === undefined);
     for (const [key] of unchecked.slice(0, 5)) {
       const ref = parseTmdbNativeId(key)!;
