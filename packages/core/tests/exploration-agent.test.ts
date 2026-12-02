@@ -1097,6 +1097,50 @@ describe("season coverage of a Douban-counted whole season on a TMDB catalog (#2
     expect(check(unnamed)).toBeNull();
     expect(check(unnamed.slice(0, 80))).toBe("season_finale_unverified");
   });
+
+  test("an episode added after the count was taken is not left to the count", () => {
+    // The snapshot counts 10; the live list the review fetched has 11, none naming an
+    // installment. The collection holds 第1–10期, which no longer ends the season.
+    const dates = Array.from({ length: 11 }, (_, i) =>
+      new Date(Date.UTC(2026, 5, 27 + i * 7)).toISOString().slice(0, 10),
+    );
+    const info: CollectionInfo = {
+      namespace: "tencent",
+      canonicalId: "mzc1",
+      title: "某综艺",
+      year: 2026,
+      mediaType: "tv",
+      featureEpisodeCount: 10,
+      featureEpisodes: dates.slice(0, 10).map((airDate, i) => ({
+        index: i + 1,
+        title: `第${i + 1}期`,
+        longTitle: `第${i + 1}期：节目`,
+        airDate,
+      })),
+    };
+    const check = (listed: number) =>
+      seasonCoverageConflict(
+        {
+          namespace: "tmdb",
+          canonicalId: "tv:1",
+          title: "某综艺",
+          year: 2026,
+          mediaType: "tv",
+          externalIds: {},
+          seasons: [{ season: 1, episodeCount: 10, airYear: 2026 }],
+          seasonEpisodes: {
+            1: dates
+              .slice(0, listed)
+              .map((airDate, i) => ({ episode: i + 1, title: `旅程 ${i + 1} 站`, airDate })),
+          },
+          reviewedSeasons: [1],
+        },
+        info,
+        wholeSeason(1),
+      )?.code ?? null;
+    expect(check(10)).toBeNull();
+    expect(check(11)).toBe("season_finale_unverified");
+  });
 });
 
 describe("get_catalog_season stillAiring", () => {

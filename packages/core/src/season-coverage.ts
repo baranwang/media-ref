@@ -382,17 +382,18 @@ function installmentsReachFinale(
 
 /**
  * Whether the catalog's whole episode list leaves the season's final installment unnamed, so only
- * the count says where the season ends: every episode 1..count was fetched (a partial window can
- * hide a later 第102期), its last regular episode names no installment (第一回 …, a closing 特辑),
- * and none names one past the count. Otherwise the list alone decides whether a collection
- * reaches the finale.
+ * the count says where the season ends: the fetched episodes are exactly 1..count (a partial window
+ * can hide a later 第102期, and an episode added after the count was taken moves the end), its
+ * last regular episode names no installment (第一回 …, a closing 特辑), and none names one past the
+ * count. Otherwise the list alone decides whether a collection reaches the finale.
  */
 function listLeavesFinaleUnnamed(
   episodes: readonly SeasonEpisode[],
   scope: CoverageScope,
 ): boolean {
   const fetched = new Set(episodes.map((ep) => ep.episode));
-  if (scope.count <= 0) return false;
+  // Exactly 1..count: an episode past the count (TMDB added one after the snapshot) moves the end.
+  if (scope.count <= 0 || fetched.size !== scope.count) return false;
   for (let episode = 1; episode <= scope.count; episode++) {
     if (!fetched.has(episode)) return false;
   }
