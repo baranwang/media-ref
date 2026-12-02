@@ -28,7 +28,7 @@ import {
 import { enqueueJob, type JobExecutionOutcome, type JobHandler } from "./jobs.ts";
 import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
 import { extractCollectionDisplay, isUuid, resolveCanonicalMediaById } from "./media-service.ts";
-import { withUnairedSeasons } from "./season-coverage.ts";
+import { withSegmentSeasonEpisodes, withUnairedSeasons } from "./season-coverage.ts";
 import { createTmdbGateway, type TmdbGateway, type TmdbGatewayConfig } from "./tmdb.ts";
 
 export const INVALIDATION_RECHECK_JOB_TYPE = "invalidation_recheck";
@@ -326,6 +326,57 @@ export interface InvalidationRecheckJobOptions {
   /** Tells a season that has not premiered, so its empty collection is rechecked as approved. */
   tmdbConfig?: TmdbGatewayConfig;
   tmdbGateway?: TmdbGateway;
+}
+
+/**
+ * Step 1 conflicts the review agent may approve over, by the collection fields each one is about.
+ * Such a conflict, once approved, stays approved on a recheck while those fields read as they did
+ * at review and the gate still reports the same code: the rerun gate re-derives an exception such
+ * as media_type_single_episode from fresh data, so a changed collection loses it (#270).
+ */
+const REVIEWED_CONFLICT_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  title_mismatch: ["title", "originalTitle"],
+  year_mismatch: ["year"],
+  media_type_genre_channel: ["mediaType", "featureEpisodeCount"],
+  media_type_single_episode: ["mediaType", "featureEpisodeCount"],
+};
+
+/**
+ * The Step 1 conflict codes the review agent approved the association's current revision over,
+ * whose collection fields still read as they did then; empty when the revision came another way.
+ */
+async function reviewedConflictCodes(
+  db: Db,
+  revisionId: string | null,
+  collection: Record<string, unknown>,
+): Promise<Set<string>> {
+  const codes = new Set<string>();
+  if (!revisionId) return codes;
+  const row = await db
+    .selectFrom("association_revisions")
+    .innerJoin("change_requests", "change_requests.id", "association_revisions.change_request_id")
+    .select(["change_requests.evidence", "change_requests.status"])
+    .where("association_revisions.id", "=", revisionId)
+    .executeTakeFirst();
+  if (!row || row.status !== "approved") return codes;
+  const evidence = parseJsonObject(row.evidence);
+  type Review = { verdict?: unknown; reasons?: Array<{ code?: unknown }> } | undefined;
+  // A later keep verdict replaces reviewAgent and leaves the approval it kept as approvedReview.
+  const latest = evidence.reviewAgent as Review;
+  const review = latest?.verdict === "approve" ? latest : (evidence.approvedReview as Review);
+  if (review?.verdict !== "approve") return codes;
+  const explained = new Set((review.reasons ?? []).map((r) => r.code));
+  const gate = evidence.gate as { conflicts?: Array<{ code?: unknown }> } | undefined;
+  const recorded = (evidence.collection ?? {}) as Record<string, unknown>;
+  for (const conflict of gate?.conflicts ?? []) {
+    const code = conflict.code;
+    if (typeof code !== "string" || !explained.has(code)) continue;
+    const fields = REVIEWED_CONFLICT_FIELDS[code];
+    if (fields?.every((field) => (recorded[field] ?? null) === (collection[field] ?? null))) {
+      codes.add(code);
+    }
+  }
+  return codes;
 }
 
 function parseJsonObject(raw: unknown): JsonObject {
@@ -981,7 +1032,33 @@ export function createInvalidationRecheckJobHandler(
       needsReview: Boolean(seg.needs_review),
     }));
 
-    const step1 = evaluateEvidenceGateStep1(catalogEvidence, collectionResult.info, { segments });
+    // A movie mapped into a tv catalog may be one episode filed as a film: fetch the mapped season's
+    // runtimes, as the evidence job did, so the gate can re-derive that exception (#270).
+    const gateCatalog =
+      collectionResult.info.mediaType === "movie" &&
+      catalogEvidence.mediaType === "tv" &&
+      segments.length > 0
+        ? await withSegmentSeasonEpisodes(
+            options.tmdbGateway ?? createTmdbGateway(ctx.outbound, options.tmdbConfig),
+            catalogEvidence,
+            segments,
+          )
+        : catalogEvidence;
+    const rerun = evaluateEvidenceGateStep1(gateCatalog, collectionResult.info, { segments });
+    // Conflicts the review agent approved this revision over stay approved while their evidence holds.
+    const reviewed =
+      rerun.decision === "pass"
+        ? new Set<string>()
+        : await reviewedConflictCodes(
+            ctx.db,
+            association.current_revision_id,
+            collectionResult.info as unknown as Record<string, unknown>,
+          );
+    const unreviewed = rerun.conflicts.filter((c) => !reviewed.has(c.code));
+    const step1: typeof rerun =
+      rerun.decision !== "pass" && unreviewed.length === 0
+        ? { ...rerun, decision: "pass", conflicts: [], reasons: [] }
+        : { ...rerun, conflicts: unreviewed, reasons: unreviewed.map((c) => c.message) };
     // With segments the episode count is checked against them in Step 2; only that part reruns here,
     // so a collection that lost the positions its segments claim is still caught. An empty one of a
     // season not yet premiered stays approved, as the evidence job approved it.

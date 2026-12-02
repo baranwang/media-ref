@@ -140,6 +140,35 @@ export async function fetchSegmentEpisodeEvidence(
 }
 
 /**
+ * Fetches the seasons a movie collection's segments map into a tv catalog, so the gate can compare
+ * the platform entry with the episode's runtime (#270). A failed fetch adds nothing: the gate then
+ * falls back to the season's episode count.
+ */
+export async function withSegmentSeasonEpisodes(
+  gateway: TmdbGateway,
+  catalog: CatalogEvidence,
+  segments: readonly SegmentInput[],
+): Promise<CatalogEvidence> {
+  const tmdbId = catalog.namespace === "tmdb" && catalog.canonicalId.match(/^tv:(\d+)$/)?.[1];
+  if (!tmdbId) return catalog;
+  const seasonEpisodes: Record<number, readonly SeasonEpisode[]> = { ...catalog.seasonEpisodes };
+  let added = false;
+  for (const season of new Set(segments.map((s) => s.season))) {
+    if (seasonEpisodes[season]) continue;
+    try {
+      const episodes = await gateway.fetchSeasonEpisodes(tmdbId, season);
+      if (episodes) {
+        seasonEpisodes[season] = episodes;
+        added = true;
+      }
+    } catch {
+      // No runtime to compare: the gate falls back to the season's episode count.
+    }
+  }
+  return added ? { ...catalog, seasonEpisodes } : catalog;
+}
+
+/**
  * Notes which seasons of open-ended linear segments have not premiered at `now`, so the gate lets a
  * collection with no episodes yet cover them. A failed fetch notes nothing: an outage is not proof.
  */

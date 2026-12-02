@@ -2051,3 +2051,265 @@ describe("Evidence Gate: a film in a genre channel (#227)", () => {
     ).toBe("matched");
   });
 });
+
+describe("Evidence Gate: one episode the platform files as a movie (#270)", () => {
+  type SegmentOverrides = Partial<{
+    season: number;
+    episodeStart: number;
+    episodeEnd: number | null;
+    targetEpisodeStart: number;
+    nonLinear: boolean;
+  }>;
+  const segment = (baseline: "tmdb" | "douban", overrides: SegmentOverrides = {}) => ({
+    season: 1,
+    episodeStart: 1,
+    episodeEnd: 1 as number | null,
+    targetEpisodeStart: 1,
+    baseline,
+    nonLinear: false,
+    needsReview: false,
+    ...overrides,
+  });
+
+  // 奥特胜利格斗: TMDB tv:214842 S1 holds one 38-minute episode; Bilibili ss45178 files it as a
+  // movie with one 2293-second entry.
+  const victoryFight = (overrides: Partial<CatalogEvidence> = {}): CatalogEvidence => ({
+    namespace: "tmdb",
+    canonicalId: "tv:214842",
+    mediaType: "tv",
+    title: "奥特胜利格斗",
+    originalTitle: "ウルトラファイトビクトリー",
+    year: 2015,
+    seasons: [{ season: 1, episodeCount: 1, airYear: 2015 }],
+    seasonEpisodes: {
+      1: [{ episode: 1, title: "完整版", airDate: "2015-03-31", runtimeMinutes: 38 }],
+    },
+    externalIds: { tmdb: "tv:214842" },
+    ...overrides,
+  });
+  const victoryFightMovie = (overrides: Partial<CollectionInfo> = {}): CollectionInfo => ({
+    namespace: "bilibili",
+    canonicalId: "ss45178",
+    title: "奥特格斗 维克特利",
+    year: 2015,
+    mediaType: "movie",
+    featureEpisodeCount: 1,
+    featureEpisodes: [{ index: 1, title: "全片", durationSeconds: 2293 }],
+    ...overrides,
+  });
+
+  // 交响情人梦之欧洲特别篇: Douban 3006302 lists 2 episodes (two nights) and no runtimes; Tencent
+  // sm1ny0xlcf1h5vu files the first night as a movie, one 6726-second entry.
+  const nodameEurope = (overrides: Partial<CatalogEvidence> = {}): CatalogEvidence => ({
+    namespace: "douban",
+    canonicalId: "3006302",
+    mediaType: "tv",
+    title: "交响情人梦之欧洲特别篇",
+    originalTitle: "のだめカンタービレ in ヨーロッパ",
+    year: 2008,
+    seasons: [{ season: 1, episodeCount: 2, airYear: 2008 }],
+    seasonsWithoutEpisodeList: [1],
+    episodeCount: 2,
+    externalIds: {},
+    ...overrides,
+  });
+  const nodameFirstNight = (overrides: Partial<CollectionInfo> = {}): CollectionInfo => ({
+    namespace: "tencent",
+    canonicalId: "sm1ny0xlcf1h5vu",
+    title: "交响情人梦之欧洲特别篇（上篇）",
+    year: 2008,
+    mediaType: "movie",
+    featureEpisodeCount: 1,
+    featureEpisodes: [{ index: 1, title: "交响情人梦之欧洲特别篇（上篇）", durationSeconds: 6726 }],
+    ...overrides,
+  });
+
+  // The media type conflicts only: the platform titles (「奥特格斗 维克特利」, 「（上篇）」) leave a
+  // title_mismatch the review agent may explain anyway.
+  const codes = (
+    catalog: CatalogEvidence,
+    collection: CollectionInfo,
+    segments: ReturnType<typeof segment>[],
+  ) =>
+    evaluateEvidenceGateStep1(catalog, collection, { segments })
+      .conflicts.filter((c) => c.field === "mediaType")
+      .map((c) => c.code);
+
+  test("奥特胜利格斗: one entry of the only episode's 38 minutes is a conflict the review agent may weigh", () => {
+    expect(codes(victoryFight(), victoryFightMovie(), [segment("tmdb")])).toEqual([
+      "media_type_single_episode",
+    ]);
+    // Mapped as the whole one-episode season, it is still that one episode.
+    expect(
+      codes(victoryFight(), victoryFightMovie(), [segment("tmdb", { episodeEnd: null })]),
+    ).toEqual(["media_type_single_episode"]);
+    // Without episode runtimes, a one-episode season stands in for them.
+    expect(
+      codes(victoryFight({ seasonEpisodes: undefined }), victoryFightMovie(), [segment("tmdb")]),
+    ).toEqual(["media_type_single_episode"]);
+  });
+
+  test("交响情人梦之欧洲特别篇: one night of a two-episode Douban season", () => {
+    expect(codes(nodameEurope(), nodameFirstNight(), [segment("douban")])).toEqual([
+      "media_type_single_episode",
+    ]);
+    // Bilibili ss45681 lists the same night at 6727 seconds.
+    expect(
+      codes(
+        nodameEurope(),
+        nodameFirstNight({
+          namespace: "bilibili",
+          canonicalId: "ss45681",
+          title: "交响情人梦之欧洲特别篇 上篇",
+          featureEpisodes: [{ index: 1, title: "正片", durationSeconds: 6727 }],
+        }),
+        [segment("douban")],
+      ),
+    ).toEqual(["media_type_single_episode"]);
+    // The second night is the season's last episode, open-ended or not.
+    expect(
+      codes(nodameEurope(), nodameFirstNight({ title: "交响情人梦之欧洲特别篇（下篇）" }), [
+        segment("douban", { episodeStart: 2, episodeEnd: null }),
+      ]),
+    ).toEqual(["media_type_single_episode"]);
+  });
+
+  test("the mapping itself passes step 2, so only the media type is left to the review agent", () => {
+    for (const [catalog, collection, baseline] of [
+      [victoryFight(), victoryFightMovie(), "tmdb"],
+      [nodameEurope(), nodameFirstNight(), "douban"],
+    ] as const) {
+      const result = evaluateEvidenceGate({ catalog, collection, segments: [segment(baseline)] });
+      expect(result.decision).toBe("needs_review");
+      expect(result.step1.conflicts.map((c) => c.code)).toContain("media_type_single_episode");
+      expect(result.step2?.conflicts).toEqual([]);
+    }
+  });
+
+  // A 12-episode drama whose episodes run 46 minutes.
+  const drama = (overrides: Partial<CatalogEvidence> = {}): CatalogEvidence =>
+    victoryFight({
+      canonicalId: "tv:1000",
+      title: "某剧",
+      originalTitle: null,
+      seasons: [{ season: 1, episodeCount: 12, airYear: 2015 }],
+      seasonEpisodes: {
+        1: Array.from({ length: 12 }, (_, i) => ({
+          episode: i + 1,
+          title: null,
+          airDate: null,
+          runtimeMinutes: 46,
+        })),
+      },
+      externalIds: { tmdb: "tv:1000" },
+      ...overrides,
+    });
+  const movieOf = (durationSeconds: number, title = "某剧"): CollectionInfo =>
+    victoryFightMovie({
+      title,
+      featureEpisodes: [{ index: 1, title: "正片", durationSeconds }],
+    });
+  const episode = (n: number) => segment("tmdb", { episodeStart: n, episodeEnd: n });
+
+  test("one episode of a longer season, within 15% of its runtime, may be weighed too", () => {
+    expect(codes(drama(), movieOf(46 * 60 + 90), [episode(5)])).toEqual([
+      "media_type_single_episode",
+    ]);
+  });
+
+  test.each([
+    {
+      name: "a theatrical film mapped to an episode it far outruns",
+      catalog: drama(),
+      collection: movieOf(110 * 60),
+      segments: [episode(3)],
+    },
+    {
+      name: "a 剧场版 of the series, even at an episode's length",
+      catalog: drama(),
+      collection: movieOf(46 * 60, "某剧 剧场版"),
+      segments: [episode(3)],
+    },
+    {
+      name: "a 电影版 of a multi-episode drama",
+      catalog: drama(),
+      collection: movieOf(46 * 60, "某剧 电影版"),
+      segments: [segment("tmdb")],
+    },
+    {
+      name: "a 总集篇 of a multi-episode drama",
+      catalog: drama(),
+      collection: victoryFightMovie({
+        title: "某剧",
+        featureEpisodes: [{ index: 1, title: "某剧 总集篇", durationSeconds: 46 * 60 }],
+      }),
+      segments: [segment("tmdb")],
+    },
+    {
+      name: "a movie collection mapped over a whole season",
+      catalog: drama(),
+      collection: movieOf(46 * 60),
+      segments: [segment("tmdb", { episodeEnd: null })],
+    },
+    {
+      name: "a movie collection mapped over both nights of a special",
+      catalog: nodameEurope(),
+      collection: nodameFirstNight(),
+      segments: [segment("douban", { episodeEnd: 2 })],
+    },
+    {
+      name: "a movie collection mapped open-ended over both nights",
+      catalog: nodameEurope(),
+      collection: nodameFirstNight(),
+      segments: [segment("douban", { episodeEnd: null })],
+    },
+    {
+      name: "one episode of a long season without episode runtimes",
+      catalog: drama({ seasonEpisodes: undefined }),
+      collection: movieOf(46 * 60),
+      segments: [episode(3)],
+    },
+    {
+      name: "an entry of unknown length",
+      catalog: victoryFight(),
+      collection: victoryFightMovie({ featureEpisodes: [{ index: 1, title: "全片" }] }),
+      segments: [segment("tmdb")],
+    },
+    {
+      name: "a movie collection of two entries",
+      catalog: nodameEurope(),
+      collection: nodameFirstNight({
+        featureEpisodeCount: 2,
+        featureEpisodes: [
+          { index: 1, durationSeconds: 6726 },
+          { index: 2, durationSeconds: 6600 },
+        ],
+      }),
+      segments: [segment("douban")],
+    },
+    {
+      name: "one listed entry of an unknown total",
+      catalog: victoryFight(),
+      collection: victoryFightMovie({ featureEpisodeCount: null }),
+      segments: [segment("tmdb")],
+    },
+    {
+      name: "a submission without segments",
+      catalog: victoryFight(),
+      collection: victoryFightMovie(),
+      segments: [],
+    },
+    {
+      name: "a non-linear segment",
+      catalog: victoryFight(),
+      collection: victoryFightMovie(),
+      segments: [segment("tmdb", { nonLinear: true })],
+    },
+  ])(
+    "$name keeps the media_type_mismatch no review overrides",
+    ({ catalog, collection, segments }) => {
+      expect(codes(catalog, collection, segments)).toContain("media_type_mismatch");
+      expect(codes(catalog, collection, segments)).not.toContain("media_type_single_episode");
+    },
+  );
+});

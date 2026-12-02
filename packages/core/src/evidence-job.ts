@@ -25,7 +25,11 @@ import {
   type EvidenceGateStep2Evaluator,
 } from "./evidence-gate.ts";
 import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
-import { fetchSegmentEpisodeEvidence, withUnairedSeasons } from "./season-coverage.ts";
+import {
+  fetchSegmentEpisodeEvidence,
+  withSegmentSeasonEpisodes,
+  withUnairedSeasons,
+} from "./season-coverage.ts";
 import {
   enqueueJob,
   inJobPhase,
@@ -541,6 +545,20 @@ function createUnguardedEvidenceCheck(options: EvidenceCheckJobOptions): JobHand
         ? [changeRequest, ...conflictingAssociations]
         : conflictingAssociations,
     );
+    // A movie mapped into a tv catalog may be one episode the platform files as a film: the gate
+    // compares it with that episode's runtime (#270).
+    if (
+      collectionResult.status === "found" &&
+      collectionResult.info.mediaType === "movie" &&
+      catalogEvidence.mediaType === "tv" &&
+      changeRequest.segments.length > 0
+    ) {
+      catalogEvidence = await withSegmentSeasonEpisodes(
+        tmdbGateway,
+        catalogEvidence,
+        changeRequest.segments,
+      );
+    }
     // An empty collection fits only a season that has not premiered yet; existing associations
     // re-gated below may be such empty collections too.
     if (
