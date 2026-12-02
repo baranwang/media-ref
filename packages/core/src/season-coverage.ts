@@ -20,6 +20,8 @@ type CoverageScope = {
   prefixEnd: number | null;
   targetStart: number;
   targetEnd: number;
+  /** Whole-season segments running from episode 1 with no end: the same claim in any numbering. */
+  openEnded: boolean;
 };
 
 /** An undated finale counts as still to come only this long after the latest broadcast. */
@@ -82,7 +84,14 @@ export function seasonCoverageScopes(
         end = Math.max(end, s.episodeEnd ?? Infinity);
       }
       if (end === Infinity || (count > 0 && end >= count))
-        scopes.push({ season, count, prefixEnd: null, targetStart, targetEnd });
+        scopes.push({
+          season,
+          count,
+          prefixEnd: null,
+          targetStart,
+          targetEnd,
+          openEnded: end === Infinity,
+        });
       continue;
     }
     if (count <= 0) continue;
@@ -102,7 +111,7 @@ export function seasonCoverageScopes(
       // A lone prefix starting at position 1 can be contradicted by the rest of the collection.
       if (firstTargets.size > 1 || targetStart > 1)
         targetEnd = Math.min(targetEnd, targetStart + end - 1);
-      scopes.push({ season, count, prefixEnd: end, targetStart, targetEnd });
+      scopes.push({ season, count, prefixEnd: end, targetStart, targetEnd, openEnded: false });
     }
   }
   return scopes;
@@ -316,7 +325,8 @@ function installmentComplete(parts: readonly EpisodeInstallment[], earlierParts:
 
 /**
  * Whether a collection reaches the finale of a season whose catalog lists no episodes (Douban,
- * Bangumi), where the episode count is all that says where the season ends (#259). Its broadcast
+ * Bangumi), where the episode count is all that says where the season ends (#259), or whose listed
+ * episode titles do not name the installments (TMDB's 第一回 …, a closing 特辑; #269). Its broadcast
  * installments (第N期, or N案 on detective shows) must be exactly 1..count, so a collection that
  * stops partway or runs past the count does not reach it, and the first one must have aired in the
  * season's year, so another season of the same length does not either. The last installment must
@@ -370,6 +380,37 @@ function installmentsReachFinale(
   return closed || installmentComplete(parts.get(scope.count)!, earlierParts);
 }
 
+/** How far a platform's entry may air from the catalog's date for the same broadcast. */
+const SAME_BROADCAST_DAYS = 7;
+
+/** Air dates of the collection's broadcasts in scope (extras left out), earliest first. */
+function broadcastDates(info: CollectionInfo, scope: CoverageScope): string[] {
+  return info.featureEpisodes
+    .filter(
+      (ep) =>
+        ep.index >= scope.targetStart &&
+        ep.index <= scope.targetEnd &&
+        ep.airDate &&
+        !isVarietyExtraEpisode(ep),
+    )
+    .map((ep) => ep.airDate!.slice(0, 10))
+    .toSorted();
+}
+
+/** Whether the collection's first broadcast aired in `airYear`; true when either is unknown. */
+function premieresIn(info: CollectionInfo, scope: CoverageScope, airYear: number | null): boolean {
+  const premiere = broadcastDates(info, scope)[0];
+  return airYear === null || !premiere || Number(premiere.slice(0, 4)) === airYear;
+}
+
+/** Whether a broadcast of the collection aired within days of `date`; true when undated. */
+function airsWithCollection(info: CollectionInfo, scope: CoverageScope, date: string | null) {
+  const dates = broadcastDates(info, scope);
+  if (!date || dates.length === 0) return true;
+  const at = Date.parse(date.slice(0, 10));
+  return dates.some((d) => Math.abs(Date.parse(d) - at) <= SAME_BROADCAST_DAYS * 86_400_000);
+}
+
 export function seasonCoverageConflict(
   catalog: CatalogEvidence,
   info: CollectionInfo,
@@ -379,7 +420,12 @@ export function seasonCoverageConflict(
     const sameBaseline = segments.every(
       (s) => s.season !== scope.season || s.baseline === catalog.namespace,
     );
-    const episodes = sameBaseline ? (catalog.seasonEpisodes?.[scope.season] ?? []) : [];
+    // Segments counted in another baseline (Douban-counted media that confirmed a TMDB ID) still
+    // claim this whole season when they run open from episode 1: that reads the same in any
+    // numbering, so the catalog's episodes and count can verify its finale (#269). An explicit
+    // end counted elsewhere says nothing about this catalog's season.
+    const counted = sameBaseline || (scope.prefixEnd === null && scope.openEnded);
+    const episodes = counted ? (catalog.seasonEpisodes?.[scope.season] ?? []) : [];
     const { finale, matchedEpisode, finalePeriod, reachesFinale } = matchesSeasonEpisodes(
       info,
       episodes,
@@ -387,12 +433,24 @@ export function seasonCoverageConflict(
       catalog,
     );
     if (scope.prefixEnd === null) {
-      const withoutEpisodeList =
-        sameBaseline &&
-        episodes.length === 0 &&
-        Boolean(catalog.seasonsWithoutEpisodeList?.includes(scope.season));
       const airYear = catalog.seasons.find((s) => s.season === scope.season)?.airYear ?? null;
-      if (!reachesFinale && !(withoutEpisodeList && installmentsReachFinale(info, scope, airYear)))
+      // The season number came from another numbering, so the collection must show it is this
+      // season: its broadcast (not an extra cut such as 纯享版) premiering in the season's year,
+      // and a finale found in the episode list airing within days of the collection's entry, so
+      // another season with the same installments is not taken for it.
+      const sameSeason =
+        sameBaseline ||
+        (!isVarietyExtraCollection(info.title) && premieresIn(info, scope, airYear));
+      const byList =
+        reachesFinale && (sameBaseline || airsWithCollection(info, scope, finale?.airDate ?? null));
+      // Installments against the count, only where the review saw the season: listed without
+      // episodes, or with episodes whose titles do not name the installments (第一回, 特辑).
+      const byInstallments =
+        counted &&
+        ((episodes.length === 0 && catalog.seasonsWithoutEpisodeList?.includes(scope.season)) ||
+          catalog.reviewedSeasons?.includes(scope.season)) &&
+        installmentsReachFinale(info, scope, airYear);
+      if (!sameSeason || (!byList && !byInstallments))
         return {
           code: "season_finale_unverified",
           message: `${info.canonicalId} has no verified coverage through season ${scope.season}'s final broadcast. Submit only the verified episode range.`,
