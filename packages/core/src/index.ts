@@ -388,6 +388,7 @@ export {
   parseMediaSeasonsJson,
   placeCatalogEntrySeason,
   placeCatalogEntrySeasonWithTmdb,
+  placeTargetCatalogEntryOnTmdb,
   rebaseCatalogEntrySegments,
   requestedCatalogEntrySeason,
   selectCanonicalMergeTarget,
@@ -403,6 +404,7 @@ export {
   type MergeCandidateAssociation,
   type MergeCandidateExternalId,
   type MergeCandidateMediaSnapshot,
+  type TmdbCatalogEntryPlacement,
   type TmdbSeasonStructure,
   type VerifyAutoMergeEligibilityInput,
 } from "./duplicate-merge-policy.ts";

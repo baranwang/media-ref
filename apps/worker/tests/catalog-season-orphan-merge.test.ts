@@ -13,6 +13,7 @@ import {
   MediaSyncError,
   placeCatalogEntrySeason,
   placeCatalogEntrySeasonWithTmdb,
+  placeTargetCatalogEntryOnTmdb,
   rebaseCatalogEntrySegments,
   titleSeasonNumber,
   titlesWithoutPlacedSeasonNumber,
@@ -1924,17 +1925,20 @@ describe("Douban per-season entries of a parent whose seasons predate its TMDB I
     expect(place("花样男子2", 11, 2007, HANADAN.seasons, HANADAN_TMDB)).toEqual({
       placement: { season: 2, rule: "same_year_and_count" },
       seasons: HANADAN_TMDB,
+      targetPlacement: null,
     });
     expect(place("猎犬 第二季", 7, 2026, BLOODHOUNDS.seasons, BLOODHOUNDS_TMDB)).toEqual({
       placement: { season: 2, rule: "same_year_and_count" },
       seasons: BLOODHOUNDS_TMDB,
+      targetPlacement: null,
     });
     // The parent's own seasons come first; without TMDB's, nothing changes.
     expect(place("花样男子", 9, 2005, HANADAN.seasons, HANADAN_TMDB)).toEqual({
       placement: { season: 1, rule: "same_year_and_count" },
       seasons: null,
+      targetPlacement: null,
     });
-    const none = { placement: null, seasons: null };
+    const none = { placement: null, seasons: null, targetPlacement: null };
     expect(place("花样男子2", 11, 2007, HANADAN.seasons, null)).toEqual(none);
     // TMDB contradicting a season the parent lists is no structure to take.
     expect(place("花样男子2", 11, 2007, own(10, 2005), HANADAN_TMDB)).toEqual(none);
@@ -2183,4 +2187,417 @@ describe("Douban per-season entries of a parent whose seasons predate its TMDB I
     ]);
     expect(await seasonsOf(db, parentId)).toEqual(HANADAN_TMDB);
   });
+});
+
+// #272: the parent is itself one later season's Douban entry. It holds the whole series' TMDB ID,
+// confirmed, but lists its own entry as season 1: 「福尔摩斯：基本演绎法 第七季」 is TMDB S7 (2019, 13).
+const ELEMENTARY_TMDB: Season[] = [
+  { season: 1, episodeCount: 24, airYear: 2012 },
+  { season: 2, episodeCount: 24, airYear: 2013 },
+  { season: 3, episodeCount: 24, airYear: 2014 },
+  { season: 4, episodeCount: 24, airYear: 2015 },
+  { season: 5, episodeCount: 24, airYear: 2016 },
+  { season: 6, episodeCount: 21, airYear: 2018 },
+  { season: 7, episodeCount: 13, airYear: 2019 },
+];
+const ELEMENTARY: DoubanParent = {
+  title: "福尔摩斯：基本演绎法 第七季",
+  year: 2019,
+  seasons: [{ season: 1, episodeCount: 13, airYear: 2019 }],
+  tmdb: "tv:1415",
+  douban: [{ id: "30220407", season: 1, episodeEnd: 13 }],
+};
+const ELEMENTARY_ORPHANS = [
+  { title: "福尔摩斯：基本演绎法 第一季", year: 2012, douban: "10493928", episodes: 24 },
+  { title: "福尔摩斯：基本演绎法 第二季", year: 2013, douban: "23019755", episodes: 24 },
+  { title: "福尔摩斯：基本演绎法 第三季", year: 2014, douban: "25846039", episodes: 24 },
+  { title: "福尔摩斯：基本演绎法 第四季", year: 2015, douban: "26387830", episodes: 24 },
+  { title: "福尔摩斯：基本演绎法 第五季", year: 2016, douban: "26758757", episodes: 24 },
+  { title: "福尔摩斯：基本演绎法 第六季", year: 2018, douban: "27043263", episodes: 21 },
+];
+// 「奇葩说」 tv:93550: S1 and S3–S6 as the issue lists them; S2's count is illustrative.
+const QIPA_TMDB: Season[] = [
+  { season: 1, episodeCount: 26, airYear: 2014 },
+  { season: 2, episodeCount: 22, airYear: 2015 },
+  { season: 3, episodeCount: 25, airYear: 2016 },
+  { season: 4, episodeCount: 24, airYear: 2017 },
+  { season: 5, episodeCount: 24, airYear: 2018 },
+  { season: 6, episodeCount: 27, airYear: 2019 },
+];
+const QIPA: DoubanParent = {
+  title: "奇葩说 第五季",
+  year: 2018,
+  seasons: [{ season: 1, episodeCount: 24, airYear: 2018 }],
+  tmdb: "tv:93550",
+  douban: [{ id: "30228909", season: 1, episodeEnd: 24 }],
+};
+const QIPA_S1 = { title: "奇葩说 第一季", year: 2014, douban: "26177736", episodes: 26 };
+const QIPA_S4 = { title: "奇葩说 第四季", year: 2017, douban: "26747853", episodes: 24 };
+
+describe("Douban per-season entries of a parent that is itself a later season (#272)", () => {
+  const handles: TestDbHandle[] = [];
+  afterEach(async () => {
+    while (handles.length > 0) await handles.pop()?.cleanup();
+  });
+  async function freshDb() {
+    const testDb = await createTestDb();
+    handles.push(testDb);
+    return testDb.writeDb;
+  }
+  const own = (episodes: number, airYear: number): Season[] => [
+    { season: 1, episodeCount: episodes, airYear },
+  ];
+
+  async function addOrphan(
+    db: Db,
+    orphan: { title: string; year: number; douban: string; episodes: number },
+  ) {
+    const media = await db
+      .insertInto("media")
+      .values({
+        type: "tv",
+        baseline: "douban",
+        title: orphan.title,
+        original_title: orphan.title,
+        year: orphan.year,
+        seasons: JSON.stringify(own(orphan.episodes, orphan.year)),
+        created_at: new Date("2026-12-02T05:26:41Z"),
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    const assoc = await db
+      .insertInto("associations")
+      .values({
+        media_id: media.id,
+        namespace: "douban",
+        native_id: orphan.douban,
+        status: "confirmed",
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await db
+      .insertInto("segments")
+      .values({
+        association_id: assoc.id,
+        season: 1,
+        episode_start: 1,
+        episode_end: orphan.episodes,
+        target_episode_start: 1,
+        baseline: "douban",
+      })
+      .execute();
+    return { orphanId: media.id, orphanDouban: assoc.id };
+  }
+
+  async function doubanOf(db: Db, mediaId: string, nativeId: string) {
+    const row = await db
+      .selectFrom("associations")
+      .select("id")
+      .where("media_id", "=", mediaId)
+      .where("namespace", "=", "douban")
+      .where("native_id", "=", nativeId)
+      .executeTakeFirstOrThrow();
+    return row.id;
+  }
+
+  async function seasonsOf(db: Db, mediaId: string) {
+    const row = await db
+      .selectFrom("media")
+      .select("seasons")
+      .where("id", "=", mediaId)
+      .executeTakeFirstOrThrow();
+    return row.seasons;
+  }
+
+  const merge = (db: Db, orphanId: string, parentId: string, tmdb: string, seasons: Season[]) =>
+    verifyAndAutoMergeDuplicateMedia(db, {
+      mediaIdA: orphanId,
+      mediaIdB: parentId,
+      actorUserId: null,
+      reason: "test_272",
+      targetTmdbSeasons: { nativeId: tmdb, seasons },
+    });
+
+  test("the parent's own entry moves first to the TMDB season its title, year and count name", () => {
+    const place = (
+      orphan: { title: string; year: number; episodes: number },
+      parent: { title: string; seasons: Season[] },
+      tmdb: Season[] | null,
+    ) =>
+      placeCatalogEntrySeasonWithTmdb(
+        { baseline: "douban", seasons: own(orphan.episodes, orphan.year), title: orphan.title },
+        { baseline: "douban", seasons: parent.seasons, title: parent.title },
+        tmdb,
+      );
+    ELEMENTARY_ORPHANS.forEach((orphan, i) => {
+      expect(place(orphan, ELEMENTARY, ELEMENTARY_TMDB)).toEqual({
+        placement: { season: i + 1, rule: "same_year_and_count" },
+        seasons: ELEMENTARY_TMDB,
+        targetPlacement: { season: 7, rule: "same_year_and_count" },
+      });
+    });
+    expect(place(QIPA_S1, QIPA, QIPA_TMDB)).toMatchObject({
+      placement: { season: 1 },
+      targetPlacement: { season: 5 },
+    });
+    // 24 期 like the parent's own season 1, but of 2017: TMDB's season 4, never the parent's S1.
+    expect(place(QIPA_S4, QIPA, QIPA_TMDB)).toMatchObject({
+      placement: { season: 4 },
+      targetPlacement: { season: 5 },
+    });
+
+    const none = { placement: null, seasons: null, targetPlacement: null };
+    // No TMDB structure the parent holds.
+    expect(place(QIPA_S4, QIPA, null)).toEqual(none);
+    // A sibling whose year and count fit no TMDB season.
+    const eighth = { title: "福尔摩斯：基本演绎法 第八季", year: 2020, episodes: 10 };
+    expect(place(eighth, ELEMENTARY, ELEMENTARY_TMDB)).toEqual(none);
+    // A same-name remake or spin-off from another year.
+    const remake = { title: "福尔摩斯：基本演绎法", year: 2024, episodes: 24 };
+    expect(place(remake, ELEMENTARY, ELEMENTARY_TMDB)).toEqual(none);
+
+    const target = (title: string, episodes: number, airYear: number) =>
+      placeTargetCatalogEntryOnTmdb(
+        { baseline: "douban", seasons: own(episodes, airYear), title },
+        ELEMENTARY_TMDB,
+      );
+    expect(target("福尔摩斯：基本演绎法 第七季", 13, 2019)).toEqual({
+      season: 7,
+      rule: "same_year_and_count",
+    });
+    // The title names no season, or one TMDB doesn't list.
+    expect(target("福尔摩斯：基本演绎法", 13, 2019)).toBeNull();
+    expect(target("福尔摩斯：基本演绎法 第九季", 13, 2019)).toBeNull();
+    // The named season in another year, or with another count.
+    expect(target("福尔摩斯：基本演绎法 第七季", 13, 2020)).toBeNull();
+    expect(target("福尔摩斯：基本演绎法 第七季", 12, 2019)).toBeNull();
+    // 「奇葩说 第六季」: 24 期 on Douban, 27 on TMDB.
+    expect(
+      placeTargetCatalogEntryOnTmdb(
+        { baseline: "douban", seasons: own(24, 2019), title: "奇葩说 第六季" },
+        QIPA_TMDB,
+      ),
+    ).toBeNull();
+    // A parent that already lists several seasons is not one entry.
+    expect(
+      placeTargetCatalogEntryOnTmdb(
+        { baseline: "douban", seasons: ELEMENTARY_TMDB, title: "福尔摩斯：基本演绎法 第七季" },
+        ELEMENTARY_TMDB,
+      ),
+    ).toBeNull();
+  });
+
+  test("all six Elementary seasons merge onto TMDB S1–S6, the parent's own entry onto S7", async () => {
+    const db = await freshDb();
+    const [first, ...rest] = ELEMENTARY_ORPHANS;
+    const { parentId, orphanId, orphanDouban } = await seedDoubanParent(db, ELEMENTARY, first!);
+    const parentDouban = await doubanOf(db, parentId, "30220407");
+    // Without TMDB's seasons the entry's season 1 is compared with the parent's, as before.
+    expect(
+      await verifyAndAutoMergeDuplicateMedia(db, {
+        mediaIdA: orphanId,
+        mediaIdB: parentId,
+        actorUserId: null,
+        reason: "test_272",
+      }),
+    ).toMatchObject({ merged: false, blockReason: "season_episode_count_mismatch" });
+
+    const orphans = [{ orphanId, orphanDouban }];
+    for (const orphan of rest) orphans.push(await addOrphan(db, orphan));
+    for (const o of orphans) {
+      expect(await merge(db, o.orphanId, parentId, ELEMENTARY.tmdb, ELEMENTARY_TMDB)).toMatchObject(
+        { merged: true, sourceMediaId: o.orphanId, targetMediaId: parentId },
+      );
+    }
+    expect(await seasonsOf(db, parentId)).toEqual(ELEMENTARY_TMDB);
+    expect(await segmentsOf(db, parentDouban)).toEqual([
+      {
+        season: 7,
+        episode_start: 1,
+        episode_end: 13,
+        target_episode_start: 1,
+        baseline: "douban",
+        non_linear: false,
+        needs_review: false,
+      },
+    ]);
+    for (const [i, o] of orphans.entries()) {
+      expect(await mergedInto(db, o.orphanId)).toBe(parentId);
+      expect(await segmentsOf(db, o.orphanDouban)).toEqual([
+        {
+          season: i + 1,
+          episode_start: 1,
+          episode_end: ELEMENTARY_TMDB[i]!.episodeCount,
+          target_episode_start: 1,
+          baseline: "douban",
+          non_linear: false,
+          needs_review: false,
+        },
+      ]);
+    }
+  });
+
+  test("convergence merges 奇葩说 第四季 onto TMDB S4, not the parent's own S1 of 2018", async () => {
+    const db = await freshDb();
+    const { parentId, orphanId, orphanDouban } = await seedDoubanParent(db, QIPA, QIPA_S4);
+    const parentDouban = await doubanOf(db, parentId, "30228909");
+    // Without TMDB's seasons the same 24 期 of another year is not the parent's season 1.
+    expect(
+      await verifyAndAutoMergeDuplicateMedia(db, {
+        mediaIdA: orphanId,
+        mediaIdB: parentId,
+        actorUserId: null,
+        reason: "test_272",
+      }),
+    ).toMatchObject({ merged: false, blockReason: "season_air_year_mismatch" });
+
+    // A pending request on the parent speaks in its own season 1: it moves to S5 with the entry.
+    const submitter = await ensureReviewAgentUser(db);
+    const request = await insertChangeRequest(db, {
+      mediaId: parentId,
+      submitterUserId: submitter,
+      status: "pending_evidence",
+      namespace: "tencent",
+      nativeId: "mzc00200qipa5",
+      targetExternalKey: "douban:30228909",
+      segments: [
+        { season: 1, episodeStart: 1, episodeEnd: 24, targetEpisodeStart: 1, baseline: "douban" },
+      ],
+    });
+
+    await db
+      .insertInto("review_alerts")
+      .values({
+        alert_type: "agent_external_id_conflict",
+        media_id: orphanId,
+        status: "open",
+        details: JSON.stringify({
+          namespace: "tmdb",
+          nativeId: QIPA.tmdb,
+          otherMediaId: parentId,
+          matchedBy: { identityChain: "title" },
+          autoMergeBlockedReason: "conflicting_catalog_association:douban",
+          autoMergeCheckedAt: "2026-12-02T04:50:42.000Z",
+        }),
+      })
+      .execute();
+    const unexpected = () => {
+      throw new Error("unexpected TMDB call");
+    };
+    const result = await convergeDuplicateMedia(db, {
+      now: new Date("2026-12-03T00:00:00Z"),
+      tmdbGateway: {
+        findByImdbId: unexpected,
+        async fetchMediaSnapshotAndExternalIds() {
+          return {
+            type: "tv",
+            snapshot: {
+              type: "tv",
+              title: "奇葩说",
+              originalTitle: "奇葩说",
+              year: 2014,
+              seasons: QIPA_TMDB,
+            },
+            externalIds: { tmdb: QIPA.tmdb, imdb: null, tvdb: null, trakt: null },
+          };
+        },
+        fetchChanges: unexpected,
+        search: unexpected,
+        searchTrakt: unexpected,
+        lookupTrakt: unexpected,
+        fetchSeasonEpisodes: unexpected,
+        fetchEpisodeImdbId: unexpected,
+      },
+    });
+    expect(result.mergedPairs).toEqual([
+      expect.objectContaining({ sourceMediaId: orphanId, targetMediaId: parentId }),
+    ]);
+    expect(await seasonsOf(db, parentId)).toEqual(QIPA_TMDB);
+    expect(await segmentsOf(db, parentDouban)).toMatchObject([
+      { season: 5, episode_start: 1, episode_end: 24, baseline: "douban" },
+    ]);
+    expect(await segmentsOf(db, orphanDouban)).toMatchObject([
+      { season: 4, episode_start: 1, episode_end: 24, baseline: "douban" },
+    ]);
+    const after = await readChangeRequest(db, request);
+    expect(after.segments).toMatchObject([{ season: 5, baseline: "douban", episodeEnd: 24 }]);
+    expect(after.evidence).toMatchObject({ mediaMerge: { seasonReassigned: true, season: 5 } });
+  });
+
+  const unconfirmTmdb = async (db: Db, parentId: string) => {
+    await db
+      .updateTable("associations")
+      .set({ status: "seed_unconfirmed" })
+      .where("media_id", "=", parentId)
+      .where("namespace", "=", "tmdb")
+      .execute();
+  };
+  test.each([
+    [
+      "the parent's TMDB ID unconfirmed",
+      QIPA,
+      QIPA_TMDB,
+      QIPA.tmdb,
+      QIPA_S4,
+      "season_air_year_mismatch",
+      unconfirmTmdb,
+    ],
+    // 「奇葩说 第六季」 lists 24 期; TMDB's season 6 has 27: the parent's own entry places nowhere.
+    [
+      "a parent whose own season TMDB doesn't confirm",
+      { ...QIPA, title: "奇葩说 第六季", year: 2019, seasons: own(24, 2019) },
+      QIPA_TMDB,
+      QIPA.tmdb,
+      QIPA_S1,
+      "season_episode_count_mismatch",
+      null,
+    ],
+    [
+      "a sibling whose year and count fit no TMDB season",
+      ELEMENTARY,
+      ELEMENTARY_TMDB,
+      ELEMENTARY.tmdb,
+      { title: "福尔摩斯：基本演绎法 第八季", year: 2020, douban: "1000", episodes: 10 },
+      "season_episode_count_mismatch",
+      null,
+    ],
+    [
+      "a same-name remake a year later with the same count",
+      ELEMENTARY,
+      ELEMENTARY_TMDB,
+      ELEMENTARY.tmdb,
+      { title: "福尔摩斯：基本演绎法", year: 2020, douban: "1000", episodes: 13 },
+      "season_air_year_mismatch",
+      null,
+    ],
+    [
+      "TMDB's seasons of a series the parent doesn't hold",
+      ELEMENTARY,
+      ELEMENTARY_TMDB,
+      "tv:99999",
+      ELEMENTARY_ORPHANS[0]!,
+      "season_episode_count_mismatch",
+      null,
+    ],
+  ] as const)(
+    "an entry stays apart with %s",
+    async (_, parent, tmdbSeasons, structureId, orphan, reason, prep) => {
+      const db = await freshDb();
+      const { parentId, orphanId, orphanDouban } = await seedDoubanParent(
+        db,
+        { ...parent, seasons: [...parent.seasons], douban: [...parent.douban] },
+        orphan,
+      );
+      await prep?.(db, parentId);
+      expect(await merge(db, orphanId, parentId, structureId, [...tmdbSeasons])).toMatchObject({
+        merged: false,
+        blockReason: reason,
+      });
+      expect(await mergedInto(db, orphanId)).toBeNull();
+      expect(await segmentsOf(db, orphanDouban)).toMatchObject([{ season: 1, baseline: "douban" }]);
+      expect(await seasonsOf(db, parentId)).toEqual(parent.seasons);
+      const parentDouban = await doubanOf(db, parentId, parent.douban[0]!.id);
+      expect(await segmentsOf(db, parentDouban)).toMatchObject([{ season: 1, baseline: "douban" }]);
+    },
+  );
 });

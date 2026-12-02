@@ -334,27 +334,65 @@ function tmdbSeasonsExtend(
 }
 
 /**
+ * The TMDB season a target built from one later season's Douban/Bangumi entry is itself (#272).
+ * 「福尔摩斯：基本演绎法 第七季」 holds the whole series' TMDB ID (tv:1415), but its seasons list
+ * only its own Douban entry as season 1 (2019, 13 集): TMDB's season 7. The season its title names
+ * must have the entry's air year and episode count on TMDB; anything less places nothing.
+ */
+export function placeTargetCatalogEntryOnTmdb(
+  target: SeasonPlacementSide,
+  tmdbSeasons: readonly SeasonSnapshot[],
+): CatalogEntrySeasonPlacement | null {
+  const only = catalogEntryOwnSeason(target, { baseline: "tmdb", seasons: tmdbSeasons });
+  const named = titleSeasonNumber(target.title);
+  if (!only || only.airYear == null || only.episodeCount <= 0 || !named) return null;
+  const tmdb = tmdbSeasons.find((s) => s.season === named);
+  return tmdb && tmdb.airYear === only.airYear && tmdb.episodeCount === only.episodeCount
+    ? { season: named, rule: "same_year_and_count" }
+    : null;
+}
+
+export interface TmdbCatalogEntryPlacement {
+  placement: CatalogEntrySeasonPlacement | null;
+  /** TMDB's seasons, for the target to take; null when it keeps its own. */
+  seasons: readonly SeasonSnapshot[] | null;
+  /**
+   * Where the target's own Douban/Bangumi season 1 moves first, in its own baseline, when the target
+   * is itself one later season of the series (#272); null when its segments stay.
+   */
+  targetPlacement: CatalogEntrySeasonPlacement | null;
+}
+
+/**
  * Places a catalog entry like `placeCatalogEntrySeason`, also on the TMDB season structure of a
  * target that holds a confirmed TMDB ID (#262). Media built from a Douban entry that later took a
  * TMDB ID keeps its own Douban seasons until TMDB sync next rewrites them, which it does only when
  * TMDB reports a change to the series or on a full refresh: 「花样男子」 (tv:17438) lists only its
  * Douban season 1, so 「花样男子2」 (2007, 11 集) finds no season to land on, though TMDB lists S2.
  *
- * The target's own seasons are tried first. TMDB's structure is used only when they place nothing
- * and it agrees with every season the target lists, so the target only gains seasons; it then
- * returns those `seasons` for the target to take, as TMDB sync would. The same rules apply on it:
- * no season 0, no other year, no count that fits no season.
+ * The target's own seasons are tried first. TMDB's structure is used when they place nothing and
+ * it agrees with every season the target lists, so the target only gains seasons; it then returns
+ * those `seasons` for the target to take, as TMDB sync would. The same rules apply on it: no
+ * season 0, no other year, no count that fits no season.
+ *
+ * TMDB may contradict the target's seasons only when the target is itself one later season's
+ * entry (#272): 「奇葩说 第五季」 lists its 2018 entry as season 1, TMDB's season 5. When the season
+ * its title names has its year and count on TMDB (`placeTargetCatalogEntryOnTmdb`), its own season
+ * 1 moves there (`targetPlacement`), and the source is then placed on TMDB's seasons as above.
  */
 export function placeCatalogEntrySeasonWithTmdb(
   source: SeasonPlacementSide,
   target: SeasonPlacementSide,
   tmdbSeasons: readonly SeasonSnapshot[] | null,
-): { placement: CatalogEntrySeasonPlacement | null; seasons: readonly SeasonSnapshot[] | null } {
+): TmdbCatalogEntryPlacement {
+  const none = { placement: null, seasons: null, targetPlacement: null };
   const own = placeCatalogEntrySeason(source, target);
-  if (own || !tmdbSeasons || !tmdbSeasonsExtend(target.seasons, tmdbSeasons))
-    return { placement: own, seasons: null };
+  if (own || !tmdbSeasons) return { ...none, placement: own };
+  const extended = tmdbSeasonsExtend(target.seasons, tmdbSeasons);
+  const targetPlacement = extended ? null : placeTargetCatalogEntryOnTmdb(target, tmdbSeasons);
+  if (!extended && !targetPlacement) return none;
   const placement = placeCatalogEntrySeason(source, { ...target, seasons: tmdbSeasons });
-  return placement ? { placement, seasons: tmdbSeasons } : { placement: null, seasons: null };
+  return placement ? { placement, seasons: tmdbSeasons, targetPlacement } : none;
 }
 
 /** `structure`'s seasons when the media's external IDs hold its TMDB ID, confirmed; else null. */
@@ -995,8 +1033,25 @@ export async function verifyAutoMergeEligibilityInTx(
       heldTmdbSeasons(target.externalIds, input.targetTmdbSeasons),
     );
     placement = placed.placement;
-    // The merge gives the target TMDB's seasons too: check against them (#262).
-    if (placed.seasons) target = { ...target, seasons: [...placed.seasons] };
+    // The merge gives the target TMDB's seasons too: check against them (#262), with the target's
+    // own entry already moved onto the TMDB season it is (#272).
+    const { targetPlacement } = placed;
+    if (placed.seasons)
+      target = {
+        ...target,
+        seasons: [...placed.seasons],
+        associations: targetPlacement
+          ? target.associations.map((a) => ({
+              ...a,
+              segments: rebaseCatalogEntrySegments(
+                a.segments,
+                target.baseline!,
+                targetPlacement,
+                target.baseline!,
+              ),
+            }))
+          : target.associations,
+      };
   }
   const source =
     placement === null
@@ -1073,6 +1128,25 @@ export async function verifyAutoMergeEligibilityInTx(
         eligible: false,
         blockReason: "season_episode_count_mismatch",
         details: { season: conflict.season, baseline: source.baseline },
+      };
+    // The same count in another year is another season: 「奇葩说 第四季」 (2017, 24 期) is not the
+    // season 1 that 「奇葩说 第五季」 (2018, 24 期) lists for itself (#272). A show from another
+    // year altogether is left to the year check below.
+    const otherYear =
+      areYearsCompatible(source, target) &&
+      source.seasons.find(
+        (s) =>
+          s.airYear != null &&
+          (placement === null || s.season !== 1) &&
+          target.seasons.some(
+            (t) => t.season === s.season && t.airYear != null && t.airYear !== s.airYear,
+          ),
+      );
+    if (otherYear)
+      return {
+        eligible: false,
+        blockReason: "season_air_year_mismatch",
+        details: { season: otherYear.season, baseline: source.baseline },
       };
   }
 
