@@ -2020,6 +2020,10 @@ function approvalBlocker(
   }
   const collection = fetched.fetchedCollections.get(`${cr.namespace}:${cr.nativeId}`)!;
   const catalog = cr.evidence?.catalog as unknown as CatalogEvidence | undefined;
+  const singleEpisode = singleEpisodeBlocker(catalog, collection, cr, conflictCodes, fetched);
+  if (singleEpisode) {
+    return singleEpisode;
+  }
   const derivative = derivativeWorkBlocker(catalog, collection, cr.segments, fetched);
   if (derivative) {
     return derivative;
@@ -2105,6 +2109,32 @@ function derivativeWorkBlocker(
     catalogRuntimeSeconds(episodes),
   );
   return signal ? `${signal.code}: ${signal.detail}` : null;
+}
+
+/**
+ * A single episode filed as a movie (#270) is only an exception while the session's own catalog
+ * season and collection still say so: the gate may have fallen back to the season's episode count
+ * when its fetch failed, and the runtime the session fetched can show the entry is a film instead.
+ * Rerun Step 1's media type check on what the session saw; anything else is the plain
+ * media_type_mismatch, which no review overrides.
+ */
+function singleEpisodeBlocker(
+  catalog: CatalogEvidence | undefined,
+  collection: CollectionInfo,
+  cr: ChangeRequestRecord,
+  conflictCodes: readonly string[],
+  fetched: SessionFetches,
+): string | null {
+  if (!catalog || !conflictCodes.includes("media_type_single_episode")) {
+    return null;
+  }
+  const step1 = evaluateEvidenceGateStep1(withSessionSeasons(catalog, fetched), collection, {
+    segments: cr.segments,
+  });
+  const mediaType = step1.conflicts.filter((c) => c.field === "mediaType").map((c) => c.code);
+  return mediaType.length === 0 || mediaType.includes("media_type_single_episode")
+    ? null
+    : `non_overridable_conflict: ${mediaType.join(", ")}`;
 }
 
 /** The gate conflicts no review approves over (§1), as a blocker. */

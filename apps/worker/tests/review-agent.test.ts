@@ -4411,48 +4411,60 @@ describe("review agent: a film the platform files under a genre channel (#227)",
 
 // 奥特胜利格斗 (#270): TMDB tv 214842 has one season of one 38-minute episode. Bilibili ss45178
 // files it as a movie (type 2) with one 2293-second entry; ss45179 is a 110-minute film instead.
-function victoryFightStub(request: ExternalHttpRequest): ExternalHttpResponse {
-  const url = request.url;
-  if (request.namespace === "tmdb" && url.includes("/tv/214842/season/1")) {
-    return jsonResponse(url, {
-      episodes: [{ episode_number: 1, name: "完整版", air_date: "2015-03-31", runtime: 38 }],
-    });
-  }
-  if (request.namespace === "tmdb" && url.includes("/tv/214842")) {
-    return jsonResponse(url, {
-      id: 214842,
-      name: "奥特胜利格斗",
-      original_name: "ウルトラファイトビクトリー",
-      first_air_date: "2015-03-31",
-      seasons: [{ season_number: 1, episode_count: 1, air_date: "2015-03-31" }],
-      external_ids: { imdb_id: null, tvdb_id: null },
-    });
-  }
-  const film = url.includes("season_id=45179");
-  if (request.namespace === "bilibili" && (film || url.includes("season_id=45178"))) {
-    return jsonResponse(url, {
-      code: 0,
-      message: "success",
-      result: {
-        season_id: film ? 45179 : 45178,
-        title: "奥特格斗 维克特利",
-        type: 2,
-        ...premieredOn("2015-03-31 00:00:00"),
-        episodes: [
-          {
-            id: film ? 845179 : 845178,
-            title: "全片",
+// `episodes` lengthens the season (every episode 38 minutes); `seasonDown` makes TMDB answer the
+// season page with a 404 while it returns true; `entries` is how many entries Bilibili lists.
+function victoryFightStub({
+  episodes = 1,
+  seasonDown = () => false,
+  entries = () => 1,
+}: { episodes?: number; seasonDown?: () => boolean; entries?: () => number } = {}) {
+  return (request: ExternalHttpRequest): ExternalHttpResponse => {
+    const url = request.url;
+    if (request.namespace === "tmdb" && url.includes("/tv/214842/season/1")) {
+      if (seasonDown()) return jsonResponse(url, { status_code: 34 }, 404);
+      return jsonResponse(url, {
+        episodes: Array.from({ length: episodes }, (_, i) => ({
+          episode_number: i + 1,
+          name: episodes === 1 ? "完整版" : `第${i + 1}话`,
+          air_date: "2015-03-31",
+          runtime: 38,
+        })),
+      });
+    }
+    if (request.namespace === "tmdb" && url.includes("/tv/214842")) {
+      return jsonResponse(url, {
+        id: 214842,
+        name: "奥特胜利格斗",
+        original_name: "ウルトラファイトビクトリー",
+        first_air_date: "2015-03-31",
+        seasons: [{ season_number: 1, episode_count: episodes, air_date: "2015-03-31" }],
+        external_ids: { imdb_id: null, tvdb_id: null },
+      });
+    }
+    const film = url.includes("season_id=45179");
+    if (request.namespace === "bilibili" && (film || url.includes("season_id=45178"))) {
+      return jsonResponse(url, {
+        code: 0,
+        message: "success",
+        result: {
+          season_id: film ? 45179 : 45178,
+          title: "奥特格斗 维克特利",
+          type: 2,
+          ...premieredOn("2015-03-31 00:00:00"),
+          episodes: Array.from({ length: entries() }, (_, i) => ({
+            id: (film ? 845179 : 845178) * 10 + i,
+            title: entries() === 1 ? "全片" : String(i + 1),
             long_title: "",
             badge: "",
             badge_type: 0,
             section_type: 0,
             duration: film ? 6600000 : 2293000,
-          },
-        ],
-      },
-    });
-  }
-  return httpStub(request);
+          })),
+        },
+      });
+    }
+    return httpStub(request);
+  };
 }
 
 describe("review agent: one episode the platform files as a movie (#270)", () => {
@@ -4465,8 +4477,9 @@ describe("review agent: one episode the platform files as a movie (#270)", () =>
   });
 
   const approvesTheEpisode =
-    (nativeId: string): ScriptedModel =>
+    (nativeId: string, onCall: () => void = () => {}): ScriptedModel =>
     (request) => {
+      onCall();
       const turn = turnOf(request);
       if (turn === 0) {
         return reply(turn, [
@@ -4488,23 +4501,75 @@ describe("review agent: one episode the platform files as a movie (#270)", () =>
       ]);
     };
 
-  const run = async (nativeId: string) => {
+  const run = async (
+    nativeId: string,
+    {
+      episodes = 1,
+      episode = 1,
+      seasonDownUntilReview = false,
+      entries = () => 1,
+    }: {
+      episodes?: number;
+      episode?: number;
+      seasonDownUntilReview?: boolean;
+      entries?: () => number;
+    } = {},
+  ) => {
+    let reviewing = false;
     const ctx = await setup(
-      approvesTheEpisode(nativeId),
+      approvesTheEpisode(nativeId, () => {
+        reviewing = true;
+      }),
       {},
       createDefaultAdapterRegistry(),
       {},
-      victoryFightStub,
+      victoryFightStub({
+        episodes,
+        seasonDown: () => seasonDownUntilReview && !reviewing,
+        entries,
+      }),
     );
     handles.push(ctx.testDb);
     const id = await ctx.submit(nativeId, {
       targetExternalKey: "tmdb:tv:214842",
       segments: [
-        { season: 1, episodeStart: 1, episodeEnd: 1, targetEpisodeStart: 1, baseline: "tmdb" },
+        {
+          season: 1,
+          episodeStart: episode,
+          episodeEnd: episode,
+          targetEpisodeStart: 1,
+          baseline: "tmdb",
+        },
       ],
     });
     await ctx.drain();
     return { ctx, cr: await ctx.changeRequest(id) };
+  };
+
+  /** Runs an invalidation recheck of the request's association; returns its job and association. */
+  const recheck = async (ctx: Awaited<ReturnType<typeof run>>["ctx"], nativeId: string) => {
+    const db = ctx.testDb.writeDb;
+    const association = await db
+      .selectFrom("associations")
+      .select("id")
+      .where("namespace", "=", "bilibili")
+      .where("native_id", "=", nativeId)
+      .executeTakeFirstOrThrow();
+    const { job } = await enqueueJob(db, {
+      jobType: "invalidation_recheck",
+      payload: { associationId: association.id },
+      dedupeKey: `invalidation_recheck:${association.id}`,
+      runAfter: T0,
+    });
+    await ctx.drain();
+    return {
+      job: (await getJobById(db, job.id))!,
+      association: await db
+        .selectFrom("associations")
+        .select(["status", "needs_review"])
+        .where("id", "=", association.id)
+        .executeTakeFirstOrThrow(),
+    };
   };
 
   test("奥特胜利格斗: one entry of the episode's length is a conflict the model may explain, so its approval holds", async () => {
@@ -4532,5 +4597,47 @@ describe("review agent: one episode the platform files as a movie (#270)", () =>
         },
       },
     });
+  });
+
+  test("a film the gate let through on the episode count is rejected once the review fetches the runtime", async () => {
+    // TMDB's season page is down during the evidence check: the one-episode season stands in for
+    // the runtime. The review session then reads 38 minutes against 6600 seconds.
+    const { ctx, cr } = await run("ss45179", { seasonDownUntilReview: true });
+    expect(conflictCodes(ctx.outbound.modelRequests[0]!)).toContain("media_type_single_episode");
+    expect(cr).toMatchObject({
+      status: "rejected",
+      evidence: {
+        reviewAgent: {
+          verdict: "reject",
+          concluded: "approve",
+          fallback: "non_overridable_conflict: media_type_mismatch",
+        },
+      },
+    });
+  });
+
+  test.each([
+    { name: "the only episode of a one-episode season", episodes: 1, episode: 1 },
+    { name: "one episode of a twelve-episode season", episodes: 12, episode: 5 },
+  ])(
+    "an invalidation recheck keeps the reviewed exception of $name while the collection is unchanged",
+    async ({ episodes, episode }) => {
+      const { ctx, cr } = await run("ss45178", { episodes, episode });
+      expect(cr.status).toBe("approved");
+      const { job, association } = await recheck(ctx, "ss45178");
+      expect(job.result).toMatchObject({ outcome: "still_valid" });
+      expect(association).toEqual({ status: "confirmed", needs_review: false });
+    },
+  );
+
+  test("an invalidation recheck flags the association once the collection no longer holds one entry", async () => {
+    let entries = 1;
+    const { ctx, cr } = await run("ss45178", { entries: () => entries });
+    expect(cr.status).toBe("approved");
+    entries = 3;
+    const { job, association } = await recheck(ctx, "ss45178");
+    expect(job.result).toMatchObject({ outcome: "content_mismatch" });
+    expect((job.result as { conflicts: string[] }).conflicts).toContain("media_type_mismatch");
+    expect(association.needs_review).toBe(true);
   });
 });
