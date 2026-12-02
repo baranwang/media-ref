@@ -1036,6 +1036,67 @@ describe("season coverage of a Douban-counted whole season on a TMDB catalog (#2
       }
     }
   });
+
+  test("only a whole episode list can leave the finale to the count", () => {
+    // TMDB lists 100 episodes: the first 80 name no installment, the last one 第102期. The review
+    // fetched only the first window of 80; the collection holds 第1–100期.
+    const dates = Array.from({ length: 100 }, (_, i) =>
+      new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10),
+    );
+    const listed = dates.map((airDate, i) => [
+      i + 1,
+      i === 99 ? "第102期" : i < 80 ? `节目片段 ${"一二三四五六七八九十"[i % 10]}` : `第${i + 1}期`,
+      airDate,
+    ]);
+    const sample = { tmdb: "tmdb:tv:1", season: 1, airYear: 2026, title: "某综艺" };
+    const info: CollectionInfo = {
+      namespace: "tencent",
+      canonicalId: "mzc1",
+      title: "某综艺",
+      year: 2026,
+      mediaType: "tv",
+      featureEpisodeCount: 100,
+      featureEpisodes: dates.map((airDate, i) => ({
+        index: i + 1,
+        title: `第${i + 1}期`,
+        longTitle: `第${i + 1}期：节目`,
+        airDate,
+      })),
+    };
+    // coverage() takes the season's count from the episodes it is given; pin it at 100.
+    const check = (catalogEpisodes: typeof listed) =>
+      seasonCoverageConflict(
+        {
+          namespace: "tmdb",
+          canonicalId: "tv:1",
+          title: sample.title,
+          year: 2026,
+          mediaType: "tv",
+          externalIds: {},
+          seasons: [{ season: 1, episodeCount: 100, airYear: 2026 }],
+          seasonEpisodes: {
+            1: catalogEpisodes.map(([episode, title, airDate]) => ({
+              episode: episode as number,
+              title: title as string,
+              airDate: airDate as string,
+            })),
+          },
+          reviewedSeasons: [1],
+        },
+        info,
+        wholeSeason(1),
+      )?.code ?? null;
+    expect(check(listed)).toBe("season_finale_unverified");
+    expect(check(listed.slice(0, 80))).toBe("season_finale_unverified");
+    // The same whole list ending on an unnamed broadcast leaves the finale to the count.
+    const unnamed = listed.map(([episode, title, airDate]) => [
+      episode,
+      episode === 100 ? "总决赛之夜" : title,
+      airDate,
+    ]);
+    expect(check(unnamed)).toBeNull();
+    expect(check(unnamed.slice(0, 80))).toBe("season_finale_unverified");
+  });
 });
 
 describe("get_catalog_season stillAiring", () => {

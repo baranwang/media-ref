@@ -381,19 +381,26 @@ function installmentsReachFinale(
 }
 
 /**
- * Whether the catalog's episode list says which installment ends the season: its last regular
- * episode names one (第12期, 12案), or any episode names one past the count. Then the count is not
- * where the season ends, and the list alone decides whether a collection reaches the finale.
+ * Whether the catalog's whole episode list leaves the season's final installment unnamed, so only
+ * the count says where the season ends: every episode 1..count was fetched (a partial window can
+ * hide a later 第102期), its last regular episode names no installment (第一回 …, a closing 特辑),
+ * and none names one past the count. Otherwise the list alone decides whether a collection
+ * reaches the finale.
  */
-function listNamesFinaleInstallment(
+function listLeavesFinaleUnnamed(
   episodes: readonly SeasonEpisode[],
   scope: CoverageScope,
 ): boolean {
+  const fetched = new Set(episodes.map((ep) => ep.episode));
+  if (scope.count <= 0) return false;
+  for (let episode = 1; episode <= scope.count; episode++) {
+    if (!fetched.has(episode)) return false;
+  }
   const named = episodes
     .filter((ep) => !ep.title || scope.season === 0 || !hasVarietyExtraMarker(ep.title))
     .toSorted((a, b) => a.episode - b.episode)
     .map((ep) => (ep.title ? episodeInstallment({ index: ep.episode, title: ep.title }) : null));
-  return named.at(-1) != null || named.some((n) => n !== null && n.number > scope.count);
+  return named.at(-1) == null && !named.some((n) => n !== null && n.number > scope.count);
 }
 
 /** How far a platform's entry may air from the catalog's date for the same broadcast. */
@@ -460,13 +467,14 @@ export function seasonCoverageConflict(
       const byList =
         reachesFinale && (sameBaseline || airsWithCollection(info, scope, finale?.airDate ?? null));
       // Installments against the count, only where the review saw the season: listed without
-      // episodes, or with episodes that do not say which installment ends it (第一回, 特辑). A list
-      // that names its finale's installment decides alone.
+      // episodes, or with a whole episode list that does not say which installment ends it
+      // (第一回, 特辑). A list that names its finale's installment, or that the review saw only
+      // part of, decides alone.
       const byInstallments =
         counted &&
         ((episodes.length === 0 && catalog.seasonsWithoutEpisodeList?.includes(scope.season)) ||
           (catalog.reviewedSeasons?.includes(scope.season) &&
-            !listNamesFinaleInstallment(episodes, scope))) &&
+            listLeavesFinaleUnnamed(episodes, scope))) &&
         installmentsReachFinale(info, scope, airYear);
       if (!sameSeason || (!byList && !byInstallments))
         return {
