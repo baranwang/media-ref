@@ -360,9 +360,10 @@ async function reviewedConflictCodes(
     .executeTakeFirst();
   if (!row || row.status !== "approved") return codes;
   const evidence = parseJsonObject(row.evidence);
-  const review = evidence.reviewAgent as
-    | { verdict?: unknown; reasons?: Array<{ code?: unknown }> }
-    | undefined;
+  type Review = { verdict?: unknown; reasons?: Array<{ code?: unknown }> } | undefined;
+  // A later keep verdict replaces reviewAgent and leaves the approval it kept as approvedReview.
+  const latest = evidence.reviewAgent as Review;
+  const review = latest?.verdict === "approve" ? latest : (evidence.approvedReview as Review);
   if (review?.verdict !== "approve") return codes;
   const explained = new Set((review.reasons ?? []).map((r) => r.code));
   const gate = evidence.gate as { conflicts?: Array<{ code?: unknown }> } | undefined;

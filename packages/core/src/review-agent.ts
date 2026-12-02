@@ -1862,9 +1862,17 @@ async function keepInTx(
   evidence: JsonObject,
   now: Date,
 ): Promise<void> {
+  // The keep record replaces reviewAgent; the approval it keeps, with the conflicts it explained,
+  // stays as approvedReview for the invalidation recheck (#270).
+  const prior = cr.evidence?.reviewAgent as JsonObject | undefined;
+  const approvedReview =
+    cr.evidence?.approvedReview ?? (prior?.verdict === "approve" ? prior : undefined);
   await trx
     .updateTable("change_requests")
-    .set({ evidence: JSON.stringify(evidence), updated_at: now })
+    .set({
+      evidence: JSON.stringify(approvedReview ? { ...evidence, approvedReview } : evidence),
+      updated_at: now,
+    })
     .where("id", "=", cr.id)
     .where("status", "=", "approved")
     .execute();

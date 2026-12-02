@@ -4508,18 +4508,22 @@ describe("review agent: one episode the platform files as a movie (#270)", () =>
       episode = 1,
       seasonDownUntilReview = false,
       entries = () => 1,
+      onComments,
     }: {
       episodes?: number;
       episode?: number;
       seasonDownUntilReview?: boolean;
       entries?: () => number;
+      /** How the agent answers comments on the approved request. */
+      onComments?: ScriptedModel;
     } = {},
   ) => {
     let reviewing = false;
+    const approves = approvesTheEpisode(nativeId, () => {
+      reviewing = true;
+    });
     const ctx = await setup(
-      approvesTheEpisode(nativeId, () => {
-        reviewing = true;
-      }),
+      onComments ? byComments(approves, onComments) : approves,
       {},
       createDefaultAdapterRegistry(),
       {},
@@ -4629,6 +4633,21 @@ describe("review agent: one episode the platform files as a movie (#270)", () =>
       expect(association).toEqual({ status: "confirmed", needs_review: false });
     },
   );
+
+  test("a later keep verdict on a comment leaves the approval's reviewed exception to the recheck", async () => {
+    const keeps: ScriptedModel = (request) =>
+      reply(turnOf(request), [["keep", { opinion: "对应没问题", reply: "核实过，维持" }]]);
+    const { ctx, cr } = await run("ss45178", { onComments: keeps });
+    expect(cr.status).toBe("approved");
+    await comment(ctx, cr.id, "这是电影还是单集？请再核实");
+    await ctx.drain();
+    const kept = (await ctx.changeRequest(cr.id)).evidence as Record<string, any>;
+    expect(kept.reviewAgent).toMatchObject({ verdict: "keep", reasons: [] });
+    expect(kept.approvedReview).toMatchObject({ verdict: "approve" });
+    const { job, association } = await recheck(ctx, "ss45178");
+    expect(job.result).toMatchObject({ outcome: "still_valid" });
+    expect(association).toEqual({ status: "confirmed", needs_review: false });
+  });
 
   test("an invalidation recheck flags the association once the collection no longer holds one entry", async () => {
     let entries = 1;
