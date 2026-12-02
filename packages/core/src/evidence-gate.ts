@@ -21,6 +21,8 @@ const FILM_MIN_DURATION_SECONDS = 40 * 60;
 const FILM_RUNTIME_TOLERANCE_RATIO = 0.15;
 /** The tolerance never drops below this, so a very short film is not held to seconds. */
 const FILM_RUNTIME_TOLERANCE_MIN_SECONDS = 3 * 60;
+/** How far a platform entry may run from the catalog episode it is mapped to and still be it. */
+const EPISODE_RUNTIME_TOLERANCE_RATIO = 0.15;
 /** Labels of a TV edit, a recap or a special: one long entry that is still not the film. */
 const NOT_A_FILM_MARKER = /总集|總集|特别篇|特別篇|tv\s*版|电视版|電視版|剧集版|劇集版/iu;
 
@@ -61,6 +63,64 @@ function isFilmInGenreChannel(
   return ![collection.title, only.title, only.longTitle].some(
     (label) => label && NOT_A_FILM_MARKER.test(label),
   );
+}
+
+/**
+ * Labels of a work that is not one TV episode even when it runs as long as one: a theatrical film,
+ * a film edit or a recap of the series. 特别篇 is not one: a TV special is the episode itself.
+ */
+const NOT_AN_EPISODE_MARKER = /剧场版|劇場版|电影版|電影版|映画版|总集|總集|\bthe\s+movie\b/iu;
+/** Without a catalog episode runtime, a season this short is a one-night or two-night special. */
+const SPECIAL_SEASON_MAX_EPISODES = 2;
+
+/**
+ * Whether a movie collection is one episode of the tv catalog that the platform files as a film:
+ * a single-episode work or one night of a two-night special (#270). It holds one feature entry, the
+ * submission maps that entry to one catalog episode, and the entry runs within 15% of that
+ * episode's runtime; when the catalog lists no runtime, the season has at most two episodes. Its
+ * media type then says nothing against the episode: the review agent decides. A film, a film edit
+ * or a recap of a series, or a movie mapped over a whole season keeps the plain media_type_mismatch.
+ */
+function isEpisodeFiledAsFilm(
+  catalog: CatalogEvidence,
+  collection: CollectionInfo,
+  segments: readonly NormalizedSegment[],
+): boolean {
+  if (catalog.mediaType !== "tv" || collection.mediaType !== "movie") return false;
+  const [only, ...rest] = collection.featureEpisodes;
+  if (!only || rest.length > 0 || collection.featureEpisodeCount !== 1) return false;
+  const duration = only.durationSeconds;
+  if (typeof duration !== "number" || duration <= 0) return false;
+  if (
+    [collection.title, collection.originalTitle, only.title, only.longTitle].some(
+      (label) => label && NOT_AN_EPISODE_MARKER.test(label),
+    )
+  ) {
+    return false;
+  }
+
+  const [segment, ...others] = segments;
+  if (!segment || others.length > 0 || segment.nonLinear || segment.targetEpisodeStart !== 1) {
+    return false;
+  }
+  const seasonCount =
+    catalog.seasons.find((s) => s.season === segment.season)?.episodeCount ??
+    (catalog.seasons.length === 0 ? catalog.episodeCount : null) ??
+    null;
+  // One catalog episode: an explicit one-episode range, or an open range from the season's last.
+  const oneEpisode =
+    segment.episodeEnd === segment.episodeStart ||
+    (segment.episodeEnd === null && seasonCount !== null && segment.episodeStart === seasonCount);
+  if (!oneEpisode) return false;
+
+  const runtimeMinutes = catalog.seasonEpisodes?.[segment.season]?.find(
+    (ep) => ep.episode === segment.episodeStart,
+  )?.runtimeMinutes;
+  if (typeof runtimeMinutes === "number" && runtimeMinutes > 0) {
+    const runtimeSeconds = runtimeMinutes * 60;
+    return Math.abs(duration - runtimeSeconds) <= runtimeSeconds * EPISODE_RUNTIME_TOLERANCE_RATIO;
+  }
+  return seasonCount !== null && seasonCount > 0 && seasonCount <= SPECIAL_SEASON_MAX_EPISODES;
 }
 
 export interface CatalogEvidence {
@@ -116,6 +176,7 @@ export type Step1ConflictCode =
   | "media_type_missing"
   | "media_type_mismatch"
   | "media_type_genre_channel"
+  | "media_type_single_episode"
   | "year_missing"
   | "year_mismatch"
   | "title_missing"
@@ -921,6 +982,7 @@ export function evaluateEvidenceGateStep1(
 
   // 1. mediaType
   let mediaTypeStatus: Step1FieldCheckStatus;
+  const segments = options?.segments ?? [];
   if (collection.mediaType === null) {
     mediaTypeStatus = "missing";
     conflicts.push({
@@ -933,32 +995,38 @@ export function evaluateEvidenceGateStep1(
     });
   } else if (collection.mediaType !== catalog.mediaType) {
     mediaTypeStatus = "mismatch";
-    conflicts.push(
-      catalog.mediaType === "movie" && isFilmInGenreChannel(collection, catalog.runtimeMinutes)
-        ? {
-            step: 1,
-            code: "media_type_genre_channel",
-            field: "mediaType",
-            message: `Media type unverified: catalog=movie; ${collection.namespace}:${collection.canonicalId} is tv only by its genre channel and holds one entry of the film's length. Check it is the whole film, not a series, a TV edit or a recap.`,
-            catalogValue: catalog.mediaType,
-            collectionValue: collection.mediaType,
-          }
-        : {
-            step: 1,
-            code: "media_type_mismatch",
-            field: "mediaType",
-            message: `Media type mismatch: catalog=${catalog.mediaType}, collection=${collection.mediaType}`,
-            catalogValue: catalog.mediaType,
-            collectionValue: collection.mediaType,
-          },
-    );
+    const values = { catalogValue: catalog.mediaType, collectionValue: collection.mediaType };
+    if (catalog.mediaType === "movie" && isFilmInGenreChannel(collection, catalog.runtimeMinutes)) {
+      conflicts.push({
+        step: 1,
+        code: "media_type_genre_channel",
+        field: "mediaType",
+        message: `Media type unverified: catalog=movie; ${collection.namespace}:${collection.canonicalId} is tv only by its genre channel and holds one entry of the film's length. Check it is the whole film, not a series, a TV edit or a recap.`,
+        ...values,
+      });
+    } else if (isEpisodeFiledAsFilm(catalog, collection, segments)) {
+      conflicts.push({
+        step: 1,
+        code: "media_type_single_episode",
+        field: "mediaType",
+        message: `Media type unverified: catalog=tv; ${collection.namespace}:${collection.canonicalId} is a movie of one entry, mapped to one catalog episode it runs as long as. Check it is that episode (a single-episode work or one night of a special), not a theatrical film, a film edit or a recap.`,
+        ...values,
+      });
+    } else {
+      conflicts.push({
+        step: 1,
+        code: "media_type_mismatch",
+        field: "mediaType",
+        message: `Media type mismatch: catalog=${catalog.mediaType}, collection=${collection.mediaType}`,
+        ...values,
+      });
+    }
   } else {
     mediaTypeStatus = "matched";
   }
 
   // 2. year
   let yearStatus: Step1FieldCheckStatus;
-  const segments = options?.segments ?? [];
   const catalogYears = collectCatalogCandidateYears(catalog, segments);
   if (collection.year === null || catalogYears.size === 0) {
     yearStatus = "missing";

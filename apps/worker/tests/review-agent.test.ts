@@ -4408,3 +4408,129 @@ describe("review agent: a film the platform files under a genre channel (#227)",
     });
   });
 });
+
+// 奥特胜利格斗 (#270): TMDB tv 214842 has one season of one 38-minute episode. Bilibili ss45178
+// files it as a movie (type 2) with one 2293-second entry; ss45179 is a 110-minute film instead.
+function victoryFightStub(request: ExternalHttpRequest): ExternalHttpResponse {
+  const url = request.url;
+  if (request.namespace === "tmdb" && url.includes("/tv/214842/season/1")) {
+    return jsonResponse(url, {
+      episodes: [{ episode_number: 1, name: "完整版", air_date: "2015-03-31", runtime: 38 }],
+    });
+  }
+  if (request.namespace === "tmdb" && url.includes("/tv/214842")) {
+    return jsonResponse(url, {
+      id: 214842,
+      name: "奥特胜利格斗",
+      original_name: "ウルトラファイトビクトリー",
+      first_air_date: "2015-03-31",
+      seasons: [{ season_number: 1, episode_count: 1, air_date: "2015-03-31" }],
+      external_ids: { imdb_id: null, tvdb_id: null },
+    });
+  }
+  const film = url.includes("season_id=45179");
+  if (request.namespace === "bilibili" && (film || url.includes("season_id=45178"))) {
+    return jsonResponse(url, {
+      code: 0,
+      message: "success",
+      result: {
+        season_id: film ? 45179 : 45178,
+        title: "奥特格斗 维克特利",
+        type: 2,
+        ...premieredOn("2015-03-31 00:00:00"),
+        episodes: [
+          {
+            id: film ? 845179 : 845178,
+            title: "全片",
+            long_title: "",
+            badge: "",
+            badge_type: 0,
+            section_type: 0,
+            duration: film ? 6600000 : 2293000,
+          },
+        ],
+      },
+    });
+  }
+  return httpStub(request);
+}
+
+describe("review agent: one episode the platform files as a movie (#270)", () => {
+  const handles: TestDbHandle[] = [];
+
+  afterEach(async () => {
+    while (handles.length > 0) {
+      await handles.pop()!.cleanup();
+    }
+  });
+
+  const approvesTheEpisode =
+    (nativeId: string): ScriptedModel =>
+    (request) => {
+      const turn = turnOf(request);
+      if (turn === 0) {
+        return reply(turn, [
+          ["get_collection", { namespace: "bilibili", id: nativeId }],
+          ["get_catalog_season", { season: 1 }],
+        ]);
+      }
+      return reply(turn, [
+        [
+          "approve",
+          {
+            reasons: conflictCodes(request).map((code) => ({
+              code,
+              reason:
+                "平台把单集作品放在电影频道；唯一正片 2293 秒，就是 TMDB 第 1 季唯一一集（38 分钟）",
+            })),
+          },
+        ],
+      ]);
+    };
+
+  const run = async (nativeId: string) => {
+    const ctx = await setup(
+      approvesTheEpisode(nativeId),
+      {},
+      createDefaultAdapterRegistry(),
+      {},
+      victoryFightStub,
+    );
+    handles.push(ctx.testDb);
+    const id = await ctx.submit(nativeId, {
+      targetExternalKey: "tmdb:tv:214842",
+      segments: [
+        { season: 1, episodeStart: 1, episodeEnd: 1, targetEpisodeStart: 1, baseline: "tmdb" },
+      ],
+    });
+    await ctx.drain();
+    return { ctx, cr: await ctx.changeRequest(id) };
+  };
+
+  test("奥特胜利格斗: one entry of the episode's length is a conflict the model may explain, so its approval holds", async () => {
+    const { ctx, cr } = await run("ss45178");
+    expect(conflictCodes(ctx.outbound.modelRequests[0]!)).toContain("media_type_single_episode");
+    expect(conflictCodes(ctx.outbound.modelRequests[0]!)).not.toContain("media_type_mismatch");
+    expect(cr.status).toBe("approved");
+    expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({
+      verdict: "approve",
+      fallback: null,
+    });
+  });
+
+  test("a film far longer than the episode stays a media_type_mismatch no approval overrides", async () => {
+    // The season has one episode, so only its fetched runtime tells the film apart.
+    const { ctx, cr } = await run("ss45179");
+    expect(conflictCodes(ctx.outbound.modelRequests[0]!)).toContain("media_type_mismatch");
+    expect(cr).toMatchObject({
+      status: "rejected",
+      evidence: {
+        reviewAgent: {
+          verdict: "reject",
+          concluded: "approve",
+          fallback: expect.stringContaining("non_overridable_conflict: media_type_mismatch"),
+        },
+      },
+    });
+  });
+});

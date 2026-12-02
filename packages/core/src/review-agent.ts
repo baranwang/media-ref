@@ -124,12 +124,15 @@ const EPISODE_COUNT_CONFLICT_CODES: ReadonlySet<string> = new Set([
 /**
  * Step 1 conflicts a correction may keep when the submission already had them and the model
  * explained them: they come from how the platform labels the collection (「斗破苍穹年番」, an upload
- * year, no year at all), not from the season or episodes the correction changes.
+ * year, no year at all, a single episode filed as a movie), not from the season or episodes the
+ * correction changes. The gate reports a single episode again only when the correction still maps
+ * the entry to one episode of its length.
  */
 const CARRIED_IDENTITY_CONFLICT_CODES: ReadonlySet<string> = new Set([
   "title_mismatch",
   "year_mismatch",
   "year_missing",
+  "media_type_single_episode",
 ]);
 
 /**
