@@ -1996,14 +1996,16 @@ function fetchBlocker(
 }
 
 /**
- * The catalog with the seasons this session fetched: their episodes, and which of them the
- * baseline catalog lists no episodes for, whose finale the collection's installments verify.
+ * The catalog with the seasons this session fetched: their episodes, which of them the baseline
+ * catalog lists no episodes for, and that the model saw them, so the collection's installments may
+ * verify their finale against the season's count.
  */
 function withSessionSeasons(catalog: CatalogEvidence, fetched: SessionFetches): CatalogEvidence {
   return {
     ...catalog,
     seasonEpisodes: fetched.seasonEpisodes,
     seasonsWithoutEpisodeList: [...fetched.seasonsWithoutEpisodeList],
+    reviewedSeasons: [...fetched.seasons],
   };
 }
 

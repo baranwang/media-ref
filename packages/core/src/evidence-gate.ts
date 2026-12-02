@@ -149,6 +149,12 @@ export interface CatalogEvidence {
    * told (episodesUnavailable): their finale is verified from the collection's installments.
    */
   seasonsWithoutEpisodeList?: readonly number[];
+  /**
+   * Seasons the review agent fetched with get_catalog_season before concluding. A whole season's
+   * finale there may also be verified from the collection's installments against the season's
+   * count, when the catalog's episode titles do not name them (第一回 …, a closing 特辑) (#269).
+   */
+  reviewedSeasons?: readonly number[];
   /** Optional explicit episode count for single-season catalogs (e.g., Douban/Bangumi) or movies. */
   episodeCount?: number | null;
   /** A movie's runtime in minutes as the catalog lists it (TMDB `runtime`), when it does. */

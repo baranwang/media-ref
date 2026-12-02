@@ -15,6 +15,7 @@ import { tencentAdapter } from "../src/adapters/tencent.ts";
 import { youkuAdapter } from "../src/adapters/youku.ts";
 import { createFakeOutboundClient } from "../src/outbound.ts";
 import doubanWholeSeasons from "./fixtures/variety/douban-whole-seasons.json" with { type: "json" };
+import doubanBaselineTmdbSeasons from "./fixtures/variety/douban-baseline-tmdb-seasons.json" with { type: "json" };
 
 const collection = (episodes: number): CollectionInfo => ({
   namespace: "bilibili",
@@ -810,8 +811,335 @@ describe("season coverage on a catalog without an episode list (#259)", () => {
   });
 
   test("segments counted in another catalog's episodes are not checked against this count", () => {
-    const tmdbCounted = [{ ...wholeSeason[0]!, baseline: "tmdb" as const }];
+    const tmdbCounted: SegmentInput[] = [
+      {
+        season: 1,
+        episodeStart: 1,
+        episodeEnd: 15,
+        targetEpisodeStart: 1,
+        baseline: "tmdb",
+        nonLinear: true,
+      },
+    ];
     expect(coverage(band, bandInfo, { segments: tmdbCounted })).toBe("season_finale_unverified");
+  });
+
+  test("a whole season open from episode 1 reads the same in another catalog's numbering (#269)", () => {
+    const tmdbCounted = [{ ...wholeSeason[0]!, baseline: "tmdb" as const }];
+    expect(coverage(band, bandInfo, { segments: tmdbCounted })).toBeNull();
+    expect(coverage({ ...band, airYear: 2019 }, bandInfo, { segments: tmdbCounted })).toBe(
+      "season_finale_unverified",
+    );
+  });
+});
+
+// #269: media counted in Douban's numbering that later confirmed a TMDB ID. The review sees the
+// TMDB season, while the whole-season segment is counted in Douban's. The six collections and
+// TMDB seasons are the issue's samples as the platforms and TMDB list them.
+describe("season coverage of a Douban-counted whole season on a TMDB catalog (#269)", () => {
+  type Sample = (typeof doubanBaselineTmdbSeasons)[keyof typeof doubanBaselineTmdbSeasons];
+  const samples = Object.entries(doubanBaselineTmdbSeasons);
+  const infoOf = (key: string, sample: Sample, keep = (_index: number) => true) => {
+    const [namespace, canonicalId] = key.split(":") as ["tencent" | "iqiyi" | "mgtv", string];
+    const episodes = sample.episodes
+      .map(([title, longTitle, airDate]) => ({ title, longTitle, airDate }))
+      .filter((_, i) => keep(i + 1))
+      .map((ep, i) => ({ index: i + 1, ...ep }));
+    return {
+      namespace,
+      canonicalId,
+      title: sample.title,
+      year: sample.year,
+      mediaType: "tv",
+      featureEpisodeCount: episodes.length,
+      featureEpisodes: episodes,
+    } satisfies CollectionInfo;
+  };
+  const wholeSeason = (season: number, baseline: "douban" | "tmdb" = "douban"): SegmentInput[] => [
+    { season, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1, baseline, nonLinear: true },
+  ];
+  const coverage = (
+    sample: Pick<Sample, "tmdb" | "season" | "airYear" | "catalogEpisodes" | "title">,
+    info: CollectionInfo,
+    segments = wholeSeason(sample.season),
+    { reviewed = true } = {},
+  ) =>
+    seasonCoverageConflict(
+      {
+        namespace: "tmdb",
+        canonicalId: sample.tmdb.slice("tmdb:".length),
+        title: sample.title,
+        year: sample.airYear,
+        mediaType: "tv",
+        externalIds: {},
+        seasons: [
+          {
+            season: sample.season,
+            episodeCount: sample.catalogEpisodes.length,
+            airYear: sample.airYear,
+          },
+        ],
+        seasonEpisodes: {
+          [sample.season]: sample.catalogEpisodes.map(([episode, title, airDate]) => ({
+            episode: episode as number,
+            title: title as string,
+            airDate: airDate as string,
+          })),
+        },
+        ...(reviewed ? { reviewedSeasons: [sample.season] } : {}),
+      },
+      info,
+      segments,
+    )?.code ?? null;
+
+  test.each(samples)("%s reaches the TMDB season's finale", (key, sample) => {
+    const info = infoOf(key, sample);
+    expect(coverage(sample, info)).toBeNull();
+    // Nothing else in the review's approval check stands in the way.
+    const seasons = [
+      {
+        season: sample.season,
+        episodeCount: sample.catalogEpisodes.length,
+        airYear: sample.airYear,
+      },
+    ];
+    expect(
+      positionMisfit(
+        wholeSeason(sample.season).map((s) => ({
+          ...s,
+          episodeStart: 1,
+          episodeEnd: null,
+          targetEpisodeStart: 1,
+          nonLinear: true,
+          needsReview: false,
+        })),
+        info,
+        seasons,
+      ),
+    ).toBeNull();
+  });
+
+  test.each(samples)("%s counted in TMDB's numbering reaches it as before", (key, sample) => {
+    expect(coverage(sample, infoOf(key, sample), wholeSeason(sample.season, "tmdb"))).toBeNull();
+  });
+
+  // TMDB's titles name the installments (第10期下) or the finale (收官篇) for four of them; 你好，种地少年
+  // S2 titles its episodes 第一回 …, and 欢乐喜剧人 S1 ends on a 特辑 the platform files as 第13期.
+  // Those two are verified from the installments against TMDB's count, which only the review does.
+  test.each(samples)(
+    "%s before review needs the episode list to name its finale",
+    (key, sample) => {
+      const byInstallments = ["iqiyi:6378522008829701", "iqiyi:202670901"].includes(key);
+      expect(coverage(sample, infoOf(key, sample), undefined, { reviewed: false })).toBe(
+        byInstallments ? "season_finale_unverified" : null,
+      );
+    },
+  );
+
+  test.each(samples)(
+    "%s stopping partway through the season is not the whole season",
+    (key, sample) => {
+      const half = Math.ceil(sample.episodes.length / 2);
+      expect(
+        coverage(
+          sample,
+          infoOf(key, sample, (index) => index <= half),
+        ),
+      ).toBe("season_finale_unverified");
+    },
+  );
+
+  test.each(samples)("%s without its last entry is not the whole season", (key, sample) => {
+    const info = infoOf(key, sample, (index) => index < sample.episodes.length);
+    expect(coverage(sample, info)).toBe("season_finale_unverified");
+  });
+
+  const earth = doubanBaselineTmdbSeasons["tencent:mzc002005etgzma"];
+  const earthInfo = infoOf("tencent:mzc002005etgzma", earth);
+  const singer = doubanBaselineTmdbSeasons["tencent:mzc00200gbbpsuk"];
+
+  test("a collection of another season with the same installments is not this season", () => {
+    // 魔力歌先生 (2026-03) and 地球超新鲜 S2 (2026-06) both run 第1–10期上/下.
+    expect(coverage(singer, earthInfo)).toBe("season_finale_unverified");
+    // The same season's list a year off: another season of the same show.
+    const lastYear = {
+      ...earthInfo,
+      featureEpisodes: earthInfo.featureEpisodes.map((ep) => ({
+        ...ep,
+        airDate: ep.airDate.replace(/^2026/, "2025"),
+      })),
+    };
+    expect(coverage(earth, lastYear)).toBe("season_finale_unverified");
+  });
+
+  test("a collection of trailers and extras never reaches the finale", () => {
+    const extras = (label: string) => ({
+      ...earthInfo,
+      featureEpisodes: earthInfo.featureEpisodes.map((ep) => ({
+        ...ep,
+        title: `${label}：${ep.title}`,
+        longTitle: `${label}：${ep.longTitle}`,
+      })),
+    });
+    expect(coverage(earth, extras("预告"))).toBe("season_finale_unverified");
+    expect(coverage(earth, extras("花絮"))).toBe("season_finale_unverified");
+    expect(coverage(earth, { ...earthInfo, title: "地球超新鲜 第2季 纯享版" })).toBe(
+      "season_finale_unverified",
+    );
+  });
+
+  test("a Douban-counted range with an explicit end is still not checked against TMDB's count", () => {
+    const bounded: SegmentInput[] = [
+      {
+        season: earth.season,
+        episodeStart: 1,
+        episodeEnd: 20,
+        targetEpisodeStart: 1,
+        baseline: "douban",
+        nonLinear: true,
+      },
+    ];
+    expect(coverage(earth, earthInfo, bounded)).toBe("season_finale_unverified");
+  });
+
+  test("an episode list naming a later final installment is not overruled by the count", () => {
+    // TMDB lists 10 episodes, the last one 第12期; the collection holds 第1–10期 only.
+    const dates = Array.from({ length: 10 }, (_, i) =>
+      new Date(Date.UTC(2026, 5, 27 + i * 7)).toISOString().slice(0, 10),
+    );
+    const sample = {
+      tmdb: "tmdb:tv:1",
+      season: 1,
+      airYear: 2026,
+      title: "某综艺",
+      catalogEpisodes: dates.map((airDate, i) => [i + 1, `第${i === 9 ? 12 : i + 1}期`, airDate]),
+    };
+    const info: CollectionInfo = {
+      namespace: "tencent",
+      canonicalId: "mzc1",
+      title: "某综艺",
+      year: 2026,
+      mediaType: "tv",
+      featureEpisodeCount: 10,
+      featureEpisodes: dates.map((airDate, i) => ({
+        index: i + 1,
+        title: `第${i + 1}期`,
+        longTitle: `第${i + 1}期：节目`,
+        airDate,
+      })),
+    };
+    for (const baseline of ["douban", "tmdb"] as const) {
+      for (const reviewed of [false, true]) {
+        expect(coverage(sample, info, wholeSeason(1, baseline), { reviewed })).toBe(
+          "season_finale_unverified",
+        );
+      }
+    }
+  });
+
+  test("only a whole episode list can leave the finale to the count", () => {
+    // TMDB lists 100 episodes: the first 80 name no installment, the last one 第102期. The review
+    // fetched only the first window of 80; the collection holds 第1–100期.
+    const dates = Array.from({ length: 100 }, (_, i) =>
+      new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10),
+    );
+    const listed = dates.map((airDate, i) => [
+      i + 1,
+      i === 99 ? "第102期" : i < 80 ? `节目片段 ${"一二三四五六七八九十"[i % 10]}` : `第${i + 1}期`,
+      airDate,
+    ]);
+    const sample = { tmdb: "tmdb:tv:1", season: 1, airYear: 2026, title: "某综艺" };
+    const info: CollectionInfo = {
+      namespace: "tencent",
+      canonicalId: "mzc1",
+      title: "某综艺",
+      year: 2026,
+      mediaType: "tv",
+      featureEpisodeCount: 100,
+      featureEpisodes: dates.map((airDate, i) => ({
+        index: i + 1,
+        title: `第${i + 1}期`,
+        longTitle: `第${i + 1}期：节目`,
+        airDate,
+      })),
+    };
+    // coverage() takes the season's count from the episodes it is given; pin it at 100.
+    const check = (catalogEpisodes: typeof listed) =>
+      seasonCoverageConflict(
+        {
+          namespace: "tmdb",
+          canonicalId: "tv:1",
+          title: sample.title,
+          year: 2026,
+          mediaType: "tv",
+          externalIds: {},
+          seasons: [{ season: 1, episodeCount: 100, airYear: 2026 }],
+          seasonEpisodes: {
+            1: catalogEpisodes.map(([episode, title, airDate]) => ({
+              episode: episode as number,
+              title: title as string,
+              airDate: airDate as string,
+            })),
+          },
+          reviewedSeasons: [1],
+        },
+        info,
+        wholeSeason(1),
+      )?.code ?? null;
+    expect(check(listed)).toBe("season_finale_unverified");
+    expect(check(listed.slice(0, 80))).toBe("season_finale_unverified");
+    // The same whole list ending on an unnamed broadcast leaves the finale to the count.
+    const unnamed = listed.map(([episode, title, airDate]) => [
+      episode,
+      episode === 100 ? "总决赛之夜" : title,
+      airDate,
+    ]);
+    expect(check(unnamed)).toBeNull();
+    expect(check(unnamed.slice(0, 80))).toBe("season_finale_unverified");
+  });
+
+  test("an episode added after the count was taken is not left to the count", () => {
+    // The snapshot counts 10; the live list the review fetched has 11, none naming an
+    // installment. The collection holds 第1–10期, which no longer ends the season.
+    const dates = Array.from({ length: 11 }, (_, i) =>
+      new Date(Date.UTC(2026, 5, 27 + i * 7)).toISOString().slice(0, 10),
+    );
+    const info: CollectionInfo = {
+      namespace: "tencent",
+      canonicalId: "mzc1",
+      title: "某综艺",
+      year: 2026,
+      mediaType: "tv",
+      featureEpisodeCount: 10,
+      featureEpisodes: dates.slice(0, 10).map((airDate, i) => ({
+        index: i + 1,
+        title: `第${i + 1}期`,
+        longTitle: `第${i + 1}期：节目`,
+        airDate,
+      })),
+    };
+    const check = (listed: number) =>
+      seasonCoverageConflict(
+        {
+          namespace: "tmdb",
+          canonicalId: "tv:1",
+          title: "某综艺",
+          year: 2026,
+          mediaType: "tv",
+          externalIds: {},
+          seasons: [{ season: 1, episodeCount: 10, airYear: 2026 }],
+          seasonEpisodes: {
+            1: dates
+              .slice(0, listed)
+              .map((airDate, i) => ({ episode: i + 1, title: `旅程 ${i + 1} 站`, airDate })),
+          },
+          reviewedSeasons: [1],
+        },
+        info,
+        wholeSeason(1),
+      )?.code ?? null;
+    expect(check(10)).toBeNull();
+    expect(check(11)).toBe("season_finale_unverified");
   });
 });
 
