@@ -2333,10 +2333,16 @@ export async function mergeMediaInTx(
     seasons: seasonsOf(source.id),
     title: source.title,
   };
-  const targetSide = { baseline: canonicalTarget.baseline, seasons: seasonsOf(canonicalTarget.id) };
+  const targetSide = {
+    baseline: canonicalTarget.baseline,
+    seasons: seasonsOf(canonicalTarget.id),
+    title: canonicalTarget.title,
+  };
   let placement: CatalogEntrySeasonPlacement | null;
   // TMDB's seasons, when the placement needs the ones the target doesn't list yet (#262).
   let adoptedSeasons: readonly SeasonSnapshot[] | null = null;
+  // Where the target's own entry moves first, when it is itself one later season (#272).
+  let targetPlacement: CatalogEntrySeasonPlacement | null = null;
   if (requestedSeason !== null) {
     const requested = requestedCatalogEntrySeason(
       sourceSide,
@@ -2381,9 +2387,26 @@ export async function mergeMediaInTx(
     );
     placement = placed.placement;
     adoptedSeasons = placed.seasons;
+    targetPlacement = placed.targetPlacement;
   }
 
-  // Lock order steps 3 and 4: job rows, then request rows, before any request is written.
+  // Lock order steps 3 and 4: job rows, then request rows, before any request is written. The
+  // target's own requests move with its entry (#272): fenced first, rewritten after both fences.
+  const targetRebaseInput: RebaseMigratedChangeRequestsInput | null =
+    targetPlacement && canonicalTarget.baseline
+      ? {
+          sourceMediaId: canonicalTarget.id,
+          sourceBaseline: canonicalTarget.baseline,
+          targetMediaId: canonicalTarget.id,
+          targetBaseline: canonicalTarget.baseline,
+          placement: targetPlacement,
+          actorUserId: input.actorUserId,
+          now,
+        }
+      : null;
+  const targetChecksHeldElsewhere = targetRebaseInput
+    ? await fenceMigratedEvidenceChecksInTx(trx, targetRebaseInput)
+    : new Set<string>();
   const rebaseInput: RebaseMigratedChangeRequestsInput = {
     sourceMediaId: source.id,
     sourceBaseline: source.baseline,
@@ -2394,6 +2417,19 @@ export async function mergeMediaInTx(
     now,
   };
   const checksHeldElsewhere = await fenceMigratedEvidenceChecksInTx(trx, rebaseInput);
+  if (targetRebaseInput && targetPlacement && adoptedSeasons) {
+    // The target's own season 1 is the TMDB season its title names (「第七季」 → S7), in its own
+    // baseline: its segments and requests move there before the source lands beside them.
+    await placeCatalogEntrySegmentsInTx(trx, {
+      mediaId: canonicalTarget.id,
+      sourceBaseline: canonicalTarget.baseline!,
+      targetBaseline: canonicalTarget.baseline!,
+      placement: targetPlacement,
+      targetSeasons: adoptedSeasons,
+      now,
+    });
+    await rebaseMigratedChangeRequestsInTx(trx, targetRebaseInput, targetChecksHeldElsewhere);
+  }
 
   // 1. Mark source redirected to canonicalTarget and flatten any chains pointing to source
   await trx
@@ -2460,7 +2496,8 @@ export async function mergeMediaInTx(
     });
   }
   if (adoptedSeasons) {
-    // TMDB only adds seasons to the ones the target lists, so no segment of it moves (#262).
+    // TMDB only adds seasons to the ones the target lists (#262), or the target's own entry has
+    // already moved onto the TMDB season it is (#272): no other segment of it moves.
     await trx
       .updateTable("media")
       .set({ seasons: JSON.stringify(adoptedSeasons), updated_at: now })
