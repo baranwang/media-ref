@@ -380,6 +380,22 @@ function installmentsReachFinale(
   return closed || installmentComplete(parts.get(scope.count)!, earlierParts);
 }
 
+/**
+ * Whether the catalog's episode list says which installment ends the season: its last regular
+ * episode names one (第12期, 12案), or any episode names one past the count. Then the count is not
+ * where the season ends, and the list alone decides whether a collection reaches the finale.
+ */
+function listNamesFinaleInstallment(
+  episodes: readonly SeasonEpisode[],
+  scope: CoverageScope,
+): boolean {
+  const named = episodes
+    .filter((ep) => !ep.title || scope.season === 0 || !hasVarietyExtraMarker(ep.title))
+    .toSorted((a, b) => a.episode - b.episode)
+    .map((ep) => (ep.title ? episodeInstallment({ index: ep.episode, title: ep.title }) : null));
+  return named.at(-1) != null || named.some((n) => n !== null && n.number > scope.count);
+}
+
 /** How far a platform's entry may air from the catalog's date for the same broadcast. */
 const SAME_BROADCAST_DAYS = 7;
 
@@ -444,11 +460,13 @@ export function seasonCoverageConflict(
       const byList =
         reachesFinale && (sameBaseline || airsWithCollection(info, scope, finale?.airDate ?? null));
       // Installments against the count, only where the review saw the season: listed without
-      // episodes, or with episodes whose titles do not name the installments (第一回, 特辑).
+      // episodes, or with episodes that do not say which installment ends it (第一回, 特辑). A list
+      // that names its finale's installment decides alone.
       const byInstallments =
         counted &&
         ((episodes.length === 0 && catalog.seasonsWithoutEpisodeList?.includes(scope.season)) ||
-          catalog.reviewedSeasons?.includes(scope.season)) &&
+          (catalog.reviewedSeasons?.includes(scope.season) &&
+            !listNamesFinaleInstallment(episodes, scope))) &&
         installmentsReachFinale(info, scope, airYear);
       if (!sameSeason || (!byList && !byInstallments))
         return {

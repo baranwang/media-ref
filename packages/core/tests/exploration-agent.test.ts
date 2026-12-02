@@ -1001,6 +1001,41 @@ describe("season coverage of a Douban-counted whole season on a TMDB catalog (#2
     ];
     expect(coverage(earth, earthInfo, bounded)).toBe("season_finale_unverified");
   });
+
+  test("an episode list naming a later final installment is not overruled by the count", () => {
+    // TMDB lists 10 episodes, the last one 第12期; the collection holds 第1–10期 only.
+    const dates = Array.from({ length: 10 }, (_, i) =>
+      new Date(Date.UTC(2026, 5, 27 + i * 7)).toISOString().slice(0, 10),
+    );
+    const sample = {
+      tmdb: "tmdb:tv:1",
+      season: 1,
+      airYear: 2026,
+      title: "某综艺",
+      catalogEpisodes: dates.map((airDate, i) => [i + 1, `第${i === 9 ? 12 : i + 1}期`, airDate]),
+    };
+    const info: CollectionInfo = {
+      namespace: "tencent",
+      canonicalId: "mzc1",
+      title: "某综艺",
+      year: 2026,
+      mediaType: "tv",
+      featureEpisodeCount: 10,
+      featureEpisodes: dates.map((airDate, i) => ({
+        index: i + 1,
+        title: `第${i + 1}期`,
+        longTitle: `第${i + 1}期：节目`,
+        airDate,
+      })),
+    };
+    for (const baseline of ["douban", "tmdb"] as const) {
+      for (const reviewed of [false, true]) {
+        expect(coverage(sample, info, wholeSeason(1, baseline), { reviewed })).toBe(
+          "season_finale_unverified",
+        );
+      }
+    }
+  });
 });
 
 describe("get_catalog_season stillAiring", () => {
