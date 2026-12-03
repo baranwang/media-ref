@@ -1364,6 +1364,8 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
       const queryTools = buildQueryTools(toolCtx).filter((t) => !OMITTED_QUERY_TOOLS.has(t.name));
       const offered = new Set(queryTools.map((t) => t.name));
 
+      // Requests whose approval already came back once for missing reasons (#289).
+      const reasonsAsked = new Set<ReviewMember>();
       const conclude = async (call: ModelToolCall, step: number): Promise<unknown> => {
         const args = call.arguments ?? {};
         const member = single ? members[0] : members[Number(args.request) - 1];
@@ -1372,6 +1374,22 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
         }
         if (member.conclusion) {
           return { ok: false, error: "ALREADY_CONCLUDED" };
+        }
+        // An approval without a reason per conflict code would only count as a reject: say so
+        // once, so the model can conclude again instead of losing a mapping it checked.
+        if (call.name === "approve" && !reasonsAsked.has(member)) {
+          const given = parseReasons(args.reasons);
+          const missing = member.conflictCodes.filter(
+            (code) => !given.some((r) => r.code === code),
+          );
+          if (missing.length > 0) {
+            reasonsAsked.add(member);
+            return {
+              ok: false,
+              error: "MISSING_REASONS",
+              message: `approve needs one reason per conflict code; none for: ${missing.join(", ")}. Conclude again, with those reasons if you still approve.`,
+            };
+          }
         }
         member.conclusionStep = step;
         const text = (value: unknown) =>

@@ -1038,6 +1038,33 @@ describe("review agent (#75)", () => {
     );
   });
 
+  test("an approval without its reasons comes back once, so the model can give them (#289)", async () => {
+    const model: ScriptedModel = (request) => {
+      const turn = turnOf(request);
+      if (turn === 0) {
+        return reply(turn, [
+          ["get_collection", { namespace: "bilibili", id: "ss28888" }],
+          ["get_catalog_season", { season: 1 }],
+        ]);
+      }
+      return reply(turn, [["approve", { reasons: turn === 1 ? [] : reasonsFor(request) }]]);
+    };
+    const { submit, drain, changeRequest, outbound } = track(await setup(model));
+    const id = await submit();
+
+    await drain();
+
+    const cr = await changeRequest(id);
+    expect(cr.status).toBe("approved");
+    expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({
+      verdict: "approve",
+      fallback: null,
+    });
+    const refused = outbound.modelRequests[2]!.messages.filter((m) => m.role === "tool").at(-1);
+    expect(refused?.content).toContain("MISSING_REASONS");
+    expect(refused?.content).toContain("target_episode_start_mismatch");
+  });
+
   test("a session that runs out of time mid-turn is a rejection, not an outage to retry", async () => {
     // The model never answers: the session's time budget ends the call.
     const model = (() => new Promise(() => {})) as unknown as ScriptedModel;

@@ -92,6 +92,8 @@ const TENCENT_SEARCH_PAGE_SIZE = 30;
 const TENCENT_SEARCH_TYPE_NAMES = new Set(["电视剧", "动漫", "电影", "纪录片", "综艺"]);
 
 const NUMERIC_EPISODE_LABEL_PATTERN = /^0*[1-9]\d*$/;
+/** "第1集", "第1集：14岁采访实录": an episode number leading a descriptive label. */
+const LEADING_EPISODE_LABEL_PATTERN = /^第\s*0*[1-9]\d*\s*集(?=$|[\s:：（(])/u;
 const BONUS_OR_TRAILER_LABEL_PATTERN =
   /彩蛋|预告|花絮|特辑|先导|片段|看点|片花|番外|宣传片|幕后|解读|剧透|抢先看|MV/iu;
 const MAX_EPISODE_TAB_PAGES = 100;
@@ -340,9 +342,16 @@ function extractIntroItemParams(
   return fallback;
 }
 
+/**
+ * How a list item is read: a "movie" list takes any titled entry, a "tv" list only numbered
+ * episodes or variety broadcasts, and a "genre" list (tv only by its 动漫 / 纪录片 channel, which
+ * files films too) also takes "第N集：…" labels (#289).
+ */
+type FeatureRule = "movie" | "tv" | "genre";
+
 function isFeatureEpisodeItem(
   params: Record<string, unknown>,
-  mediaType: MediaType | null,
+  rule: FeatureRule,
   collectionTitle: string,
 ): boolean {
   const isTrailer = params.is_trailer;
@@ -360,8 +369,16 @@ function isFeatureEpisodeItem(
     return false;
   }
 
-  if (mediaType === "movie") {
+  if (rule === "movie") {
     return Boolean(title ?? cTitleOutput ?? nonEmptyString(params.play_title));
+  }
+  if (
+    rule === "genre" &&
+    [title, cTitleOutput].some(
+      (label) => label !== null && LEADING_EPISODE_LABEL_PATTERN.test(label),
+    )
+  ) {
+    return true;
   }
 
   const titleIsNumeric = title !== null && NUMERIC_EPISODE_LABEL_PATTERN.test(title);
@@ -386,13 +403,13 @@ function isRecognizedExtraItem(params: Record<string, unknown>, collectionTitle:
 
 function appendFilteredFeatureEpisodes(
   rawItems: readonly Record<string, unknown>[],
-  mediaType: MediaType | null,
+  rule: FeatureRule,
   collectionTitle: string,
   seenVids: Set<string>,
   target: FeatureEpisode[],
 ): void {
   for (const params of rawItems) {
-    if (!isFeatureEpisodeItem(params, mediaType, collectionTitle)) {
+    if (!isFeatureEpisodeItem(params, rule, collectionTitle)) {
       continue;
     }
 
@@ -686,8 +703,14 @@ export const tencentAdapter: Tier3Adapter<"tencent"> = {
     }
 
     const episodeModules = collectModuleDatas(episodeEnvelope.moduleListDatas);
+    const rule: FeatureRule = mediaType === "movie" ? "movie" : fromGenre ? "genre" : "tv";
     const featureEpisodes: FeatureEpisode[] = [];
     const seenVids = new Set<string>();
+    // A genre channel's film may label its feature like a film ("纪录片《九零后》:…"): read as a
+    // film's list, used only when no item reads as an episode (#289).
+    const filmReading: FeatureEpisode[] = [];
+    const filmReadingVids = new Set<string>();
+    let filmReadingUnclassified = 0;
     const seenContexts = new Set<string>([""]);
     const tabContexts = new Set<string>();
     type Page = { context: string; module?: Record<string, unknown> };
@@ -724,14 +747,21 @@ export const tencentAdapter: Tier3Adapter<"tencent"> = {
         listedItems += items.length;
         unclassifiedItems += items.filter(
           (params) =>
-            !isFeatureEpisodeItem(params, mediaType, title) &&
-            !isRecognizedExtraItem(params, title),
+            !isFeatureEpisodeItem(params, rule, title) && !isRecognizedExtraItem(params, title),
         ).length;
+        if (rule === "genre") {
+          filmReadingUnclassified += items.filter(
+            (params) =>
+              !isFeatureEpisodeItem(params, "movie", title) &&
+              !isRecognizedExtraItem(params, title),
+          ).length;
+          appendFilteredFeatureEpisodes(items, "movie", title, filmReadingVids, filmReading);
+        }
         // A position within a season chapter; sub-category chapters label items "正片" instead.
         chaptered ||= items.some((params) =>
           NUMERIC_EPISODE_LABEL_PATTERN.test(nonEmptyString(params.episode_on_chapter) ?? ""),
         );
-        appendFilteredFeatureEpisodes(items, mediaType, title, seenVids, featureEpisodes);
+        appendFilteredFeatureEpisodes(items, rule, title, seenVids, featureEpisodes);
         const next = nextPageContext(asRecord(module.module_params), context);
         if (next && !tabContexts.has(next)) pages.push({ context: next });
         continue;
@@ -748,6 +778,10 @@ export const tencentAdapter: Tier3Adapter<"tencent"> = {
       }
     }
 
+    if (rule === "genre" && featureEpisodes.length === 0 && filmReading.length > 0) {
+      featureEpisodes.push(...filmReading);
+      unclassifiedItems = filmReadingUnclassified;
+    }
     const broadcast = selectBroadcastEpisodes(featureEpisodes);
     // The cover's own tag reads 预告片 before release (珠穆朗玛：云中彼岸 mzc00200tfbe6n8); a released
     // film reads VIP, or nothing once its rights end (恐怖游轮 sdp001tprrv9h7t).

@@ -23,8 +23,22 @@ const FILM_RUNTIME_TOLERANCE_RATIO = 0.15;
 const FILM_RUNTIME_TOLERANCE_MIN_SECONDS = 3 * 60;
 /** How far a platform entry may run from the catalog episode it is mapped to and still be it. */
 const EPISODE_RUNTIME_TOLERANCE_RATIO = 0.15;
-/** Labels of a TV edit, a recap or a special: one long entry that is still not the film. */
-const NOT_A_FILM_MARKER = /总集|總集|特别篇|特別篇|tv\s*版|电视版|電視版|剧集版|劇集版/iu;
+/** Labels of a TV edit, a recap, a special or a commentary (解说, 速看): still not the film. */
+const NOT_A_FILM_MARKER =
+  /总集|總集|特别篇|特別篇|tv\s*版|电视版|電視版|剧集版|劇集版|解说|解說|速看/iu;
+/** A film split into parts runs over at most this many entries (上 / 中 / 下, (一) … (四)). */
+const FILM_MAX_PARTS = 4;
+const PART_HALVES: Readonly<Record<number, readonly string[]>> = {
+  2: ["上", "下"],
+  3: ["上", "中", "下"],
+};
+const CHINESE_PART_NUMERALS = "一二三四五六七八九十";
+/** "…（上）", "大闹天宫 上", "63UP 下集", "上部": a half or third of the film. */
+const PART_HALF_PATTERN = /(?:^|[\s（(【:：·_-])([上中下])(?:集|部|篇)?\s*(?:[)）】]|$)/u;
+/** "（一）", "(二)": a numbered part. */
+const PART_NUMERAL_PATTERN = /[（(]\s*([一二三四五六七八九十])\s*[)）]/u;
+/** "1", "01", "第1集", "第1集：56岁采访实录": the entry's episode number. */
+const PART_EPISODE_PATTERN = /^(?:0*([1-9]\d*)|第\s*0*([1-9]\d*)\s*集(?=$|[\s:：（(]))/u;
 
 /**
  * Whether an entry runs as long as the film: within the tolerance of the catalog's runtime when
@@ -46,23 +60,74 @@ function runsAsLongAsTheFilm(
   return Math.abs(durationSeconds - runtimeSeconds) <= tolerance;
 }
 
+/** The labels of each entry, in order, mark them as the film's successive parts. */
+function arePartsOfOneFilm(episodes: readonly FeatureEpisode[]): boolean {
+  const labelsOf = (ep: FeatureEpisode) =>
+    [ep.title, ep.longTitle].flatMap((l) => (l && l.trim() ? [l.trim()] : []));
+  const marks = (pattern: RegExp, read: (m: RegExpMatchArray) => string | number | undefined) =>
+    episodes.map((ep) => {
+      for (const label of labelsOf(ep)) {
+        const match = label.match(pattern);
+        const value = match ? read(match) : undefined;
+        if (value !== undefined) return value;
+      }
+      return undefined;
+    });
+  const inOrder = (
+    values: readonly (string | number | undefined)[],
+    expected: readonly unknown[],
+  ) => values.length === expected.length && values.every((v, i) => v === expected[i]);
+  const ordinals = episodes.map((_, i) => i + 1);
+  return (
+    inOrder(
+      marks(PART_HALF_PATTERN, (m) => m[1]),
+      PART_HALVES[episodes.length] ?? [],
+    ) ||
+    inOrder(
+      marks(PART_NUMERAL_PATTERN, (m) => CHINESE_PART_NUMERALS.indexOf(m[1]!) + 1),
+      ordinals,
+    ) ||
+    inOrder(
+      marks(PART_EPISODE_PATTERN, (m) => Number(m[1] ?? m[2])),
+      ordinals,
+    )
+  );
+}
+
 /**
  * Whether a collection is tv only because its platform files it under a genre channel (动漫, 纪录片,
- * 少儿, 国创), while it holds a single feature entry of the film's length, as a film in that
- * channel does. Its media type then says nothing against a movie: the review agent decides,
- * instead of no one. A series, a TV edit, a recap or a clip keeps the plain media_type_mismatch.
+ * 少儿, 国创), while its feature entries are the film, as a film in that channel is listed: a
+ * single entry of the film's length, or the film split into a few parts (上 / 中 / 下, (一) (二),
+ * episodes 1, 2, 3) that together run as long as the catalog runtime (#289). Its media type then
+ * says nothing against a movie: the review agent decides, instead of no one. A series, a TV edit,
+ * a recap, a commentary or a clip keeps the plain media_type_mismatch.
  */
 function isFilmInGenreChannel(
   collection: CollectionInfo,
   catalogRuntimeMinutes: number | null | undefined,
 ): boolean {
   if (collection.mediaType !== "tv" || collection.mediaTypeFromGenre !== true) return false;
-  const [only, ...rest] = collection.featureEpisodes;
-  if (!only || rest.length > 0 || collection.featureEpisodeCount !== 1) return false;
-  if (!runsAsLongAsTheFilm(only.durationSeconds, catalogRuntimeMinutes)) return false;
-  return ![collection.title, only.title, only.longTitle].some(
-    (label) => label && NOT_A_FILM_MARKER.test(label),
-  );
+  const episodes = collection.featureEpisodes;
+  if (episodes.length === 0 || collection.featureEpisodeCount !== episodes.length) return false;
+  if (
+    [collection.title, ...episodes.flatMap((ep) => [ep.title, ep.longTitle])].some(
+      (label) => label && NOT_A_FILM_MARKER.test(label),
+    )
+  ) {
+    return false;
+  }
+  if (episodes.length === 1) {
+    return runsAsLongAsTheFilm(episodes[0]!.durationSeconds, catalogRuntimeMinutes);
+  }
+  // Parts are held to the catalog runtime: without one, a short series would pass as well.
+  if (episodes.length > FILM_MAX_PARTS) return false;
+  if (typeof catalogRuntimeMinutes !== "number" || catalogRuntimeMinutes <= 0) return false;
+  let total = 0;
+  for (const ep of episodes) {
+    if (typeof ep.durationSeconds !== "number" || ep.durationSeconds <= 0) return false;
+    total += ep.durationSeconds;
+  }
+  return runsAsLongAsTheFilm(total, catalogRuntimeMinutes) && arePartsOfOneFilm(episodes);
 }
 
 /**
@@ -1007,7 +1072,7 @@ export function evaluateEvidenceGateStep1(
         step: 1,
         code: "media_type_genre_channel",
         field: "mediaType",
-        message: `Media type unverified: catalog=movie; ${collection.namespace}:${collection.canonicalId} is tv only by its genre channel and holds one entry of the film's length. Check it is the whole film, not a series, a TV edit or a recap.`,
+        message: `Media type unverified: catalog=movie; ${collection.namespace}:${collection.canonicalId} is tv only by its genre channel and holds the film's length in one entry or in its parts. Check it is the whole film, not a series, a TV edit or a recap.`,
         ...values,
       });
     } else if (isEpisodeFiledAsFilm(catalog, collection, segments)) {
