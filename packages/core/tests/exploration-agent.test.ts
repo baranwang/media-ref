@@ -1141,6 +1141,62 @@ describe("season coverage of a Douban-counted whole season on a TMDB catalog (#2
     expect(check(10)).toBeNull();
     expect(check(11)).toBe("season_finale_unverified");
   });
+
+  test("a season of the same year and count airing months apart is not left to the count", () => {
+    // TMDB lists 10 episodes naming no installment, aired 2026-01..03; the collection's 第1–10期
+    // aired 2026-07..09, another season of the same show (#277).
+    const weekly = (month: number, day: number) =>
+      Array.from({ length: 10 }, (_, i) =>
+        new Date(Date.UTC(2026, month, day + i * 7)).toISOString().slice(0, 10),
+      );
+    const info: CollectionInfo = {
+      namespace: "tencent",
+      canonicalId: "mzc1",
+      title: "某综艺",
+      year: 2026,
+      mediaType: "tv",
+      featureEpisodeCount: 10,
+      featureEpisodes: weekly(6, 4).map((airDate, i) => ({
+        index: i + 1,
+        title: `第${i + 1}期`,
+        longTitle: `第${i + 1}期：节目`,
+        airDate,
+      })),
+    };
+    const check = (airDates: readonly (string | null)[], baseline: "douban" | "tmdb") =>
+      seasonCoverageConflict(
+        {
+          namespace: "tmdb",
+          canonicalId: "tv:1",
+          title: "某综艺",
+          year: 2026,
+          mediaType: "tv",
+          externalIds: {},
+          seasons: [{ season: 1, episodeCount: 10, airYear: 2026 }],
+          seasonEpisodes: {
+            1: airDates.map((airDate, i) => ({
+              episode: i + 1,
+              title: `旅程 ${i + 1} 站`,
+              airDate,
+            })),
+          },
+          reviewedSeasons: [1],
+        },
+        info,
+        wholeSeason(1, baseline),
+      )?.code ?? null;
+    for (const baseline of ["douban", "tmdb"] as const) {
+      expect(check(weekly(0, 3), baseline)).toBe("season_finale_unverified");
+      // The same list aired with the collection, or undated, still leaves the finale to the count.
+      expect(check(weekly(6, 4), baseline)).toBeNull();
+      expect(
+        check(
+          Array.from({ length: 10 }, () => null),
+          baseline,
+        ),
+      ).toBeNull();
+    }
+  });
 });
 
 describe("get_catalog_season stillAiring", () => {

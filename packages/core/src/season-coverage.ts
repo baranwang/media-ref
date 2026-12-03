@@ -499,12 +499,15 @@ export function seasonCoverageConflict(
       // Installments against the count, only where the review saw the season: listed without
       // episodes, or with a whole episode list that does not say which installment ends it
       // (第一回, 特辑). A list that names its finale's installment, or that the review saw only
-      // part of, decides alone.
+      // part of, decides alone. A list's dated finale must air within days of the collection's
+      // entry, as for byList, so another season of the same year and count is not taken for it
+      // (#277); an undated one leaves the count alone to decide.
       const byInstallments =
         counted &&
         ((episodes.length === 0 && catalog.seasonsWithoutEpisodeList?.includes(scope.season)) ||
           (catalog.reviewedSeasons?.includes(scope.season) &&
-            listLeavesFinaleUnnamed(episodes, scope))) &&
+            listLeavesFinaleUnnamed(episodes, scope) &&
+            airsWithCollection(info, scope, finale?.airDate ?? null))) &&
         installmentsReachFinale(info, scope, airYear);
       if (!sameSeason || (!byList && !byInstallments))
         return {
