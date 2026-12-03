@@ -46,7 +46,7 @@ import {
   type CatalogGatewayConfig,
   type CatalogTargetSnapshot,
 } from "./catalog-gateway.ts";
-import { catalogRuntimeSeconds, derivativeWorkSignal } from "./derivative-work.ts";
+import { catalogRuntimeSeconds, derivativeWorkSignal, mappedPositions } from "./derivative-work.ts";
 import { ensureDemandExplorableNowInTx, reopenDemandsAfterRevokeInTx } from "./demands.ts";
 import {
   evaluateEvidenceGateStep1,
@@ -2119,22 +2119,36 @@ export function keepsSubmission(
 /**
  * A collection that is a derivative work (同人, 导看, 解说 …, or episodes far shorter than the
  * catalog's) is never the feature, whatever the model concluded and however the platform labels
- * it (#241). The catalog runtime comes from the seasons this session fetched.
+ * it (#241). The catalog runtime comes from the seasons this session fetched. Durations are those
+ * of the positions `segments` map, so a variety collection's shorter cuts between its full
+ * episodes don't count against them (#290); a non-linear mapping names none, so every entry counts.
  */
 function derivativeWorkBlocker(
-  catalog: Pick<CatalogEvidence, "title" | "originalTitle" | "aliases"> | undefined,
+  catalog: Pick<CatalogEvidence, "title" | "originalTitle" | "aliases" | "seasons"> | undefined,
   collection: CollectionInfo,
-  segments: ReadonlyArray<{ season: number }>,
+  segments: ReadonlyArray<{
+    season: number;
+    episodeStart: number;
+    episodeEnd: number | null;
+    targetEpisodeStart: number;
+    nonLinear?: boolean | null;
+  }>,
   fetched: SessionFetches,
 ): string | null {
   const seasons = new Set(segments.map((s) => s.season));
   const episodes = Object.entries(fetched.seasonEpisodes)
     .filter(([season]) => seasons.has(Number(season)))
     .flatMap(([, list]) => list);
+  const positions = mappedPositions(
+    segments,
+    collection.featureEpisodes.length,
+    (season) => catalog?.seasons?.find((s) => s.season === season)?.episodeCount ?? null,
+  );
   const signal = derivativeWorkSignal(
     [catalog?.title, catalog?.originalTitle, ...(catalog?.aliases ?? [])],
     collection,
     catalogRuntimeSeconds(episodes),
+    positions,
   );
   return signal ? `${signal.code}: ${signal.detail}` : null;
 }
