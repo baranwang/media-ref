@@ -48,11 +48,16 @@ export interface DerivativeWorkSignal {
  * - its title, original title or an alias carries a derivative marker the catalog titles don't;
  * - most of its feature episodes' titles carry one (a plain collection title over 解说 entries);
  * - `catalogRuntimeSeconds` is known and its feature episodes' median duration is well under it.
+ *   With `positions` (the 1-based collection positions a submission maps), only the entries
+ *   at those positions count: a Youku variety collection files 「入坑必刷版」「会员版」 cuts between
+ *   its full episodes, and their number says nothing about the episodes mapped (#290). Without
+ *   positions (a non-linear whole-season mapping) every feature episode counts.
  */
 export function derivativeWorkSignal(
   catalogTitles: ReadonlyArray<string | null | undefined>,
   collection: Pick<CollectionInfo, "title" | "originalTitle" | "aliases" | "featureEpisodes">,
   catalogRuntimeSeconds: number | null = null,
+  positions: ReadonlyArray<number> | null = null,
 ): DerivativeWorkSignal | null {
   const catalogMarkers = new Set(
     catalogTitles.flatMap((title) => (typeof title === "string" ? markersIn(title) : [])),
@@ -84,7 +89,17 @@ export function derivativeWorkSignal(
     };
   }
 
-  const median = medianDurationSeconds(collection.featureEpisodes);
+  const mapped = (positions ?? []).flatMap((position) => {
+    const ep = collection.featureEpisodes[position - 1];
+    return ep ? [ep] : [];
+  });
+  // The mapped entries are the submission itself: one is enough to judge, as a single 速看版
+  // mapped to a full episode is as wrong as twelve.
+  const median =
+    mapped.length > 0
+      ? medianDurationSeconds(mapped, 1)
+      : medianDurationSeconds(collection.featureEpisodes);
+  const scope = mapped.length > 0 ? "median mapped episode" : "median episode";
   if (
     catalogRuntimeSeconds !== null &&
     catalogRuntimeSeconds >= MIN_CATALOG_RUNTIME_SECONDS &&
@@ -93,21 +108,22 @@ export function derivativeWorkSignal(
   ) {
     return {
       code: "episode_duration_too_short",
-      detail: `median episode ${Math.round(median)}s against a catalog runtime of ${Math.round(catalogRuntimeSeconds)}s`,
+      detail: `${scope} ${Math.round(median)}s against a catalog runtime of ${Math.round(catalogRuntimeSeconds)}s`,
     };
   }
   return null;
 }
 
-/** Median of the known durations, or null when fewer than three are known. */
+/** Median of the known durations, or null when fewer than `minKnown` (three) are known. */
 export function medianDurationSeconds(
   episodes: ReadonlyArray<{ durationSeconds?: number | null }>,
+  minKnown = 3,
 ): number | null {
   const known = episodes
     .map((ep) => ep.durationSeconds)
     .filter((d): d is number => typeof d === "number" && d > 0)
     .toSorted((a, b) => a - b);
-  if (known.length < 3) return null;
+  if (known.length < Math.max(1, minKnown)) return null;
   const mid = Math.floor(known.length / 2);
   return known.length % 2 === 1 ? known[mid]! : (known[mid - 1]! + known[mid]!) / 2;
 }
@@ -121,4 +137,32 @@ export function catalogRuntimeSeconds(
       durationSeconds: typeof ep.runtimeMinutes === "number" ? ep.runtimeMinutes * 60 : null,
     })),
   );
+}
+
+/**
+ * The 1-based collection positions `segments` map (platform position = `targetEpisodeStart`, one
+ * per catalog episode), or null when a segment is non-linear and so names no positions. An open
+ * end runs to the season's end, at most to the collection's end.
+ */
+export function mappedPositions(
+  segments: ReadonlyArray<{
+    season: number;
+    episodeStart: number;
+    episodeEnd: number | null;
+    targetEpisodeStart: number;
+    nonLinear?: boolean | null;
+  }>,
+  available: number,
+  seasonEpisodeCount: (season: number) => number | null,
+): number[] | null {
+  if (segments.length === 0 || segments.some((s) => s.nonLinear)) return null;
+  const positions = new Set<number>();
+  for (const s of segments) {
+    const end = s.episodeEnd ?? seasonEpisodeCount(s.season) ?? Number.POSITIVE_INFINITY;
+    const last = Math.min(available, s.targetEpisodeStart + end - s.episodeStart);
+    for (let position = s.targetEpisodeStart; position <= last; position++) {
+      positions.add(position);
+    }
+  }
+  return [...positions].toSorted((a, b) => a - b);
 }

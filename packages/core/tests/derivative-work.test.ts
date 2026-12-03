@@ -1,5 +1,9 @@
 import { describe, expect, test } from "vite-plus/test";
-import { catalogRuntimeSeconds, derivativeWorkSignal } from "../src/derivative-work.ts";
+import {
+  catalogRuntimeSeconds,
+  derivativeWorkSignal,
+  mappedPositions,
+} from "../src/derivative-work.ts";
 
 const episodes = (count: number, title: (i: number) => string, durationSeconds: number) =>
   Array.from({ length: count }, (_, i) => ({ index: i + 1, title: title(i + 1), durationSeconds }));
@@ -48,6 +52,100 @@ describe("derivativeWorkSignal (#241)", () => {
         20 * 60,
       ),
     ).toBeNull();
+  });
+
+  // 极限挑战 第九季 on Youku (#290): 12 full episodes at positions 1, 5, 8 … 35 among 26 shorter
+  // 「入坑必刷版」「会员版」「超前营业版」 cuts; 38 entries in all, TMDB's episodes run 6990s.
+  const FULL_POSITIONS = [1, 5, 8, 11, 14, 17, 20, 23, 26, 29, 32, 35];
+  const goFighting = {
+    title: "极限挑战 第九季",
+    featureEpisodes: Array.from({ length: 38 }, (_, i) => {
+      const full = FULL_POSITIONS.includes(i + 1);
+      return {
+        index: i + 1,
+        title: full ? `第${i + 1}期` : `第${i + 1}期 入坑必刷版`,
+        durationSeconds: full ? 6600 : 2045,
+      };
+    }),
+  };
+
+  test("a variety collection's shorter cuts don't count against the full episodes mapped (#290)", () => {
+    // Every entry counts: the cuts outnumber the episodes and pull the median down.
+    expect(derivativeWorkSignal(["极限挑战"], goFighting, 6990)).toMatchObject({
+      code: "episode_duration_too_short",
+    });
+    // Only the mapped positions count: they are full episodes.
+    expect(derivativeWorkSignal(["极限挑战"], goFighting, 6990, FULL_POSITIONS)).toBeNull();
+  });
+
+  test("mapped entries far shorter than the catalog's are still refused (精编版, 速看版)", () => {
+    const cuts = [2, 3, 4, 6, 7, 9, 10, 12, 13, 15, 16, 18];
+    expect(derivativeWorkSignal(["极限挑战"], goFighting, 6990, cuts)).toMatchObject({
+      code: "episode_duration_too_short",
+      detail: "median mapped episode 2045s against a catalog runtime of 6990s",
+    });
+    // One mapped entry is enough to judge.
+    expect(derivativeWorkSignal(["极限挑战"], goFighting, 6990, [2])).toMatchObject({
+      code: "episode_duration_too_short",
+    });
+    expect(derivativeWorkSignal(["极限挑战"], goFighting, 6990, [1])).toBeNull();
+  });
+
+  test("a collection of three-minute guides is refused on the positions mapped too (#241)", () => {
+    const guide = { title: "牧神记", featureEpisodes: episodes(610, (i) => `第${i}话`, 179) };
+    const positions = mappedPositions(
+      [{ season: 1, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1 }],
+      610,
+      () => 52,
+    );
+    expect(positions).toHaveLength(52);
+    expect(derivativeWorkSignal(["牧神记"], guide, 20 * 60, positions)).toMatchObject({
+      code: "episode_duration_too_short",
+    });
+  });
+
+  test("positions out of the collection fall back to every entry", () => {
+    expect(derivativeWorkSignal(["极限挑战"], goFighting, 6990, [100])).toMatchObject({
+      code: "episode_duration_too_short",
+      detail: "median episode 2045s against a catalog runtime of 6990s",
+    });
+  });
+
+  test("mappedPositions lists the positions segments map, or null for a non-linear one", () => {
+    const count = (season: number) => (season === 1 ? 6 : null);
+    expect(
+      mappedPositions(
+        [
+          { season: 1, episodeStart: 1, episodeEnd: 2, targetEpisodeStart: 1 },
+          { season: 1, episodeStart: 3, episodeEnd: 3, targetEpisodeStart: 5 },
+        ],
+        10,
+        count,
+      ),
+    ).toEqual([1, 2, 5]);
+    // An open end runs to the season's end, at most to the collection's.
+    expect(
+      mappedPositions(
+        [{ season: 1, episodeStart: 4, episodeEnd: null, targetEpisodeStart: 2 }],
+        10,
+        count,
+      ),
+    ).toEqual([2, 3, 4]);
+    expect(
+      mappedPositions(
+        [{ season: 2, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 8 }],
+        10,
+        count,
+      ),
+    ).toEqual([8, 9, 10]);
+    expect(
+      mappedPositions(
+        [{ season: 1, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1, nonLinear: true }],
+        10,
+        count,
+      ),
+    ).toBeNull();
+    expect(mappedPositions([], 10, count)).toBeNull();
   });
 
   test("catalogRuntimeSeconds takes the median of listed TMDB runtimes", () => {

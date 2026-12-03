@@ -237,6 +237,32 @@ function httpStub(request: ExternalHttpRequest): ExternalHttpResponse {
       },
     });
   }
+  if (request.namespace === "bilibili" && url.includes("season_id=28894")) {
+    // 灵笼 as a Youku variety collection files a show (#290): each full 25-minute episode is
+    // followed by two four-minute cuts (会员版, 超前营业版), so the cuts outnumber the episodes.
+    // No entry names its episode, so the gate cannot verify the skipped positions itself.
+    return jsonResponse(url, {
+      code: 0,
+      message: "success",
+      result: {
+        season_id: 28894,
+        title: "灵笼",
+        type: 4,
+        ...premieredOn("2019-07-13 11:00:00"),
+        episodes: Array.from({ length: 12 }).flatMap((_, i) =>
+          ["正片", "会员版", "超前营业版"].map((cut, j) => ({
+            id: 360000 + i * 3 + j,
+            title: cut,
+            long_title: "",
+            badge: "",
+            badge_type: 0,
+            section_type: 0,
+            duration: j > 0 ? 240000 : 1500000,
+          })),
+        ),
+      },
+    });
+  }
   if (request.namespace === "bilibili" && url.includes("season_id=28889")) {
     // 灵笼's second half on its own: TMDB season 1 episodes 7–12.
     return jsonResponse(url, {
@@ -1320,6 +1346,98 @@ describe("review agent (#75)", () => {
         },
       });
       expect(cr.applied_association_id).toBeNull();
+    },
+  );
+
+  /** 灵笼 episode n at its own position in ss28894 (#290), or at a cut's after it (offset 1, 2). */
+  const varietySegments = (offset = 0) =>
+    Array.from({ length: 12 }, (_, i) => ({
+      season: 1,
+      episodeStart: i + 1,
+      episodeEnd: i + 1,
+      targetEpisodeStart: i * 3 + 1 + offset,
+    }));
+
+  test.each([
+    { offset: 0, expected: "approved", fallback: null },
+    {
+      offset: 1,
+      expected: "rejected",
+      fallback: expect.stringContaining("episode_duration_too_short"),
+    },
+  ])(
+    "极限挑战 (#290): durations are those of the positions mapped, not of the cuts between them (offset $offset)",
+    async ({ offset, expected, fallback }) => {
+      const approves: ScriptedModel = (request) => {
+        const turn = turnOf(request);
+        if (turn === 0) {
+          return reply(turn, [
+            ["get_collection", { namespace: "bilibili", id: "ss28894" }],
+            ["get_catalog_season", { season: 1 }],
+          ]);
+        }
+        return reply(turn, [
+          [
+            "approve",
+            {
+              reasons: conflictCodes(request).map((code) => ({
+                code,
+                reason: "每期正片后的两条是会员版、超前营业版，映射只取正片",
+              })),
+            },
+          ],
+        ]);
+      };
+      const ctx = track(await setup(approves));
+      const id = await ctx.submit("ss28894", {
+        segments: varietySegments(offset).map((s) => ({ ...s, baseline: "tmdb" })),
+      });
+      await ctx.drain();
+      // Every entry's median is a cut's four minutes, under 40% of TMDB's 25.
+      expect(await ctx.changeRequest(id)).toMatchObject({
+        status: expected,
+        evidence: { reviewAgent: { concluded: "approve", fallback } },
+      });
+    },
+  );
+
+  test.each([
+    { offset: 0, fallback: null },
+    { offset: 2, fallback: expect.stringContaining("episode_duration_too_short") },
+  ])(
+    "极限挑战 (#290): a correction is checked on the positions it maps (offset $offset)",
+    async ({ offset, fallback }) => {
+      const corrects: ScriptedModel = (request) => {
+        const turn = turnOf(request);
+        if (turn === 0) {
+          return reply(turn, [
+            ["get_collection", { namespace: "bilibili", id: "ss28894" }],
+            ["get_catalog_season", { season: 1 }],
+          ]);
+        }
+        return reply(turn, [
+          [
+            "reject_with_correction",
+            {
+              opinion: "正片在第 1、4、7……34 位，中间是会员版和超前营业版",
+              season: 1,
+              segments: varietySegments(offset),
+            },
+          ],
+        ]);
+      };
+      const ctx = track(await setup(corrects));
+      // Positions 1–12 run over the cuts.
+      const id = await ctx.submit("ss28894", {
+        segments: [
+          { season: 1, episodeStart: 1, episodeEnd: 12, targetEpisodeStart: 1, baseline: "tmdb" },
+        ],
+      });
+      await ctx.drain();
+      expect(await ctx.changeRequest(id)).toMatchObject({
+        status: "rejected",
+        evidence: { reviewAgent: { concluded: "reject_with_correction", fallback } },
+      });
     },
   );
 
