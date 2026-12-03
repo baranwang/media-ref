@@ -2042,6 +2042,202 @@ describe("Evidence Gate: a film in a genre channel (#227)", () => {
     });
   });
 
+  describe("a film split into parts (#289)", () => {
+    const upFilm = (runtimeMinutes: number | null): CatalogEvidence => ({
+      namespace: "tmdb",
+      canonicalId: "movie:116167",
+      mediaType: "movie",
+      title: "56 Up",
+      year: 2012,
+      seasons: [],
+      runtimeMinutes,
+      externalIds: { tmdb: "movie:116167" },
+    });
+    const parts = (
+      entries: Array<[string | undefined, number | undefined, string?]>,
+      overrides: Partial<CollectionInfo> = {},
+    ): CollectionInfo =>
+      film({
+        namespace: "tencent",
+        canonicalId: "mzc00200hdilc0z",
+        title: "人生七年8 56UP",
+        year: 2012,
+        featureEpisodeCount: entries.length,
+        featureEpisodes: entries.map(([title, durationSeconds, longTitle], i) => ({
+          index: i + 1,
+          ...(title ? { title } : {}),
+          ...(longTitle ? { longTitle } : {}),
+          durationSeconds,
+        })),
+        ...overrides,
+      });
+    // Only the media type conflict: titles and part counts are weighed apart from it.
+    const partCodes = (collection: CollectionInfo, runtimeMinutes: number | null) =>
+      evaluateEvidenceGateStep1(upFilm(runtimeMinutes), collection)
+        .conflicts.filter((c) => c.field === "mediaType")
+        .map((c) => c.code);
+
+    test.each([
+      {
+        // Tencent mzc00200hdilc0z: 2782 + 2780 + 2963 seconds against 2h24m.
+        name: "56UP in 上 / 中 / 下, with episode numbers",
+        collection: parts([
+          ["第1集：56岁采访实录（上）", 2782],
+          ["第2集：56岁采访实录（中）", 2780],
+          ["第3集：56岁采访实录（下）", 2963],
+        ]),
+        runtimeMinutes: 144,
+      },
+      {
+        // Bilibili ss48065: the position in title, the part in longTitle.
+        name: "63UP 上 / 中 / 下 on Bilibili",
+        collection: parts([
+          ["1", 2793, "63UP 上"],
+          ["2", 2784, "63UP 中"],
+          ["3", 2815, "63UP 下"],
+        ]),
+        runtimeMinutes: 140,
+      },
+      {
+        // Youku: 大闹天宫 上 / 下, 2998 + 3369 seconds against 1h54m.
+        name: "大闹天宫 上 / 下",
+        collection: parts([
+          ["大闹天宫 上", 2998],
+          ["大闹天宫 下", 3369],
+        ]),
+        runtimeMinutes: 114,
+      },
+      {
+        name: "parts numbered （一）（二）",
+        collection: parts([
+          ["某片（一）", 3000],
+          ["某片（二）", 3000],
+        ]),
+        runtimeMinutes: 100,
+      },
+      {
+        name: "consecutive episode numbers alone",
+        collection: parts([
+          ["1", 3000],
+          ["2", 3000],
+        ]),
+        runtimeMinutes: 100,
+      },
+    ])("$name: a conflict the review agent may weigh", ({ collection, runtimeMinutes }) => {
+      expect(partCodes(collection, runtimeMinutes)).toEqual(["media_type_genre_channel"]);
+    });
+
+    test.each([
+      {
+        // Tencent 人生七年4 28UP: 3 entries totalling 174 minutes against 28 Up's 2h16m.
+        name: "parts that run well past the runtime",
+        collection: parts([
+          ["第1集：28岁采访实录（上）", 3480],
+          ["第2集：28岁采访实录（中）", 3480],
+          ["第3集：28岁采访实录（下）", 3480],
+        ]),
+        runtimeMinutes: 136,
+      },
+      {
+        name: "a documentary series of many episodes",
+        collection: parts(
+          Array.from({ length: 8 }, (_, i): [string, number] => [String(i + 1), 1500]),
+        ),
+        runtimeMinutes: 200,
+      },
+      {
+        name: "a series whose few episodes happen to add up",
+        collection: parts([
+          ["风味人间 第一集", 3000],
+          ["风味人间 第二集", 3000],
+        ]),
+        runtimeMinutes: 100,
+      },
+      {
+        name: "parts out of order",
+        collection: parts([
+          ["大闹天宫 下", 3369],
+          ["大闹天宫 上", 2998],
+        ]),
+        runtimeMinutes: 114,
+      },
+      {
+        name: "episode numbers that skip",
+        collection: parts([
+          ["1", 3000],
+          ["3", 3000],
+        ]),
+        runtimeMinutes: 100,
+      },
+      {
+        name: "a part of unknown length",
+        collection: parts([
+          ["大闹天宫 上", 2998],
+          ["大闹天宫 下", undefined],
+        ]),
+        runtimeMinutes: 114,
+      },
+      {
+        name: "parts without a catalog runtime",
+        collection: parts([
+          ["大闹天宫 上", 2998],
+          ["大闹天宫 下", 3369],
+        ]),
+        runtimeMinutes: null,
+      },
+      {
+        name: "a listed part count short of the total",
+        collection: parts(
+          [
+            ["大闹天宫 上", 2998],
+            ["大闹天宫 下", 3369],
+          ],
+          { featureEpisodeCount: null },
+        ),
+        runtimeMinutes: 114,
+      },
+      {
+        name: "a recap in parts",
+        collection: parts([
+          ["大闹天宫 总集篇 上", 2998],
+          ["大闹天宫 总集篇 下", 3369],
+        ]),
+        runtimeMinutes: 114,
+      },
+      {
+        name: "a commentary in parts",
+        collection: parts([
+          ["大闹天宫 解说（上）", 2998],
+          ["大闹天宫 解说（下）", 3369],
+        ]),
+        runtimeMinutes: 114,
+      },
+      {
+        name: "a quick watch",
+        collection: parts([
+          ["1", 2998, "大闹天宫 速看 上"],
+          ["2", 3369, "大闹天宫 速看 下"],
+        ]),
+        runtimeMinutes: 114,
+      },
+    ])(
+      "$name keeps the media_type_mismatch no review overrides",
+      ({ collection, runtimeMinutes }) => {
+        expect(partCodes(collection, runtimeMinutes)).toContain("media_type_mismatch");
+        expect(partCodes(collection, runtimeMinutes)).not.toContain("media_type_genre_channel");
+      },
+    );
+
+    test("a single commentary entry of the film's length is not the film", () => {
+      expect(
+        partCodes(
+          parts([["大闹天宫 电影解说", 6400]], { title: "大闹天宫", featureEpisodeCount: 1 }),
+          114,
+        ),
+      ).toEqual(["media_type_mismatch"]);
+    });
+  });
+
   test("a tv catalog still matches a genre channel's series", () => {
     expect(
       evaluateEvidenceGateStep1(

@@ -1030,6 +1030,130 @@ describe("Tencent Video Tier 1 & Tier 2 adapter (#13)", () => {
       "第2期：杨迪带搬家礼",
     ]);
   });
+
+  describe("a film in the 纪录片 channel, labelled like a film or by 第N集 (#289)", () => {
+    const fetchDocumentary = (
+      cid: string,
+      intro: Record<string, unknown>,
+      items: Array<Record<string, unknown>>,
+    ) =>
+      tencentAdapter.fetchCollection(
+        cid,
+        createFakeOutboundClient({
+          fetchExternal(request) {
+            const body = JSON.parse(request.body ?? "{}") as {
+              page_params?: { page_id?: string };
+            };
+            return jsonResponse(
+              request.url,
+              body.page_params?.page_id === "detail_page_introduction"
+                ? makeIntroPayload(intro)
+                : makeEpisodePagePayload(items),
+            );
+          },
+        }),
+      );
+
+    test("counts a single 第1集：… entry as the feature", async () => {
+      // Shape of the live mzc00200hdul00n (人生七年2 14UP).
+      const result = await fetchDocumentary(
+        "mzc00200hdul00n",
+        { title: "人生七年2 14UP", year: "1970", type: "9" },
+        [
+          {
+            vid: "v1",
+            title: "第1集：14岁采访实录",
+            c_title_output: "第1集：14岁采访实录",
+            is_trailer: "0",
+            duration: "3104",
+          },
+        ],
+      );
+      expect(result.status).toBe("found");
+      if (result.status !== "found") return;
+      expect(result.info).toMatchObject({ mediaType: "tv", mediaTypeFromGenre: true });
+      expect(result.info.featureEpisodeCount).toBe(1);
+      expect(result.info.featureEpisodes).toMatchObject([
+        { index: 1, nativeEpisodeId: "v1", durationSeconds: 3104 },
+      ]);
+    });
+
+    test("counts 第N集：…（上 / 中 / 下） entries and drops a trailer", async () => {
+      // Shape of the live mzc00200hdilc0z (人生七年8 56UP).
+      const result = await fetchDocumentary(
+        "mzc00200hdilc0z",
+        { title: "人生七年8 56UP", year: "2012", type: "纪录片" },
+        [
+          ...[
+            ["第1集：56岁采访实录（上）", "2782"],
+            ["第2集：56岁采访实录（中）", "2780"],
+            ["第3集：56岁采访实录（下）", "2963"],
+          ].map(([title, duration], i) => ({
+            vid: `v${i + 1}`,
+            title,
+            c_title_output: title,
+            is_trailer: "0",
+            duration,
+          })),
+          { vid: "t1", title: "预告", c_title_output: "预告", is_trailer: "1" },
+        ],
+      );
+      expect(result.status).toBe("found");
+      if (result.status !== "found") return;
+      expect(result.info.featureEpisodeCount).toBe(3);
+      expect(result.info.featureEpisodes.map((e) => e.nativeEpisodeId)).toEqual(["v1", "v2", "v3"]);
+    });
+
+    test("reads a list with no episode label as a film's list", async () => {
+      // Shape of the live mzc00200rspwfmm (九零后).
+      const result = await fetchDocumentary(
+        "mzc00200rspwfmm",
+        { title: "九零后", year: "2021", type: "9" },
+        [
+          {
+            vid: "v1",
+            title: "纪录片《九零后》:16位国宝级大师讲述西南联大故事",
+            is_trailer: "0",
+            duration: "6574",
+          },
+          { vid: "x1", title: "九零后 幕后花絮", is_trailer: "0" },
+        ],
+      );
+      expect(result.status).toBe("found");
+      if (result.status !== "found") return;
+      expect(result.info.featureEpisodeCount).toBe(1);
+      expect(result.info.featureEpisodes.map((e) => e.nativeEpisodeId)).toEqual(["v1"]);
+    });
+
+    test("keeps a numbered series' count: its other entries stay out", async () => {
+      const result = await fetchDocumentary(
+        "mzc00200abcdefg",
+        { title: "风味人间", year: "2018", type: "9" },
+        [
+          { vid: "e1", title: "1", is_trailer: "0", duration: "3000" },
+          { vid: "e2", title: "2", is_trailer: "0", duration: "3000" },
+          { vid: "o1", title: "风味人间 主题曲", is_trailer: "0", duration: "200" },
+        ],
+      );
+      expect(result.status).toBe("found");
+      if (result.status !== "found") return;
+      expect(result.info.featureEpisodeCount).toBe(2);
+      expect(result.info.featureEpisodes.map((e) => e.nativeEpisodeId)).toEqual(["e1", "e2"]);
+    });
+
+    test("does not read a 电视剧 list like a film's", async () => {
+      const result = await fetchDocumentary(
+        "mzc00200hijklmn",
+        { title: "某剧", year: "2020", type: "2" },
+        [{ vid: "v1", title: "第1集：开端", is_trailer: "0", duration: "2700" }],
+      );
+      expect(result.status).toBe("found");
+      if (result.status !== "found") return;
+      expect(result.info.mediaTypeFromGenre).toBeUndefined();
+      expect(result.info.featureEpisodeCount).toBeNull();
+      expect(result.info.featureEpisodes).toEqual([]);
+    });
+  });
 });
 
 describe("Tencent Tier 3 search", () => {
