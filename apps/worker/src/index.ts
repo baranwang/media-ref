@@ -26,7 +26,6 @@ import {
   type EgressFetcher,
   type JobQueueMessage,
 } from "@media-ref/core";
-import { createDb } from "@media-ref/db";
 import {
   createBackgroundWorker,
   DEFAULT_CATALOG_TIMEOUT_MS,
@@ -34,6 +33,18 @@ import {
   DEFAULT_LEASE_DURATION_MS,
   type BackgroundWorkerConfig,
 } from "./worker.ts";
+import { createWorkerDb, withInvocationDeadline } from "./invocation.ts";
+
+export {
+  createWorkerDb,
+  INVOCATION_DEADLINE_EVENT,
+  INVOCATION_DEADLINE_MS,
+  InvocationDeadlineError,
+  WORKER_DB_CONNECTION_TIMEOUT_MS,
+  WORKER_DB_QUERY_TIMEOUT_MS,
+  withInvocationDeadline,
+  workerDbOptions,
+} from "./invocation.ts";
 
 export {
   createBackgroundWorker,
@@ -211,6 +222,18 @@ function createWorkerOutboundClient(env: BackgroundWorkerEnv) {
   });
 }
 
+// Names the job in a deadline error; with max_batch_size 1 a batch is one job.
+function describeBatch(batch: MessageBatch<JobQueueMessage>): {
+  jobId: string | null;
+  jobType: string;
+} {
+  const body: Partial<JobQueueMessage> | undefined =
+    batch.messages.length === 1 ? batch.messages[0]?.body : undefined;
+  return typeof body?.jobType === "string"
+    ? { jobId: typeof body.jobId === "string" ? body.jobId : null, jobType: body.jobType }
+    : { jobId: null, jobType: "queue_batch" };
+}
+
 const worker = {
   // HTTP is not a job entrypoint. A request that still reaches the script (a
   // Version URL, a stray route) must get a response; otherwise the runtime throws
@@ -228,7 +251,7 @@ const worker = {
     env: BackgroundWorkerEnv,
     ctx: ExecutionContext,
   ): Promise<void> {
-    const db = createDb(env.HYPERDRIVE_WRITE.connectionString, { max: 5 });
+    const db = createWorkerDb(env.HYPERDRIVE_WRITE.connectionString, 5);
     const instance = createBackgroundWorker({
       db,
       outbound: createWorkerOutboundClient(env),
@@ -237,7 +260,10 @@ const worker = {
     });
 
     try {
-      const summary = await instance.scheduled(controller, env, ctx);
+      const summary = await withInvocationDeadline(() => instance.scheduled(controller, env, ctx), {
+        jobId: null,
+        jobType: "scheduled",
+      });
       console.log({ event: "scheduled_run", ...summary });
     } finally {
       ctx.waitUntil(db.destroy());
@@ -249,18 +275,22 @@ const worker = {
     env: BackgroundWorkerEnv,
     ctx: ExecutionContext,
   ): Promise<void> {
-    const db = createDb(env.HYPERDRIVE_WRITE.connectionString, { max: 5 });
+    const db = createWorkerDb(env.HYPERDRIVE_WRITE.connectionString, 5);
     const instance = createBackgroundWorker({
       db,
       // A failed run is recorded once more on its own connection when the pooled one failed (#222).
-      openDb: () => createDb(env.HYPERDRIVE_WRITE.connectionString, { max: 1 }),
+      openDb: () => createWorkerDb(env.HYPERDRIVE_WRITE.connectionString, 1),
       outbound: createWorkerOutboundClient(env),
       queue: env.JOBS_QUEUE,
       config: parseWorkerConfig(env),
     });
 
     try {
-      const summary = await instance.queue(batch, env, ctx);
+      // The deadline error propagates: the runtime retries the messages not yet acked.
+      const summary = await withInvocationDeadline(
+        () => instance.queue(batch, env, ctx),
+        describeBatch(batch),
+      );
       console.log({ event: "queue_batch", ...summary });
     } finally {
       ctx.waitUntil(db.destroy());

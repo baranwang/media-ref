@@ -212,7 +212,7 @@ async function runScheduledStep(event: string, jobType: string, step: () => Prom
   }
 }
 
-function logJobError(event: string, jobId: string | null, jobType: string, error: unknown) {
+export function logJobError(event: string, jobId: string | null, jobType: string, error: unknown) {
   logJobEvent("error", event, jobId, jobType, error);
 }
 
