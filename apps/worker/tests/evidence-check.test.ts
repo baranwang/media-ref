@@ -1171,6 +1171,7 @@ describe("Bilibili adapter & Evidence Gate Step 1 end-to-end (#10)", () => {
       },
       config: {
         leaseDurationMs: 30_000,
+        dispatchLeaseDurationMs: 30_000,
         tmdb: { accessToken: "test-tmdb-token" },
       },
       now: () => now,

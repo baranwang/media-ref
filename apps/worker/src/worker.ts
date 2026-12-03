@@ -33,6 +33,7 @@ import {
   jobPhaseOf,
   LOCK_CONTENTION_ERROR_PREFIX,
   releaseDemandAfterFailedExploration,
+  renewExplorationDemandLeasesInTx,
   INVALIDATION_RECHECK_JOB_TYPE,
   releaseLeaseOnDispatchFailure,
   rescheduleJobWithFencing,
@@ -47,6 +48,7 @@ import {
   TMDB_DAILY_EXPORTS_JOB_TYPE,
   TMDB_SYNC_JOB_TYPE,
   type AdapterRegistry,
+  type BackgroundJob,
   type CatalogGatewayConfig,
   type EvidenceGateStep2Evaluator,
   type ExplorationAgentConfig,
@@ -62,10 +64,17 @@ import {
   type TmdbGateway,
   type TmdbGatewayConfig,
 } from "@media-ref/core";
-import type { Db } from "@media-ref/db";
+import type { Database, Db } from "@media-ref/db";
+import type { Transaction } from "kysely";
 
 export const DEFAULT_JOB_BATCH_SIZE = 20;
 export const DEFAULT_LEASE_DURATION_MS = 5 * 60 * 1000;
+// How long a claimed job's message may wait in the queue before cron takes it as lost and claims
+// the job again, spending an attempt. A job's own lease starts on delivery (startLeasedJob), so
+// this only bounds queue delay and the recovery of a lost message (#284).
+export const DEFAULT_DISPATCH_LEASE_DURATION_MS = 30 * 60 * 1000;
+// Slack on a demand lease past the job lease it must outlive.
+const DEMAND_LEASE_SLACK_MS = 60 * 1000;
 export const DEFAULT_RETRY_DELAY_MS = 60 * 1000;
 // Per-request cap on catalog calls (TMDB, Trakt, TVDB, Douban, ...). Without it a hung request
 // waits until the platform kills the invocation at its wall-clock limit.
@@ -81,7 +90,10 @@ const WRITE_BACK_ERROR_MESSAGE_MAX_LENGTH = 4000;
 
 export interface BackgroundWorkerConfig {
   batchSize?: number;
+  /** A job's lease from the delivery of its message; some job types get longer ones. */
   leaseDurationMs?: number;
+  /** See `DEFAULT_DISPATCH_LEASE_DURATION_MS`. */
+  dispatchLeaseDurationMs?: number;
   dispatchFailureRetryDelayMs?: number;
   defaultRetryDelayMs?: number;
   errorWriteRetryDelayMs?: number;
@@ -264,11 +276,13 @@ const sleep = (ms: number) =>
 export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWorker {
   const batchSize = deps.config?.batchSize ?? DEFAULT_JOB_BATCH_SIZE;
   const leaseDurationMs = deps.config?.leaseDurationMs ?? DEFAULT_LEASE_DURATION_MS;
+  const dispatchLeaseDurationMs =
+    deps.config?.dispatchLeaseDurationMs ?? DEFAULT_DISPATCH_LEASE_DURATION_MS;
   const explorationBudget = resolveExplorationAgentConfig(
     deps.config?.explorationAgent,
   ).maxDurationMs;
-  // The job is already leased during queue delivery and discovery, before the session clock starts.
-  const leaseDurationMsByType = {
+  // Leases from delivery. An exploration job also binds its media before the session clock starts.
+  const leaseDurationMsByType: Readonly<Record<string, number>> = {
     [EXPLORATION_JOB_TYPE]: Math.max(leaseDurationMs, explorationBudget + 5 * 60_000),
     // tmdb_sync has no session budget and may use the whole invocation. A shorter lease lets cron
     // claim a second copy while the first still runs, and fencing then drops the first's result.
@@ -280,15 +294,19 @@ export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWo
         5 * 60_000,
     ),
   };
-  // Session jobs restart their lease on delivery, so queue delay does not eat the session budget.
-  const leasedOnDelivery = new Set<string>([EXPLORATION_JOB_TYPE, REVIEW_AGENT_JOB_TYPE]);
+  const executionLeaseMs = (jobType: string) => leaseDurationMsByType[jobType] ?? leaseDurationMs;
+  // Every job's lease restarts on delivery (#284). Before that only these did; their messages
+  // without a dispatch deadline are dispatched again, while older ones of other types run under
+  // the lease they were claimed with.
+  const sessionJobTypes = new Set<string>([EXPLORATION_JOB_TYPE, REVIEW_AGENT_JOB_TYPE]);
   // A demand must outlive its job's dispatch lease plus its execution lease; otherwise the
-  // scheduler supersedes a session that is still running and throws its result away.
+  // scheduler supersedes a session that is still queued or running and throws its result away.
+  // Claiming or starting the job renews it for as long again (renewDemandLeases).
   const explorationConfig = {
     ...deps.config?.exploration,
     leaseDurationMs: Math.max(
       resolveExplorationSchedulerConfig(deps.config?.exploration).leaseDurationMs,
-      2 * leaseDurationMsByType[EXPLORATION_JOB_TYPE] + 60_000,
+      dispatchLeaseDurationMs + executionLeaseMs(EXPLORATION_JOB_TYPE) + DEMAND_LEASE_SLACK_MS,
     ),
     // The seasons of one media sharing a job (#239) share one session budget, so the job keeps
     // the lease of a single run; a season left without time goes to the next job.
@@ -296,6 +314,23 @@ export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWo
       deps.config?.exploration?.batchTimeBudgetMs ?? explorationBudget,
       explorationBudget,
     ),
+  };
+  // Runs after the job rows are taken, in the claim or start transaction (see locks.ts).
+  const renewDemandLeases = (
+    trx: Transaction<Database>,
+    jobs: readonly BackgroundJob[],
+    now: Date,
+  ): Promise<void> => {
+    const payloads = jobs.flatMap((job) =>
+      job.jobType === EXPLORATION_JOB_TYPE ? [job.payload] : [],
+    );
+    return payloads.length === 0
+      ? Promise.resolve()
+      : renewExplorationDemandLeasesInTx(trx, {
+          payloads,
+          leaseExpiresAt: new Date(now.getTime() + explorationConfig.leaseDurationMs),
+          now,
+        });
   };
   type JobRef = { id: string; jobType: string; leaseGeneration: number };
   // A job that failed for good: an exploration job also releases its demand with a backoff. One
@@ -515,12 +550,13 @@ export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWo
         );
       }
 
+      // A claim only leases the job until its message is delivered; delivery starts its own lease.
       const claimedJobs = await claimDueJobs(deps.db, {
         now,
         batchSize,
-        leaseDurationMs,
-        leaseDurationMsByType,
+        leaseDurationMs: dispatchLeaseDurationMs,
         jobTypes: deps.config?.jobTypes,
+        onClaimed: (trx, jobs) => renewDemandLeases(trx, jobs, now),
       });
 
       let dispatched = 0;
@@ -532,7 +568,7 @@ export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWo
           jobType: job.jobType,
           leaseGeneration: job.leaseGeneration,
           payload: job.payload,
-          ...(leasedOnDelivery.has(job.jobType) && job.leaseExpiresAt
+          ...(job.leaseExpiresAt
             ? { dispatchLeaseExpiresAt: job.leaseExpiresAt.toISOString() }
             : {}),
         };
@@ -624,14 +660,17 @@ export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWo
 
         let currentJob;
         try {
-          currentJob = leasedOnDelivery.has(body.jobType)
-            ? await startLeasedJob(
-                deps.db,
-                body,
-                resolveNow(deps.now),
-                leaseDurationMsByType[body.jobType as keyof typeof leaseDurationMsByType],
-              )
-            : await getJobById(deps.db, body.jobId);
+          const deliveredAt = resolveNow(deps.now);
+          currentJob =
+            body.dispatchLeaseExpiresAt === undefined && !sessionJobTypes.has(body.jobType)
+              ? await getJobById(deps.db, body.jobId)
+              : await startLeasedJob(
+                  deps.db,
+                  body,
+                  deliveredAt,
+                  executionLeaseMs(body.jobType),
+                  (trx, job) => renewDemandLeases(trx, [job], deliveredAt),
+                );
         } catch (error) {
           logJobError("job_read_failed", body.jobId, body.jobType, error);
           summary.retriedInQueue += 1;

@@ -75,8 +75,11 @@
         // 15-minute wall clock, and an exploration job may take its full 5-minute budget.
         "max_batch_size": 1,
         "max_batch_timeout": 5,
-        // Shared by every job type; caps parallel explorations hitting platforms and the model.
-        "max_concurrency": 10,
+        // Shared by every job type. EXPLORATION_BATCH_SIZE sets how many explorations start per
+        // minute; this only has to keep up with them: 3 a minute for up to 5 minutes each is ~15
+        // at once, beside evidence checks, reviews and refreshes. Fewer slots left messages
+        // waiting in the queue until their jobs were superseded or ran out of attempts (#284).
+        "max_concurrency": 30,
       },
     ],
   },
