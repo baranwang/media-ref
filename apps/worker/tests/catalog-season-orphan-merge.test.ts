@@ -1940,8 +1940,15 @@ describe("Douban per-season entries of a parent whose seasons predate its TMDB I
     });
     const none = { placement: null, seasons: null, targetPlacement: null };
     expect(place("花样男子2", 11, 2007, HANADAN.seasons, null)).toEqual(none);
-    // TMDB contradicting a season the parent lists is no structure to take.
-    expect(place("花样男子2", 11, 2007, own(10, 2005), HANADAN_TMDB)).toEqual(none);
+    // TMDB contradicting a season the parent lists is no structure to take: the parent keeps its
+    // own season and gains only TMDB's others (#291).
+    expect(place("花样男子2", 11, 2007, own(10, 2005), HANADAN_TMDB)).toEqual({
+      placement: { season: 2, rule: "same_year_and_count" },
+      seasons: [HANADAN_TMDB[0], ...own(10, 2005), HANADAN_TMDB[2]],
+      targetPlacement: null,
+    });
+    // Nor does the entry land on the season the parent lists itself.
+    expect(place("花样男子", 9, 2005, own(10, 2005), HANADAN_TMDB)).toEqual(none);
     // 《快乐老友记 第二季》: 12 期 on Douban, 15 in TMDB's same-year season 2.
     expect(
       place("快乐老友记 第二季", 12, 2025, own(10, 2024), [
@@ -2110,16 +2117,17 @@ describe("Douban per-season entries of a parent whose seasons predate its TMDB I
       { title: "花样男子 特别篇", year: 2008, episodes: 1 },
       "season_episode_count_mismatch",
     ],
-    // TMDB lists the parent's season 1 with another count: not a structure to take.
+    // TMDB lists the parent's season 1 with another count: the entry fitting TMDB's count there is
+    // not the parent's own season 1 (#291).
     [
-      "a TMDB structure contradicting the parent's",
+      "the parent's own season TMDB contradicts",
       HANADAN,
       [
         { season: 1, episodeCount: 10, airYear: 2005 },
         { season: 2, episodeCount: 11, airYear: 2007 },
       ],
-      { title: "花样男子2", year: 2007, episodes: 11 },
-      "season_episode_count_mismatch",
+      { title: "花样男子", year: 2005, episodes: 10 },
+      "conflicting_catalog_association:douban",
     ],
   ] as const)(
     "an entry for %s stays apart",
@@ -2386,7 +2394,7 @@ describe("Douban per-season entries of a parent that is itself a later season (#
     expect(target("福尔摩斯：基本演绎法 第九季", 13, 2019)).toBeNull();
     // The named season in another year, or with another count.
     expect(target("福尔摩斯：基本演绎法 第七季", 13, 2020)).toBeNull();
-    expect(target("福尔摩斯：基本演绎法 第七季", 12, 2019)).toBeNull();
+    expect(target("福尔摩斯：基本演绎法 第七季", 11, 2019)).toBeNull();
     // 「奇葩说 第六季」: 24 期 on Douban, 27 on TMDB.
     expect(
       placeTargetCatalogEntryOnTmdb(
@@ -2823,5 +2831,505 @@ describe("Douban per-season entries of a parent that is itself a later season (#
         ]);
       },
     );
+  });
+});
+
+// #291: Douban per-season entries the merge left apart from their parents after #272 and #279.
+// 「万物生灵」 tv:108255 (All Creatures Great & Small): TMDB counts each season's Christmas special
+// into the regular season, 7 集, where Douban lists 6 and the special as an entry of its own.
+const WANWU: Sample = {
+  name: "万物生灵",
+  parent: {
+    title: "万物生灵",
+    year: 2020,
+    tmdb: "tv:108255",
+    seasons: [
+      { season: 0, episodeCount: 4, airYear: 2020 },
+      ...[2020, 2021, 2022, 2023, 2024].map((airYear, i) => ({
+        season: i + 1,
+        episodeCount: 7,
+        airYear,
+      })),
+    ],
+  },
+  parentDouban: [{ id: "34908326", season: 1, episodeEnd: 7 }],
+  orphan: { title: "万物生灵 第二季", year: 2021, douban: "35274831", episodes: 6 },
+};
+const WANWU_ORPHANS = [
+  { title: "万物生灵 第二季", year: 2021, douban: "35274831", season: 2 },
+  { title: "万物生灵 第三季", year: 2022, douban: "35663199", season: 3 },
+  { title: "万物生灵 第四季", year: 2023, douban: "35729990", season: 4 },
+  { title: "万物生灵 第五季", year: 2024, douban: "36731231", season: 5 },
+];
+// 「我是歌手」 tv:107467: S2 (2014) has 14 episodes on TMDB, the last 歌王之战; Douban lists 13.
+// Counts other than S2's are illustrative.
+const SINGER: Sample = {
+  name: "我是歌手 第二季",
+  parent: {
+    title: "我是歌手",
+    year: 2013,
+    tmdb: "tv:107467",
+    seasons: [
+      { season: 1, episodeCount: 14, airYear: 2013 },
+      { season: 2, episodeCount: 14, airYear: 2014 },
+      { season: 3, episodeCount: 14, airYear: 2015 },
+      { season: 4, episodeCount: 14, airYear: 2016 },
+    ],
+  },
+  parentDouban: [{ id: "24745500", season: 1, episodeEnd: null }],
+  orphan: { title: "我是歌手 第二季", year: 2014, douban: "25804684", episodes: 13 },
+};
+// 「快乐的大人」 tv:229572: the parent is the 2023 entry, 10 期 on Douban, 12 on TMDB.
+const HAPPY_TMDB: Season[] = [
+  { season: 1, episodeCount: 12, airYear: 2023 },
+  { season: 2, episodeCount: 10, airYear: 2025 },
+];
+const HAPPY: DoubanParent = {
+  title: "快乐的大人",
+  year: 2023,
+  seasons: [{ season: 1, episodeCount: 10, airYear: 2023 }],
+  tmdb: "tv:229572",
+  douban: [{ id: "36321010", season: 1, episodeEnd: 10 }],
+};
+const HAPPY_S2 = { title: "快乐的大人 第二季", year: 2025, douban: "36977962", episodes: 10 };
+// The same, with the parent's own season longer than TMDB's: no season still airing takes an entry.
+const HAPPY_LONGER: DoubanParent = {
+  ...HAPPY,
+  seasons: [{ season: 1, episodeCount: 14, airYear: 2023 }],
+};
+// 「猜猜我有多爱你」 tv:46410: the parent is the second season's entry, 26 on Douban, 27 on TMDB.
+const NUTBROWN_TMDB: Season[] = [
+  { season: 1, episodeCount: 52, airYear: 2012 },
+  { season: 2, episodeCount: 27, airYear: 2015 },
+];
+const NUTBROWN: DoubanParent = {
+  title: "猜猜我有多爱你 第二季",
+  year: 2015,
+  seasons: [{ season: 1, episodeCount: 26, airYear: 2015 }],
+  tmdb: "tv:46410",
+  douban: [{ id: "26685426", season: 1, episodeEnd: null }],
+};
+const NUTBROWN_S1 = {
+  title: "猜猜我有多爱你 第一季",
+  year: 2012,
+  douban: "35138333",
+  episodes: 52,
+};
+// 「种地吧」 tv:219934: the parent is the 2023 entry, 50 期 on Douban, 91 on TMDB; season 3 lists
+// 种地吧3's 40 期 as 80 上/下 parts. Season 2's count is illustrative.
+const FARM_TMDB: Season[] = [
+  { season: 1, episodeCount: 91, airYear: 2023 },
+  { season: 2, episodeCount: 72, airYear: 2024 },
+  { season: 3, episodeCount: 80, airYear: 2025 },
+];
+const FARM: DoubanParent = {
+  title: "种地吧",
+  year: 2023,
+  seasons: [{ season: 1, episodeCount: 50, airYear: 2023 }],
+  tmdb: "tv:219934",
+  douban: [{ id: "36208094", season: 1, episodeEnd: 50 }],
+};
+const FARM_S3 = { title: "种地吧3", year: 2025, douban: "37047873", episodes: 40 };
+
+describe("Douban per-season entries TMDB counts differently from their parent (#291)", () => {
+  const handles: TestDbHandle[] = [];
+  afterEach(async () => {
+    while (handles.length > 0) await handles.pop()?.cleanup();
+  });
+  async function freshDb() {
+    const testDb = await createTestDb();
+    handles.push(testDb);
+    return testDb.writeDb;
+  }
+  const own = (episodes: number, airYear: number): Season[] => [
+    { season: 1, episodeCount: episodes, airYear },
+  ];
+  const trailing = (season: number, entryEpisodes: number) => ({
+    season,
+    rule: "trailing_extra_episode" as const,
+    entryEpisodes,
+  });
+  const none = { placement: null, seasons: null, targetPlacement: null };
+
+  async function seasonsOf(db: Db, mediaId: string) {
+    const row = await db
+      .selectFrom("media")
+      .select("seasons")
+      .where("id", "=", mediaId)
+      .executeTakeFirstOrThrow();
+    return row.seasons;
+  }
+  async function doubanOf(db: Db, mediaId: string, nativeId: string) {
+    const row = await db
+      .selectFrom("associations")
+      .select("id")
+      .where("media_id", "=", mediaId)
+      .where("namespace", "=", "douban")
+      .where("native_id", "=", nativeId)
+      .executeTakeFirstOrThrow();
+    return row.id;
+  }
+  /** A Douban entry's media whose own segment runs open-ended from episode 1. */
+  async function addOrphan(
+    db: Db,
+    orphan: { title: string; year: number; douban: string; episodes: number },
+  ) {
+    const media = await db
+      .insertInto("media")
+      .values({
+        type: "tv",
+        baseline: "douban",
+        title: orphan.title,
+        original_title: orphan.title,
+        year: orphan.year,
+        seasons: JSON.stringify(own(orphan.episodes, orphan.year)),
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    const assoc = await db
+      .insertInto("associations")
+      .values({
+        media_id: media.id,
+        namespace: "douban",
+        native_id: orphan.douban,
+        status: "confirmed",
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await db
+      .insertInto("segments")
+      .values({
+        association_id: assoc.id,
+        season: 1,
+        episode_start: 1,
+        episode_end: null,
+        target_episode_start: 1,
+        baseline: "douban",
+      })
+      .execute();
+    return { orphanId: media.id, orphanDouban: assoc.id };
+  }
+  const merge = (
+    db: Db,
+    orphanId: string,
+    parentId: string,
+    tmdb?: { nativeId: string; seasons: readonly Season[] },
+  ) =>
+    verifyAndAutoMergeDuplicateMedia(db, {
+      mediaIdA: orphanId,
+      mediaIdB: parentId,
+      actorUserId: null,
+      reason: "test_291",
+      ...(tmdb
+        ? { targetTmdbSeasons: { nativeId: tmdb.nativeId, seasons: [...tmdb.seasons] } }
+        : {}),
+    });
+  const segment = (
+    season: number,
+    episodeEnd: number | null,
+    baseline: "douban" | "tmdb",
+    nonLinear = false,
+  ) => ({
+    season,
+    episode_start: 1,
+    episode_end: episodeEnd,
+    target_episode_start: 1,
+    baseline,
+    non_linear: nonLinear,
+    needs_review: false,
+  });
+
+  test("an entry its title names takes that season's E1–E(N) when TMDB counts one episode more", () => {
+    const place = (title: string, episodes: number, airYear: number, seasons: Season[]) =>
+      placeCatalogEntrySeason(
+        { baseline: "douban", seasons: own(episodes, airYear), title },
+        { baseline: "tmdb", seasons },
+      );
+    for (const o of WANWU_ORPHANS)
+      expect(place(o.title, 6, o.year, WANWU.parent.seasons)).toEqual(trailing(o.season, 6));
+    expect(place("我是歌手 第二季", 13, 2014, SINGER.parent.seasons)).toEqual(trailing(2, 13));
+
+    // A title naming no season: two same-year seasons, or one, can't be told apart by count alone.
+    expect(place("万物生灵", 6, 2021, WANWU.parent.seasons)).toBeNull();
+    expect(
+      place("某剧", 6, 2021, [
+        { season: 1, episodeCount: 7, airYear: 2021 },
+        { season: 2, episodeCount: 7, airYear: 2021 },
+      ]),
+    ).toBeNull();
+    // The named season in another year: the 1978 BBC series, or a title naming the wrong season.
+    expect(place("万物生灵 第二季", 6, 1978, WANWU.parent.seasons)).toBeNull();
+    expect(place("万物生灵 第三季", 6, 2021, WANWU.parent.seasons)).toBeNull();
+    // Two episodes more is no trailing special, and no split into parts either.
+    expect(place("万物生灵 第二季", 5, 2021, WANWU.parent.seasons)).toBeNull();
+    // Season 0 never takes a regular season's entry, whatever its count.
+    expect(
+      place("万物生灵 第二季", 6, 2021, [
+        { season: 0, episodeCount: 7, airYear: 2021 },
+        { season: 1, episodeCount: 7, airYear: 2020 },
+      ]),
+    ).toBeNull();
+    // Too few episodes for one more to say anything.
+    expect(
+      place("某剧 第二季", 2, 2021, [{ season: 2, episodeCount: 3, airYear: 2021 }]),
+    ).toBeNull();
+
+    // The parent's own entry moves onto the season its title names just the same.
+    expect(
+      placeTargetCatalogEntryOnTmdb(
+        { baseline: "douban", seasons: NUTBROWN.seasons, title: NUTBROWN.title },
+        NUTBROWN_TMDB,
+      ),
+    ).toEqual(trailing(2, 26));
+
+    // The entry's open end stops before the extra episode.
+    expect(
+      rebaseCatalogEntrySegments(
+        [
+          {
+            season: 1,
+            baseline: "douban" as const,
+            episodeStart: 1,
+            episodeEnd: null,
+            targetEpisodeStart: 1,
+          },
+        ],
+        "douban",
+        trailing(2, 6),
+        "tmdb",
+      ),
+    ).toEqual([
+      { season: 2, baseline: "tmdb", episodeStart: 1, episodeEnd: 6, targetEpisodeStart: 1 },
+    ]);
+  });
+
+  test("TMDB's seasons place a sibling even when the parent's own season disagrees with TMDB", () => {
+    const place = (
+      orphan: { title: string; year: number; episodes: number },
+      parent: { title: string; seasons: Season[] },
+      tmdb: Season[] | null,
+    ) =>
+      placeCatalogEntrySeasonWithTmdb(
+        { baseline: "douban", seasons: own(orphan.episodes, orphan.year), title: orphan.title },
+        { baseline: "douban", seasons: parent.seasons, title: parent.title },
+        tmdb,
+      );
+    // The parent keeps its own season 1 (10 期, where TMDB has 12) and gains TMDB's season 2.
+    expect(place(HAPPY_S2, HAPPY, HAPPY_TMDB)).toEqual({
+      placement: { season: 2, rule: "same_year_and_count" },
+      seasons: [...HAPPY.seasons, HAPPY_TMDB[1]],
+      targetPlacement: null,
+    });
+    // 40 期 in 80 上/下 parts: the year's only regular season, at a multiple of its count.
+    expect(place(FARM_S3, FARM, FARM_TMDB)).toEqual({
+      placement: { season: 3, rule: "split_episodes", entryEpisodes: 40 },
+      seasons: [...FARM.seasons, ...FARM_TMDB.slice(1)],
+      targetPlacement: null,
+    });
+    // The parent's own entry moves to the season its title names, one episode short of TMDB's.
+    expect(place(NUTBROWN_S1, NUTBROWN, NUTBROWN_TMDB)).toEqual({
+      placement: { season: 1, rule: "same_year_and_count" },
+      seasons: NUTBROWN_TMDB,
+      targetPlacement: trailing(2, 26),
+    });
+
+    expect(place(HAPPY_S2, HAPPY, null)).toEqual(none);
+    // A sibling fitting TMDB's count of the season the parent lists is not that season.
+    expect(
+      place({ title: "快乐的大人", year: 2023, episodes: 12 }, HAPPY_LONGER, HAPPY_TMDB),
+    ).toEqual(none);
+    // A same-name show from another year.
+    expect(place({ ...HAPPY_S2, year: 2027 }, HAPPY, HAPPY_TMDB)).toEqual(none);
+    // A count that is neither TMDB's nor split into it.
+    expect(place({ ...HAPPY_S2, episodes: 13 }, HAPPY, HAPPY_TMDB)).toEqual(none);
+    // Beside a parent TMDB contradicts, one episode more is not enough: its year and count only.
+    expect(
+      place(HAPPY_S2, HAPPY, [HAPPY_TMDB[0]!, { season: 2, episodeCount: 11, airYear: 2025 }]),
+    ).toEqual(none);
+    // A parent naming a season it doesn't list, which TMDB doesn't confirm, takes nothing.
+    expect(
+      place(HAPPY_S2, { ...HAPPY, title: "快乐的大人 第三季" }, [
+        ...HAPPY_TMDB,
+        { season: 3, episodeCount: 14, airYear: 2023 },
+      ]),
+    ).toEqual(none);
+    // Two same-year regular seasons the count can't tell apart.
+    expect(
+      place(HAPPY_S2, HAPPY, [...HAPPY_TMDB, { season: 3, episodeCount: 10, airYear: 2025 }]),
+    ).toEqual(none);
+  });
+
+  test("all four 万物生灵 seasons merge onto TMDB S2–S5, short of each Christmas special", async () => {
+    const db = await freshDb();
+    const { parentId, orphanId, orphanDouban } = await seed(db, WANWU);
+    await db
+      .updateTable("segments")
+      .set({ episode_end: null })
+      .where("association_id", "=", orphanDouban)
+      .execute();
+    const orphans = [{ orphanId, orphanDouban }];
+    for (const o of WANWU_ORPHANS.slice(1))
+      orphans.push(await addOrphan(db, { ...o, episodes: 6 }));
+    for (const o of orphans)
+      expect(await merge(db, o.orphanId, parentId)).toMatchObject({
+        merged: true,
+        sourceMediaId: o.orphanId,
+        targetMediaId: parentId,
+      });
+    for (const [i, o] of orphans.entries()) {
+      expect(await mergedInto(db, o.orphanId)).toBe(parentId);
+      expect(await segmentsOf(db, o.orphanDouban)).toEqual([segment(i + 2, 6, "tmdb")]);
+    }
+    expect(await seasonsOf(db, parentId)).toEqual(WANWU.parent.seasons);
+  });
+
+  test("我是歌手 第二季 merges onto TMDB S2 beside the parent's Douban season 1", async () => {
+    const db = await freshDb();
+    const { parentId, orphanId, orphanDouban } = await seed(db, SINGER);
+    expect(await merge(db, orphanId, parentId)).toMatchObject({
+      merged: true,
+      sourceMediaId: orphanId,
+      targetMediaId: parentId,
+    });
+    expect(await segmentsOf(db, orphanDouban)).toEqual([segment(2, 13, "tmdb")]);
+    const parentDouban = await doubanOf(db, parentId, "24745500");
+    expect(await segmentsOf(db, parentDouban)).toEqual([segment(1, null, "tmdb")]);
+  });
+
+  test("快乐的大人 第二季 merges onto TMDB S2; the parent's own season 1 stays as it is", async () => {
+    const db = await freshDb();
+    const { parentId, orphanId, orphanDouban } = await seedDoubanParent(db, HAPPY, HAPPY_S2);
+    const parentDouban = await doubanOf(db, parentId, "36321010");
+    expect(
+      await merge(db, orphanId, parentId, { nativeId: HAPPY.tmdb, seasons: HAPPY_TMDB }),
+    ).toMatchObject({ merged: true, sourceMediaId: orphanId, targetMediaId: parentId });
+    expect(await segmentsOf(db, orphanDouban)).toEqual([segment(2, 10, "douban")]);
+    expect(await segmentsOf(db, parentDouban)).toEqual([segment(1, 10, "douban")]);
+    expect(await seasonsOf(db, parentId)).toEqual([...HAPPY.seasons, HAPPY_TMDB[1]]);
+  });
+
+  test("猜猜我有多爱你 第一季 merges onto TMDB S1; the parent's own entry moves to S2, short of E27", async () => {
+    const db = await freshDb();
+    const { parentId, orphanId, orphanDouban } = await seedDoubanParent(db, NUTBROWN, NUTBROWN_S1);
+    const parentDouban = await doubanOf(db, parentId, "26685426");
+    expect(
+      await merge(db, orphanId, parentId, { nativeId: NUTBROWN.tmdb, seasons: NUTBROWN_TMDB }),
+    ).toMatchObject({ merged: true, sourceMediaId: orphanId, targetMediaId: parentId });
+    expect(await segmentsOf(db, orphanDouban)).toEqual([segment(1, 52, "douban")]);
+    expect(await segmentsOf(db, parentDouban)).toEqual([segment(2, 26, "douban")]);
+    expect(await seasonsOf(db, parentId)).toEqual(NUTBROWN_TMDB);
+  });
+
+  test("种地吧3 covers TMDB's split S3 whole; the parent's own season 1 stays as it is", async () => {
+    const db = await freshDb();
+    const { parentId, orphanId, orphanDouban } = await seedDoubanParent(db, FARM, FARM_S3);
+    const parentDouban = await doubanOf(db, parentId, "36208094");
+    expect(
+      await merge(db, orphanId, parentId, { nativeId: FARM.tmdb, seasons: FARM_TMDB }),
+    ).toMatchObject({ merged: true, sourceMediaId: orphanId, targetMediaId: parentId });
+    expect(await segmentsOf(db, orphanDouban)).toEqual([segment(3, null, "douban", true)]);
+    expect(await segmentsOf(db, parentDouban)).toEqual([segment(1, 50, "douban")]);
+    expect(await seasonsOf(db, parentId)).toEqual([...FARM.seasons, ...FARM_TMDB.slice(1)]);
+  });
+
+  test("convergence retries the open alert of 快乐的大人 第二季 and merges it", async () => {
+    const db = await freshDb();
+    const { parentId, orphanId, orphanDouban } = await seedDoubanParent(db, HAPPY, HAPPY_S2);
+    const alert = await db
+      .insertInto("review_alerts")
+      .values({
+        alert_type: "agent_external_id_conflict",
+        media_id: orphanId,
+        status: "open" as const,
+        details: JSON.stringify({
+          namespace: "tmdb",
+          nativeId: HAPPY.tmdb,
+          otherMediaId: parentId,
+          matchedBy: { identityChain: "title" },
+          autoMergeBlockedReason: "conflicting_catalog_association:douban",
+          autoMergeCheckedAt: "2026-12-03T11:36:00.000Z",
+          autoMergeAttempts: 4,
+        }),
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    const unexpected = () => {
+      throw new Error("unexpected TMDB call");
+    };
+    const gateway: TmdbGateway = {
+      findByImdbId: unexpected,
+      async fetchMediaSnapshotAndExternalIds() {
+        return {
+          type: "tv",
+          snapshot: {
+            type: "tv",
+            title: HAPPY.title,
+            originalTitle: HAPPY.title,
+            year: HAPPY.year,
+            seasons: HAPPY_TMDB,
+          },
+          externalIds: { tmdb: HAPPY.tmdb, imdb: null, tvdb: null, trakt: null },
+        };
+      },
+      fetchChanges: unexpected,
+      search: unexpected,
+      searchTrakt: unexpected,
+      lookupTrakt: unexpected,
+      fetchSeasonEpisodes: unexpected,
+      fetchEpisodeImdbId: unexpected,
+    };
+    // Not due yet: a check after four attempts waits 24 hours.
+    expect(
+      await convergeDuplicateMedia(db, {
+        now: new Date("2026-12-04T10:00:00Z"),
+        tmdbGateway: gateway,
+      }),
+    ).toMatchObject({ mergedCount: 0 });
+    const result = await convergeDuplicateMedia(db, {
+      now: new Date("2026-12-04T12:00:00Z"),
+      tmdbGateway: gateway,
+    });
+    expect(result.mergedPairs).toEqual([
+      expect.objectContaining({ sourceMediaId: orphanId, targetMediaId: parentId }),
+    ]);
+    expect(await segmentsOf(db, orphanDouban)).toEqual([segment(2, 10, "douban")]);
+    const row = await db
+      .selectFrom("review_alerts")
+      .select("status")
+      .where("id", "=", alert.id)
+      .executeTakeFirstOrThrow();
+    expect(row.status).toBe("resolved");
+  });
+
+  test.each([
+    ["a same-name show of another year", HAPPY, HAPPY_TMDB, { ...HAPPY_S2, year: 2027 }],
+    ["a count two short of TMDB's", HAPPY, HAPPY_TMDB, { ...HAPPY_S2, episodes: 8 }],
+    [
+      "TMDB's count of the parent's own season",
+      HAPPY_LONGER,
+      HAPPY_TMDB,
+      { title: "快乐的大人", year: 2023, douban: "1000", episodes: 12 },
+    ],
+    [
+      "two same-year seasons the count can't tell apart",
+      HAPPY,
+      [...HAPPY_TMDB, { season: 3, episodeCount: 10, airYear: 2025 }],
+      HAPPY_S2,
+    ],
+    [
+      "only season 0 in the entry's year and count",
+      HAPPY,
+      [{ season: 0, episodeCount: 10, airYear: 2025 }, HAPPY_TMDB[0]!],
+      HAPPY_S2,
+    ],
+  ] as const)("an entry stays apart with %s", async (_, parent, tmdbSeasons, orphan) => {
+    const db = await freshDb();
+    const { parentId, orphanId, orphanDouban } = await seedDoubanParent(db, parent, orphan);
+    expect(
+      await merge(db, orphanId, parentId, { nativeId: parent.tmdb, seasons: tmdbSeasons }),
+    ).toMatchObject({ merged: false });
+    expect(await mergedInto(db, orphanId)).toBeNull();
+    expect(await segmentsOf(db, orphanDouban)).toMatchObject([{ season: 1, baseline: "douban" }]);
+    expect(await seasonsOf(db, parentId)).toEqual(parent.seasons);
   });
 });

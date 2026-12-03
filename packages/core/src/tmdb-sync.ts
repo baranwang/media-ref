@@ -1873,11 +1873,15 @@ function rebasedSourceBaseline(input: RebaseMigratedChangeRequestsInput): Baseli
   if (
     sourceBaseline === targetBaseline &&
     (placement === null ||
-      (placement.season === 1 && placement.rule !== "split_episodes" && !placement.episodeOffset))
+      (placement.season === 1 &&
+        placement.rule !== "split_episodes" &&
+        placement.rule !== "trailing_extra_episode" &&
+        !placement.episodeOffset))
   ) {
     // Same baseline and the same season: the requests' coordinates are already the target's.
     // Split parts still rewrite them: the season becomes whole and non-linear (#225). So does an
-    // episode offset: a 年番's own 1–52 are the target's 53–104 (#241).
+    // episode offset: a 年番's own 1–52 are the target's 53–104 (#241). So does one episode more
+    // in the target's season: an open end stops before it (#291).
     return null;
   }
   return sourceBaseline;
@@ -2103,6 +2107,12 @@ async function placeCatalogEntrySegmentsInTx(
         ? sql<boolean>`case when ${shiftedEnd} <= ${targetCount} then needs_review else true end`
         : true,
   };
+  // One episode more in the target's season (#291): the entry is its E1–E(N), so an open end stops
+  // at the entry's last episode rather than taking the extra one.
+  const trailing =
+    placement.rule === "trailing_extra_episode" && placement.entryEpisodes !== undefined
+      ? { episode_end: sql<number | null>`coalesce(episode_end, ${placement.entryEpisodes})` }
+      : {};
   await trx
     .updateTable("segments")
     .set({
@@ -2110,6 +2120,7 @@ async function placeCatalogEntrySegmentsInTx(
       baseline: input.targetBaseline,
       ...(split ? splitSet : {}),
       ...(offset > 0 ? offsetSet : {}),
+      ...trailing,
       updated_at: input.now,
     })
     .where("season", "=", 1)
@@ -2497,7 +2508,8 @@ export async function mergeMediaInTx(
   }
   if (adoptedSeasons) {
     // TMDB only adds seasons to the ones the target lists (#262), or the target's own entry has
-    // already moved onto the TMDB season it is (#272): no other segment of it moves.
+    // already moved onto the TMDB season it is (#272), or TMDB's other seasons join the target's
+    // own ones, which stay as they are (#291): no other segment of it moves.
     await trx
       .updateTable("media")
       .set({ seasons: JSON.stringify(adoptedSeasons), updated_at: now })

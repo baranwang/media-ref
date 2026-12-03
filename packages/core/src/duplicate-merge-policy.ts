@@ -217,13 +217,15 @@ export function titleSeasonNumber(title: string | null | undefined): number | nu
 /**
  * How a catalog entry's own season 1 found its season in the target: the same air year and
  * episode count (#201), the only same-year season while it is still airing (#211), the only
- * same-year season whose count is the entry's split into parts (#225), or a season a reviewer
- * named on `MergeMedia` (#211).
+ * same-year season whose count is the entry's split into parts (#225), the same-year season its
+ * title names with one episode more than the entry (#291), or a season a reviewer named on
+ * `MergeMedia` (#211).
  */
 export type CatalogEntrySeasonRule =
   | "same_year_and_count"
   | "airing_same_year"
   | "split_episodes"
+  | "trailing_extra_episode"
   | "requested";
 
 export interface CatalogEntrySeasonPlacement {
@@ -231,7 +233,8 @@ export interface CatalogEntrySeasonPlacement {
   rule: CatalogEntrySeasonRule;
   /**
    * `split_episodes`: the entry's own episode count, to tell segments covering it all apart.
-   * `requested` with `episodeOffset`: the entry's count, where an open end stops.
+   * `trailing_extra_episode`, and `requested` with `episodeOffset`: the entry's count, where an
+   * open end stops.
    */
   entryEpisodes?: number;
   /**
@@ -252,6 +255,16 @@ const MIN_SPLIT_ENTRY_EPISODES = 4;
 export function isSplitEpisodeCount(entryCount: number, tmdbCount: number): boolean {
   if (entryCount < MIN_SPLIT_ENTRY_EPISODES || tmdbCount <= entryCount) return false;
   return tmdbCount % entryCount === 0 || Math.abs(tmdbCount - 2 * entryCount) <= 1;
+}
+
+/**
+ * Whether a TMDB season counts one episode more than a catalog entry of the same season: TMDB
+ * numbers a season-end Christmas special or finale into the regular season, which Douban lists as
+ * an entry of its own (「万物生灵 第二季」, 6 集 on Douban, 7 in TMDB S2 2021, #291). The entry is
+ * then that season's E1–E(N); the extra last episode is not the entry's.
+ */
+function isTrailingExtraEpisodeCount(entryCount: number, tmdbCount: number): boolean {
+  return entryCount >= MIN_SPLIT_ENTRY_EPISODES && tmdbCount === entryCount + 1;
 }
 
 /**
@@ -280,7 +293,10 @@ function catalogEntryOwnSeason(
  *   entry's episodes split into parts (「一年一度喜剧大赛 第二季」, 12 期 on Douban, 23 上/下 on
  *   TMDB → S2), or, when the title names no season, the year's only regular season at an exact
  *   multiple of its count (「地球超新鲜」, 10 期 → TMDB S1's 20 上/下, #279). Its positions no
- *   longer line up one to one, so the entry covers that whole season without positions.
+ *   longer line up one to one, so the entry covers that whole season without positions;
+ * - failing that, the same-year regular season the entry's title names, when TMDB counts one
+ *   episode more there (「万物生灵 第二季」, 6 集 → TMDB S2's 7, the last a Christmas special,
+ *   #291). The entry is that season's E1–E(N): an open end stops at its own last episode.
  *
  * Season 0 never matches, a show from another year never matches, and two same-year regular
  * seasons that the episode count can't tell apart place nothing: a wrong season is worse than a
@@ -298,10 +314,16 @@ export function placeCatalogEntrySeason(
   if (exact.length > 0) return null;
   if (sameYear.length === 1 && sameYear[0]!.episodeCount < only.episodeCount)
     return { season: sameYear[0]!.season, rule: "airing_same_year" };
-  const split = splitSeasonForEntry(only, sameYear, titleSeasonNumber(source.title));
+  const named = titleSeasonNumber(source.title);
+  const split = splitSeasonForEntry(only, sameYear, named);
   if (split)
     return { season: split.season, rule: "split_episodes", entryEpisodes: only.episodeCount };
-  return null;
+  const trailing = sameYear.find(
+    (s) => s.season === named && isTrailingExtraEpisodeCount(only.episodeCount, s.episodeCount),
+  );
+  return trailing
+    ? { season: trailing.season, rule: "trailing_extra_episode", entryEpisodes: only.episodeCount }
+    : null;
 }
 
 /**
@@ -361,8 +383,9 @@ function tmdbSeasonsExtend(
  * 「福尔摩斯：基本演绎法 第七季」 holds the whole series' TMDB ID (tv:1415), but its seasons list
  * only its own Douban entry as season 1 (2019, 13 集): TMDB's season 7. The season its title names
  * must have the entry's air year on TMDB, and its episode count or that count split into parts
- * (#279): 「地球超新鲜 第二季」 lists 10 期 of 2026, TMDB's season 2 has 20 上/下 of 2026. Anything
- * less places nothing.
+ * (#279): 「地球超新鲜 第二季」 lists 10 期 of 2026, TMDB's season 2 has 20 上/下 of 2026. So does
+ * one episode more on TMDB (#291): 「猜猜我有多爱你 第二季」 lists 26 集 of 2015, TMDB's season 2 has
+ * 27. Anything less places nothing.
  */
 export function placeTargetCatalogEntryOnTmdb(
   target: SeasonPlacementSide,
@@ -375,8 +398,10 @@ export function placeTargetCatalogEntryOnTmdb(
   if (!tmdb || tmdb.airYear !== only.airYear) return null;
   if (tmdb.episodeCount === only.episodeCount)
     return { season: named, rule: "same_year_and_count" };
-  return isSplitEpisodeCount(only.episodeCount, tmdb.episodeCount)
-    ? { season: named, rule: "split_episodes", entryEpisodes: only.episodeCount }
+  if (isSplitEpisodeCount(only.episodeCount, tmdb.episodeCount))
+    return { season: named, rule: "split_episodes", entryEpisodes: only.episodeCount };
+  return isTrailingExtraEpisodeCount(only.episodeCount, tmdb.episodeCount)
+    ? { season: named, rule: "trailing_extra_episode", entryEpisodes: only.episodeCount }
     : null;
 }
 
@@ -408,6 +433,13 @@ export interface TmdbCatalogEntryPlacement {
  * its title names has its year and count (or that count in parts, #279) on TMDB
  * (`placeTargetCatalogEntryOnTmdb`), its own season
  * 1 moves there (`targetPlacement`), and the source is then placed on TMDB's seasons as above.
+ *
+ * When the target's own seasons contradict TMDB and its entry places nowhere either, the source
+ * still places on TMDB's seasons when it fits one by year and count alone, or that count in parts
+ * (#291): 「快乐的大人」 lists its 2023 entry's 10 期 as season 1, where TMDB has 12, yet
+ * 「快乐的大人 第二季」 (2025, 10) is TMDB's S2 (2025, 10). That season must be none the target
+ * lists or its title names, where the target's own entry is, in its own count. The target keeps
+ * its own seasons as they are and gains TMDB's others.
  */
 export function placeCatalogEntrySeasonWithTmdb(
   source: SeasonPlacementSide,
@@ -419,9 +451,32 @@ export function placeCatalogEntrySeasonWithTmdb(
   if (own || !tmdbSeasons) return { ...none, placement: own };
   const extended = tmdbSeasonsExtend(target.seasons, tmdbSeasons);
   const targetPlacement = extended ? null : placeTargetCatalogEntryOnTmdb(target, tmdbSeasons);
-  if (!extended && !targetPlacement) return none;
   const placement = placeCatalogEntrySeason(source, { ...target, seasons: tmdbSeasons });
-  return placement ? { placement, seasons: tmdbSeasons, targetPlacement } : none;
+  if (!placement) return none;
+  if (extended || targetPlacement) return { placement, seasons: tmdbSeasons, targetPlacement };
+  return placement.rule === "same_year_and_count" || placement.rule === "split_episodes"
+    ? besideTargetOwnSeasons(placement, target, tmdbSeasons)
+    : none;
+}
+
+/**
+ * A placement on TMDB's seasons beside a target whose own seasons TMDB contradicts (#291): only on
+ * a season the target neither lists nor names, the target's own seasons kept over TMDB's.
+ */
+function besideTargetOwnSeasons(
+  placement: CatalogEntrySeasonPlacement,
+  target: SeasonPlacementSide,
+  tmdbSeasons: readonly SeasonSnapshot[],
+): TmdbCatalogEntryPlacement {
+  const none = { placement: null, seasons: null, targetPlacement: null };
+  const listed = new Set(target.seasons.map((s) => s.season));
+  const named = titleSeasonNumber(target.title);
+  // A target naming a season it doesn't list is itself a later season, one TMDB doesn't confirm.
+  if ((named !== null && !listed.has(named)) || listed.has(placement.season)) return none;
+  const seasons = [...target.seasons, ...tmdbSeasons.filter((t) => !listed.has(t.season))].sort(
+    (a, b) => a.season - b.season,
+  );
+  return { placement, seasons, targetPlacement: null };
 }
 
 /** `structure`'s seasons when the media's external IDs hold its TMDB ID, confirmed; else null. */
@@ -568,6 +623,8 @@ export function rebaseCatalogEntrySegments<
       // A change request's segments carry no review flag of their own: the evidence check decides.
       return { ...moved, episodeStart: shifted.episodeStart, episodeEnd: shifted.episodeEnd };
     }
+    if (placement.rule === "trailing_extra_episode")
+      return { ...moved, episodeEnd: s.episodeEnd ?? placement.entryEpisodes ?? null };
     if (placement.rule !== "split_episodes") return moved;
     return coversWholeCatalogEntrySeason(s, placement)
       ? { ...moved, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1, nonLinear: true }
