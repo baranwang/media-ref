@@ -935,24 +935,22 @@ function eligibleDemand(eb: ExpressionBuilder<Database, "demands">, now: Date) {
 }
 
 /**
- * Leases one demand for a new exploration job and returns its lease generation. A demand whose
- * lease ran out fails the job still holding it, whether it led that job or was one of its seasons.
+ * Takes the rows of the unfinished exploration jobs that still hold a demand whose lease ran out,
+ * whether the demand led that job or was one of its seasons. The scheduler holds the demand by
+ * now, while a job's commit, failure write and start take the job row first and then its demands
+ * (see `ADVISORY_LOCK_CLASSES`): so it never waits here (SKIP LOCKED), and returns null when
+ * another transaction has one of the rows. That job is being settled or started; the caller leaves
+ * the demand for a later tick (#283).
  */
-async function leaseDemandForExplorationInTx(
+async function lockJobsHoldingExpiredDemandInTx(
   trx: Transaction<Database>,
   demand: Selectable<DemandsTable>,
-  leaseExpiresAt: Date,
-  now: Date,
-): Promise<number> {
-  if (demand.status === "leased" && demand.lease_generation > 0) {
-    await trx
-      .updateTable("background_jobs")
-      .set({
-        status: "failed",
-        error_message: "demand_lease_expired_superseded",
-        lease_expires_at: null,
-        updated_at: now,
-      })
+): Promise<string[] | null> {
+  if (demand.status !== "leased" || demand.lease_generation === 0) return [];
+  const holding = () =>
+    trx
+      .selectFrom("background_jobs")
+      .select("id")
       .where("job_type", "=", EXPLORATION_JOB_TYPE)
       .where("status", "in", ["pending", "leased"])
       .where((eb) =>
@@ -969,6 +967,36 @@ async function leaseDemandForExplorationInTx(
           ),
         ]),
       )
+      .orderBy("id");
+  const all = await holding().execute();
+  if (all.length === 0) return [];
+  const locked = await holding().forUpdate().skipLocked().execute();
+  return locked.length === all.length ? locked.map((row) => row.id) : null;
+}
+
+/**
+ * Leases one demand for a new exploration job and returns its lease generation. A demand whose
+ * lease ran out fails the jobs still holding it (`supersededJobIds`, from
+ * `lockJobsHoldingExpiredDemandInTx`).
+ */
+async function leaseDemandForExplorationInTx(
+  trx: Transaction<Database>,
+  demand: Selectable<DemandsTable>,
+  supersededJobIds: readonly string[],
+  leaseExpiresAt: Date,
+  now: Date,
+): Promise<number> {
+  if (supersededJobIds.length > 0) {
+    await trx
+      .updateTable("background_jobs")
+      .set({
+        status: "failed",
+        error_message: "demand_lease_expired_superseded",
+        lease_expires_at: null,
+        updated_at: now,
+      })
+      .where("id", "in", [...supersededJobIds])
+      .where("status", "in", ["pending", "leased"])
       .execute();
   }
 
@@ -1059,6 +1087,9 @@ export async function scheduleExplorationJobs(
     let invalidKeysMarked = 0;
     const claimedIds = new Set<string>();
     const exploringMediaIds = new Set<string>();
+    // Expired demands whose job another transaction is settling or starting: left for a later tick.
+    const busyJobDemandIds = new Set<string>();
+    const supersededByDemand = new Map<string, readonly string[]>();
 
     while (scheduledJobs.length < maxToClaim) {
       const needed = maxToClaim - scheduledJobs.length;
@@ -1067,6 +1098,7 @@ export async function scheduleExplorationJobs(
         .selectAll()
         .where("namespace_group", "in", eligibleGroups)
         .where((eb) => eligibleDemand(eb, now))
+        .$if(busyJobDemandIds.size > 0, (qb) => qb.where("id", "not in", [...busyJobDemandIds]))
         // One platform run per media at a time (#239): another season of a media whose platforms
         // are being explored waits and joins the next job of that media.
         .where((eb) =>
@@ -1208,6 +1240,14 @@ export async function scheduleExplorationJobs(
           }
         }
 
+        const supersededJobIds = await lockJobsHoldingExpiredDemandInTx(trx, demand);
+        if (supersededJobIds === null) {
+          busyJobDemandIds.add(demand.id);
+          skippedInBatch += 1;
+          continue;
+        }
+        supersededByDemand.set(demand.id, supersededJobIds);
+
         const leaseExpiresAt = new Date(now.getTime() + config.leaseDurationMs);
         const targetNamespaces = tier3ByGroup[demand.namespace_group];
 
@@ -1230,7 +1270,7 @@ export async function scheduleExplorationJobs(
             .execute();
           for (const sibling of siblings) {
             if (batch.length >= maxSeasons) break;
-            if (claimedIds.has(sibling.id)) continue;
+            if (claimedIds.has(sibling.id) || busyJobDemandIds.has(sibling.id)) continue;
             if (
               await isMediaDemandCoveredInTx(trx, {
                 mediaId: demand.media_id,
@@ -1246,6 +1286,12 @@ export async function scheduleExplorationJobs(
               claimedIds.add(sibling.id);
               continue;
             }
+            const siblingSuperseded = await lockJobsHoldingExpiredDemandInTx(trx, sibling);
+            if (siblingSuperseded === null) {
+              busyJobDemandIds.add(sibling.id);
+              continue;
+            }
+            supersededByDemand.set(sibling.id, siblingSuperseded);
             batch.push(sibling);
           }
           // Earlier seasons first: a later season's run then sees what the earlier ones mapped.
@@ -1267,6 +1313,7 @@ export async function scheduleExplorationJobs(
             demandLeaseGeneration: await leaseDemandForExplorationInTx(
               trx,
               member,
+              supersededByDemand.get(member.id) ?? [],
               leaseExpiresAt,
               now,
             ),
@@ -1486,6 +1533,38 @@ async function releaseLeasedDemand(
     .where("status", "=", "leased")
     .where("lease_generation", "=", payload.demandLeaseGeneration)
     .execute();
+}
+
+/**
+ * Renews the demand leases exploration jobs hold to at least `leaseExpiresAt`, when a job is
+ * claimed or its message is delivered. The scheduler takes back a demand whose lease ran out and
+ * fails the job holding it; a lease fixed when the job was first scheduled ran out while the job
+ * waited in the queue or ran a later attempt (#284). Called after the job rows are taken, and
+ * takes the demands in id order (see `ADVISORY_LOCK_CLASSES`). A demand no longer leased under
+ * the job's generation is left alone.
+ */
+export async function renewExplorationDemandLeasesInTx(
+  trx: Transaction<Database>,
+  input: { payloads: readonly Record<string, unknown>[]; leaseExpiresAt: Date; now: Date },
+): Promise<void> {
+  const demands = input.payloads
+    .flatMap((raw) => {
+      const payload = parseExplorationJobPayload(raw);
+      return payload ? jobSeasonDemands(payload) : [];
+    })
+    .sort((a, b) => (a.demandId < b.demandId ? -1 : a.demandId > b.demandId ? 1 : 0));
+  for (const demand of demands) {
+    await trx
+      .updateTable("demands")
+      .set({
+        lease_expires_at: sql<Date>`greatest(lease_expires_at, ${input.leaseExpiresAt}::timestamptz)`,
+        updated_at: input.now,
+      })
+      .where("id", "=", demand.demandId)
+      .where("status", "=", "leased")
+      .where("lease_generation", "=", demand.demandLeaseGeneration)
+      .execute();
+  }
 }
 
 /**
@@ -2516,6 +2595,19 @@ async function runSeasonBatch(
     },
     async onCommit(trx) {
       const canonicalMediaId = await lockCanonicalMediaInTx(trx, mediaId);
+      // The job's demands in id order before the platform checks, as a single-season commit
+      // takes its demand before its checks (#283).
+      await trx
+        .selectFrom("demands")
+        .select("id")
+        .where(
+          "id",
+          "in",
+          seasonDemands.map((demand) => demand.demandId),
+        )
+        .orderBy("id")
+        .forUpdate()
+        .execute();
       // A platform is checked once for the job, not once per season that missed it.
       await writePlatformNotFoundChecksInTx(trx, {
         mediaId: canonicalMediaId,
@@ -2599,7 +2691,8 @@ async function writePlatformNotFoundChecksInTx(
     config: ExplorationSchedulerConfig;
   },
 ): Promise<void> {
-  for (const namespace of new Set(input.namespaces)) {
+  // Sorted, so two commits on one media take these rows in the same order (#283).
+  for (const namespace of [...new Set(input.namespaces)].sort()) {
     if (!isPlatformNamespace(namespace)) {
       continue;
     }

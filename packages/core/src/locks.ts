@@ -15,6 +15,11 @@ import { LOCK_NOT_AVAILABLE_SQLSTATE } from "./jobs.ts";
  * 3. `MEDIA_NAMESPACE`, then `EXTERNAL_ID_KEY`, `VARIANT`, `COLLECTION`;
  * 4. row locks: the `media` row, then its associations, demands and the rest; a job's commit takes
  *    its `background_jobs` row and then its change request row, as a merge does (#254).
+ *    A job's row comes before its demands: claiming, starting, committing or failing an
+ *    exploration job takes the job row, then (in its commit) the media, then the job's demands in
+ *    id order, then that media's `platform_checks` rows sorted by platform (#283). The exploration
+ *    scheduler finds demands first, so it takes a job row only with SKIP LOCKED and leaves the
+ *    demand to a later tick when another transaction holds that row.
  * A transaction learns some media only after it holds later locks: an approval's duplicate merge
  * finds its partner among the catalog's external IDs or the collection's associations. It takes
  * that partner's merge lock with `tryAdvisoryLockOrThrow`, never waiting out of order (#254).

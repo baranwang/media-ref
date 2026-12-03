@@ -238,6 +238,7 @@ export {
   createExplorationJobHandler,
   createTmdbDailyExportsJobHandler,
   releaseDemandAfterFailedExploration,
+  renewExplorationDemandLeasesInTx,
   DEFAULT_EXPLORATION_BATCH_SIZE,
   DEFAULT_EXPLORATION_DAILY_BUDGET,
   DEFAULT_EXPLORATION_DAILY_TOKEN_BUDGET,

@@ -131,6 +131,8 @@ export interface ClaimDueJobsOptions {
   leaseDurationMs: number;
   leaseDurationMsByType?: Readonly<Record<string, number>>;
   jobTypes?: readonly string[];
+  /** Runs in the claim transaction, after the claimed job rows (e.g. to renew demand leases). */
+  onClaimed?: (trx: Transaction<Database>, jobs: readonly BackgroundJob[]) => Promise<void>;
 }
 
 export type FencedWriteResult =
@@ -266,12 +268,18 @@ export async function getJobById(db: Db, jobId: string): Promise<BackgroundJob |
   return row ? mapJobRow(row) : null;
 }
 
-/** Exchanges the dispatch deadline for an execution deadline, without changing the generation. */
+/**
+ * Exchanges the dispatch deadline for an execution deadline, without changing the generation. The
+ * lease a job runs under starts when its message is delivered, so time spent waiting in the queue
+ * neither shortens the run nor lets cron claim the job again (#284). `onStart` runs in the same
+ * transaction, after the job row (e.g. to renew the demand leases an exploration job holds).
+ */
 export async function startLeasedJob(
   db: Db,
   message: JobQueueMessage,
   now: Date,
   durationMs: number,
+  onStart?: (trx: Transaction<Database>, job: BackgroundJob) => Promise<void>,
 ): Promise<BackgroundJob | null> {
   if (message.dispatchLeaseExpiresAt === undefined) {
     // Re-dispatch pre-upgrade messages with a deadline, even when the configured lease changed.
@@ -284,20 +292,30 @@ export async function startLeasedJob(
     return null;
   }
   const dispatchExpiry = new Date(message.dispatchLeaseExpiresAt);
-  // Even an immediate delivery must invalidate the original deadline for its duplicates.
-  const expiry = new Date(Math.max(dispatchExpiry.getTime() + 1, now.getTime() + durationMs));
-  const row = await db
-    .updateTable("background_jobs")
-    .set({ lease_expires_at: expiry, updated_at: now })
-    .where("id", "=", message.jobId)
-    .where("job_type", "=", message.jobType)
-    .where("status", "=", "leased")
-    .where("lease_generation", "=", message.leaseGeneration)
-    .where("lease_expires_at", ">", now)
-    .where("lease_expires_at", "=", dispatchExpiry)
-    .returningAll()
-    .executeTakeFirst();
-  return row ? mapJobRow(row) : null;
+  // The run gets its own lease from now. It must differ from the dispatch deadline, which fences
+  // out duplicate deliveries of this message; the dispatch lease covers queue delay, so it is
+  // usually the longer one.
+  const executionExpiry = now.getTime() + durationMs;
+  const expiry = new Date(
+    executionExpiry === dispatchExpiry.getTime() ? executionExpiry + 1 : executionExpiry,
+  );
+  return db.transaction().execute(async (trx) => {
+    const row = await trx
+      .updateTable("background_jobs")
+      .set({ lease_expires_at: expiry, updated_at: now })
+      .where("id", "=", message.jobId)
+      .where("job_type", "=", message.jobType)
+      .where("status", "=", "leased")
+      .where("lease_generation", "=", message.leaseGeneration)
+      .where("lease_expires_at", ">", now)
+      .where("lease_expires_at", "=", dispatchExpiry)
+      .returningAll()
+      .executeTakeFirst();
+    if (!row) return null;
+    const job = mapJobRow(row);
+    if (onStart) await onStart(trx, job);
+    return job;
+  });
 }
 
 export const EVIDENCE_CHECK_JOB_TYPE = "evidence_check";
@@ -517,6 +535,9 @@ export async function claimDueJobs(db: Db, options: ClaimDueJobsOptions): Promis
       }
     }
 
+    if (options.onClaimed) {
+      await options.onClaimed(trx, ordered);
+    }
     return ordered;
   });
 }

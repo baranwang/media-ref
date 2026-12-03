@@ -243,18 +243,22 @@ describe("Background Worker pipeline", () => {
 
     await worker.scheduled(createScheduledController(now));
 
+    // Every claim carries its dispatch deadline; the job's own lease starts on delivery (#284).
+    const dispatchLeaseExpiresAt = new Date(t0.getTime() + 30 * 60_000).toISOString();
     expect(emitted).toEqual([
       {
         jobId: highPriorityDue.id,
         jobType: "echo",
         leaseGeneration: 1,
         payload: { label: "high-due" },
+        dispatchLeaseExpiresAt,
       },
       {
         jobId: lowPriorityDue.id,
         jobType: "echo",
         leaseGeneration: 1,
         payload: { label: "low-due" },
+        dispatchLeaseExpiresAt,
       },
     ]);
 
@@ -269,6 +273,7 @@ describe("Background Worker pipeline", () => {
         jobType: "echo",
         leaseGeneration: 1,
         payload: { label: "future" },
+        dispatchLeaseExpiresAt: new Date(now.getTime() + 30 * 60_000).toISOString(),
       },
     ]);
   });
@@ -390,7 +395,8 @@ describe("Background Worker pipeline", () => {
         },
       },
       handlers: createDefaultJobHandlers(),
-      config: { leaseDurationMs },
+      // Case A's message is lost in the queue past its dispatch deadline.
+      config: { leaseDurationMs, dispatchLeaseDurationMs: leaseDurationMs },
       now: () => now,
     });
 
@@ -508,20 +514,33 @@ describe("Background Worker pipeline", () => {
     });
   });
 
-  test("only ordinary jobs can be reclaimed six minutes after exploration and ordinary jobs are claimed together", async () => {
+  test("queue delay neither re-claims a job nor shortens its lease, which starts on delivery (#284)", async () => {
     const testDb = await createTestDb();
     handles.push(testDb);
     const t0 = new Date("2026-11-23T12:00:00Z");
+    let now = t0;
     const emitted: JobQueueMessage[] = [];
+    const leases: Record<string, Date | null> = {};
     const worker = createBackgroundWorker({
       db: testDb.writeDb,
       outbound: createFakeOutboundClient(),
+      now: () => now,
       queue: {
         async send(message) {
           emitted.push(message);
         },
       },
       config: { jobTypes: ["exploration", "echo"], enableExplorationScheduling: false },
+      handlers: {
+        async exploration(ctx) {
+          leases.exploration = ctx.job.leaseExpiresAt;
+          return { status: "completed" };
+        },
+        async echo(ctx) {
+          leases.echo = ctx.job.leaseExpiresAt;
+          return { status: "completed" };
+        },
+      },
     });
     const { job: exploration } = await enqueueJob(testDb.writeDb, {
       jobType: "exploration",
@@ -530,18 +549,80 @@ describe("Background Worker pipeline", () => {
     const { job: ordinary } = await enqueueJob(testDb.writeDb, { jobType: "echo", runAfter: t0 });
     await worker.scheduled(createScheduledController(t0));
     expect(emitted).toHaveLength(2);
-    expect((await getJobById(testDb.readDb, exploration.id))?.leaseExpiresAt).toEqual(
-      new Date(t0.getTime() + 10 * 60_000),
+    // Both wait for delivery under the dispatch lease.
+    const dispatchDeadline = new Date(t0.getTime() + 30 * 60_000);
+    for (const job of [exploration, ordinary]) {
+      expect((await getJobById(testDb.readDb, job.id))?.leaseExpiresAt).toEqual(dispatchDeadline);
+    }
+    const messages = emitted.splice(0);
+
+    // Twenty-one minutes in the queue: past either job's own lease, but cron leaves them alone.
+    now = new Date(t0.getTime() + 21 * 60_000);
+    expect((await worker.scheduled(createScheduledController(now))).claimed).toBe(0);
+
+    const summary = await worker.queue(createQueueBatch(messages, now).batch);
+    expect(summary.completed).toBe(2);
+    expect(leases).toEqual({
+      exploration: new Date(now.getTime() + 10 * 60_000),
+      echo: new Date(now.getTime() + 5 * 60_000),
+    });
+    for (const job of [exploration, ordinary]) {
+      expect(await getJobById(testDb.readDb, job.id)).toMatchObject({
+        status: "completed",
+        attempts: 1,
+        leaseGeneration: 1,
+      });
+    }
+  });
+
+  test("a started job whose lease ran out is claimed again; one lost in the queue only after its dispatch deadline", async () => {
+    const testDb = await createTestDb();
+    handles.push(testDb);
+    const t0 = new Date("2026-11-23T12:00:00Z");
+    let now = t0;
+    const emitted: JobQueueMessage[] = [];
+    const worker = createBackgroundWorker({
+      db: testDb.writeDb,
+      outbound: createFakeOutboundClient(),
+      now: () => now,
+      queue: {
+        async send(message) {
+          emitted.push(message);
+        },
+      },
+      config: { jobTypes: ["echo"] },
+      handlers: {
+        // A run that crashed: it never records anything, so only its lease can end it.
+        echo: () => new Promise(() => {}),
+      },
+    });
+    const { job: crashed } = await enqueueJob(testDb.writeDb, { jobType: "echo", runAfter: t0 });
+    const { job: lost } = await enqueueJob(testDb.writeDb, { jobType: "echo", runAfter: t0 });
+    await worker.scheduled(createScheduledController(t0));
+    const crashedMessage = emitted.find((message) => message.jobId === crashed.id)!;
+    void worker.queue(createQueueBatch([crashedMessage], t0).batch);
+    await vi.waitFor(async () =>
+      expect((await getJobById(testDb.readDb, crashed.id))?.leaseExpiresAt).toEqual(
+        new Date(t0.getTime() + 5 * 60_000),
+      ),
     );
     emitted.length = 0;
-    await worker.scheduled(createScheduledController(new Date(t0.getTime() + 6 * 60_000)));
-    expect(emitted).toEqual([expect.objectContaining({ jobId: ordinary.id, leaseGeneration: 2 })]);
+
+    now = new Date(t0.getTime() + 6 * 60_000);
+    await worker.scheduled(createScheduledController(now));
+    expect(emitted).toEqual([expect.objectContaining({ jobId: crashed.id, leaseGeneration: 2 })]);
+
+    emitted.length = 0;
+    now = new Date(t0.getTime() + 31 * 60_000);
+    await worker.scheduled(createScheduledController(now));
+    expect(emitted).toEqual([expect.objectContaining({ jobId: lost.id, leaseGeneration: 2 })]);
   });
 
   test("a tmdb_sync lease outlasts the 15-minute invocation wall clock (#153)", async () => {
     const testDb = await createTestDb();
     handles.push(testDb);
     const t0 = new Date("2026-11-26T00:00:00Z");
+    let now = t0;
     const emitted: JobQueueMessage[] = [];
     const worker = createBackgroundWorker({
       db: testDb.writeDb,
@@ -552,23 +633,36 @@ describe("Background Worker pipeline", () => {
         },
       },
       config: { jobTypes: ["tmdb_sync", "echo"], enableDailyTmdbSync: false },
+      now: () => now,
+      // Both still running: neither records anything.
+      handlers: { tmdb_sync: () => new Promise(() => {}), echo: () => new Promise(() => {}) },
     });
     const { job: sync } = await enqueueJob(testDb.writeDb, { jobType: "tmdb_sync", runAfter: t0 });
     const { job: ordinary } = await enqueueJob(testDb.writeDb, { jobType: "echo", runAfter: t0 });
     await worker.scheduled(createScheduledController(t0));
     expect(emitted).toHaveLength(2);
-    expect((await getJobById(testDb.readDb, sync.id))?.leaseExpiresAt).toEqual(
-      new Date(t0.getTime() + 20 * 60_000),
+    for (const message of emitted) void worker.queue(createQueueBatch([message], t0).batch);
+    await vi.waitFor(async () =>
+      expect((await getJobById(testDb.readDb, sync.id))?.leaseExpiresAt).toEqual(
+        new Date(t0.getTime() + 20 * 60_000),
+      ),
+    );
+    await vi.waitFor(async () =>
+      expect((await getJobById(testDb.readDb, ordinary.id))?.leaseExpiresAt).toEqual(
+        new Date(t0.getTime() + 5 * 60_000),
+      ),
     );
 
     // A sync still running after the ordinary 5-minute lease is not claimed a second time.
     emitted.length = 0;
-    await worker.scheduled(createScheduledController(new Date(t0.getTime() + 16 * 60_000)));
+    now = new Date(t0.getTime() + 16 * 60_000);
+    await worker.scheduled(createScheduledController(now));
     expect(emitted).toEqual([expect.objectContaining({ jobId: ordinary.id, leaseGeneration: 2 })]);
 
     // Once the invocation that held it must have ended, the sync is claimed again.
     emitted.length = 0;
-    await worker.scheduled(createScheduledController(new Date(t0.getTime() + 21 * 60_000)));
+    now = new Date(t0.getTime() + 21 * 60_000);
+    await worker.scheduled(createScheduledController(now));
     expect(emitted).toEqual(
       expect.arrayContaining([expect.objectContaining({ jobId: sync.id, leaseGeneration: 2 })]),
     );
@@ -674,7 +768,12 @@ describe("Background Worker pipeline", () => {
       db: testDb.writeDb,
       outbound: createFakeOutboundClient(),
       now: () => now,
-      config: { jobTypes: ["exploration"], enableExplorationScheduling: false },
+      // A dispatch deadline as long as the job lease, so every step below is ten minutes apart.
+      config: {
+        jobTypes: ["exploration"],
+        enableExplorationScheduling: false,
+        dispatchLeaseDurationMs: 10 * 60_000,
+      },
       queue: {
         async send(message) {
           emitted.push(message);
@@ -1080,7 +1179,8 @@ describe("Background Worker pipeline", () => {
     const testDb = await createTestDb();
     handles.push(testDb);
 
-    const t0 = new Date("2026-11-23T16:00:00.000Z");
+    // The queue entrypoint reads the real clock, so the claim must be recent.
+    const t0 = new Date();
     const missingChangeRequestId = "00000000-0000-4000-8000-000000000001";
     const { job } = await enqueueJob(testDb.writeDb, {
       jobType: EVIDENCE_CHECK_JOB_TYPE,

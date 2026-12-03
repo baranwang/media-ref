@@ -5,6 +5,7 @@ import {
   approveChangeRequest,
   bilibiliAdapter,
   createAdapterRegistry,
+  completeJobWithFencing,
   createChangeRequest,
   createExplorationAgentExecutor,
   createExplorationJobHandler,
@@ -32,6 +33,7 @@ import {
 } from "@media-ref/core";
 import { createFakeOutboundClient, premieredOn } from "./bilibili-premiere.ts";
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
+import { sql } from "kysely";
 import { afterEach, describe, expect, test } from "vite-plus/test";
 import {
   createBackgroundWorker,
@@ -1262,10 +1264,10 @@ describe("Exploration scheduler (#28)", () => {
     const gen1Msg = emitted[0]!;
     expect(gen1Msg.payload.demandLeaseGeneration).toBe(1);
 
-    // Expire demand lease (twice the 10m job lease + 1m, + 1s) -> scheduler supersedes gen1 job and
-    // re-claims at demandLeaseGeneration 2
+    // Expire demand lease (the 30m dispatch lease + the 10m job lease + 1m, + 1s) -> scheduler
+    // supersedes gen1 job and re-claims at demandLeaseGeneration 2
     emitted.length = 0;
-    now = new Date(t0.getTime() + 21 * 60_000 + 1_000);
+    now = new Date(t0.getTime() + 41 * 60_000 + 1_000);
     await worker.scheduled(createScheduledController(now));
     expect(emitted).toHaveLength(1);
     const gen2Msg = emitted[0]!;
@@ -2304,6 +2306,254 @@ describe("Exploration scheduler (#28)", () => {
     const checks = await f.db.selectFrom("platform_checks").select("media_id").execute();
     expect(checks.length).toBeGreaterThan(0);
     expect(new Set(checks.map((row) => row.media_id))).toEqual(new Set([merged.targetId]));
+  });
+
+  test("the scheduler leaves an expired demand alone while its job's commit holds the job row (#283)", async () => {
+    const f = await reviewFixture();
+    const scheduled = await f.schedule();
+    // Claimed: leased under generation 1, as claimDueJobs leaves it.
+    await f.db
+      .updateTable("background_jobs")
+      .set({
+        status: "leased",
+        lease_generation: 1,
+        attempts: 1,
+        lease_expires_at: new Date(f.now.getTime() + 10 * 60_000),
+      })
+      .where("id", "=", scheduled.id)
+      .execute();
+    const job = { ...scheduled, leaseGeneration: 1 };
+    const handler = createExplorationJobHandler({
+      adapterRegistry: createTier3PlatformRegistry(),
+      executor: async () => ({
+        platformOutcomes: [{ namespace: "bilibili", status: "not_found" }],
+      }),
+    });
+    const outcome = await handler({ db: f.db, outbound: f.outbound, now: f.now, job });
+    if (outcome.status !== "completed" || !outcome.onCommit)
+      throw new Error("missing exploration commit");
+
+    // The worker's commit: the job row, then (in onCommit) the media and the demand. It pauses
+    // between them while the scheduler, past the demand's lease, takes the demand first.
+    let releaseCommit!: () => void;
+    const commitMayFinish = new Promise<void>((resolve) => (releaseCommit = resolve));
+    let jobRowTaken!: () => void;
+    const commitHoldsJobRow = new Promise<void>((resolve) => (jobRowTaken = resolve));
+    const commit = completeJobWithFencing(f.db, {
+      jobId: job.id,
+      leaseGeneration: 1,
+      now: f.now,
+      async onCommit(trx, committed) {
+        jobRowTaken();
+        await commitMayFinish;
+        await outcome.onCommit!(trx, committed);
+      },
+    });
+    await commitHoldsJobRow;
+
+    const afterDemandLease = new Date(f.now.getTime() + 16 * 60_000);
+    const scheduler = scheduleExplorationJobs(f.db, {
+      now: afterDemandLease,
+      adapterRegistry: createTier3PlatformRegistry(),
+    });
+    // Let the commit go on once the scheduler is done or waits on a lock. In the old order it
+    // waited on the job row while holding the demand the commit takes next: a deadlock (40P01).
+    const lockWait = (async () => {
+      for (;;) {
+        const { rows } = await sql<{ n: number }>`
+          select count(*)::int as n from pg_stat_activity
+          where datname = current_database() and wait_event_type = 'Lock'
+        `.execute(f.db);
+        if (rows[0]!.n > 0) return;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    })();
+    await Promise.race([scheduler, lockWait]);
+    releaseCommit();
+    const [committed, tick] = await Promise.all([commit, scheduler]);
+
+    expect(committed.applied).toBe(true);
+    expect(tick.scheduledCount).toBe(0);
+    expect(await getJobById(f.db, job.id)).toMatchObject({
+      status: "completed",
+      errorMessage: null,
+    });
+    expect(await f.read()).toMatchObject({ status: "not_found", notFoundCount: 1 });
+  });
+
+  test("a season-batch commit takes its demands before any platform check, as a single-season commit does (#283)", async () => {
+    const f = await reviewFixture();
+    const media = (await f.read()).mediaId!;
+    const season2 = await f.db
+      .insertInto("demands")
+      .values({ media_id: media, season: 2, namespace_group: "platform", next_eligible_at: f.now })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    // Checked before: the commits below update these rows.
+    await f.db
+      .insertInto("platform_checks")
+      .values(
+        (["bilibili", "iqiyi"] as const).map((platform) => ({
+          media_id: media,
+          platform,
+          status: "not_found" as const,
+          checked_at: f.now,
+          attempt_count: 1,
+          next_retry_at: f.now,
+        })),
+      )
+      .execute();
+    const batchJob = await f.schedule();
+    expect(batchJob.payload.seasonDemands).toHaveLength(2);
+    const handler = createExplorationJobHandler({
+      adapterRegistry: createTier3PlatformRegistry(),
+      executor: async (ctx) => ({
+        // The seasons name their platforms in different orders.
+        platformOutcomes: (ctx.season === 1
+          ? (["iqiyi", "bilibili"] as const)
+          : (["bilibili", "iqiyi"] as const)
+        ).map((namespace) => ({ namespace, status: "not_found" as const })),
+      }),
+    });
+    const outcome = await handler({ db: f.db, outbound: f.outbound, now: f.now, job: batchJob });
+    if (outcome.status !== "completed" || !outcome.onCommit)
+      throw new Error("missing exploration commit");
+
+    // Another transaction holds the season-2 demand: the batch commit must wait there before it
+    // touches any platform check, so it holds none that a single-season commit could want.
+    let releaseDemand!: () => void;
+    const demandMayGo = new Promise<void>((resolve) => (releaseDemand = resolve));
+    let demandTaken!: () => void;
+    const demandHeld = new Promise<void>((resolve) => (demandTaken = resolve));
+    const holder = f.db.transaction().execute(async (trx) => {
+      await trx
+        .selectFrom("demands")
+        .select("id")
+        .where("id", "=", season2.id)
+        .forUpdate()
+        .execute();
+      demandTaken();
+      await demandMayGo;
+      // NOWAIT: fails at once if the waiting batch commit already took a platform check.
+      return trx
+        .selectFrom("platform_checks")
+        .select("platform")
+        .where("media_id", "=", media)
+        .forUpdate()
+        .noWait()
+        .execute();
+    });
+    await demandHeld;
+    const commit = f.db.transaction().execute((trx) => outcome.onCommit!(trx, batchJob));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    releaseDemand();
+    expect((await holder).map((row) => row.platform).sort()).toEqual(["bilibili", "iqiyi"]);
+    await commit;
+    const checks = await f.db
+      .selectFrom("platform_checks")
+      .select(["platform", "attempt_count"])
+      .where("media_id", "=", media)
+      .orderBy("platform")
+      .execute();
+    expect(checks).toEqual([
+      { platform: "bilibili", attempt_count: 2 },
+      { platform: "iqiyi", attempt_count: 2 },
+    ]);
+  });
+
+  test("a re-claimed exploration keeps its demand through queue delay and its run (#284)", async () => {
+    const testDb = await createTestDb();
+    handles.push(testDb);
+    const t0 = new Date("2026-11-23T14:00:00.000Z");
+    let now = t0;
+    const at = (minutes: number) => new Date(t0.getTime() + minutes * 60_000);
+    const media = await testDb.writeDb
+      .insertInto("media")
+      .values({
+        type: "tv",
+        baseline: "tmdb",
+        title: "Queued Show",
+        seasons: JSON.stringify([{ season: 1, episodeCount: 12 }]),
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    const demand = await testDb.writeDb
+      .insertInto("demands")
+      .values({ media_id: media.id, season: 1, namespace_group: "platform", next_eligible_at: t0 })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    let releaseRun!: () => void;
+    const runMayFinish = new Promise<void>((resolve) => (releaseRun = resolve));
+    let runStarted!: () => void;
+    const running = new Promise<void>((resolve) => (runStarted = resolve));
+    const emitted: JobQueueMessage[] = [];
+    const worker = createBackgroundWorker({
+      db: testDb.writeDb,
+      outbound: createFakeOutboundClient(),
+      queue: {
+        async send(message) {
+          emitted.push(message);
+        },
+      },
+      adapterRegistry: createTier3PlatformRegistry(),
+      explorationExecutor: async () => {
+        runStarted();
+        await runMayFinish;
+        return { platformOutcomes: [{ namespace: "bilibili", status: "not_found" }] };
+      },
+      config: { enableDailyTmdbSync: false, exploration: { dailyBudget: 10 } },
+      now: () => now,
+    });
+    const readDemand = () =>
+      testDb.readDb
+        .selectFrom("demands")
+        .select(["status", "lease_generation", "lease_expires_at", "not_found_count"])
+        .where("id", "=", demand.id)
+        .executeTakeFirstOrThrow();
+    const tick = async (minutes: number) => {
+      now = at(minutes);
+      return worker.scheduled(createScheduledController(now));
+    };
+
+    await tick(0);
+    expect(emitted).toHaveLength(1);
+    const jobId = emitted[0]!.jobId;
+    // The dispatch lease (30m), the job's lease (10m) and a minute.
+    expect((await readDemand()).lease_expires_at).toEqual(at(41));
+
+    // The first message is lost; past its dispatch deadline cron claims the job again, and the
+    // demand is renewed with it.
+    expect((await tick(31)).claimed).toBe(1);
+    expect((await readDemand()).lease_expires_at).toEqual(at(72));
+    const retry = emitted[1]!;
+
+    // The second message waits 29 minutes, then runs: its start renews the demand again.
+    now = at(60);
+    const run = worker.queue(createQueueBatch([retry], now).batch);
+    await running;
+    expect((await readDemand()).lease_expires_at).toEqual(at(101));
+
+    // Past every lease set before the run started, the scheduler still leaves it alone.
+    expect((await tick(68)).claimed).toBe(0);
+    releaseRun();
+    expect((await run).completed).toBe(1);
+
+    expect(await getJobById(testDb.readDb, jobId)).toMatchObject({
+      status: "completed",
+      attempts: 2,
+      leaseGeneration: 2,
+    });
+    expect(await readDemand()).toMatchObject({
+      status: "not_found",
+      lease_generation: 1,
+      not_found_count: 1,
+    });
+    const jobs = await testDb.readDb
+      .selectFrom("background_jobs")
+      .select("status")
+      .where("job_type", "=", EXPLORATION_JOB_TYPE)
+      .execute();
+    expect(jobs).toEqual([{ status: "completed" }]);
   });
 
   test("a delisted approval no longer keeps a demand waiting after rejection", async () => {
