@@ -2234,6 +2234,22 @@ const QIPA: DoubanParent = {
 const QIPA_S1 = { title: "奇葩说 第一季", year: 2014, douban: "26177736", episodes: 26 };
 const QIPA_S4 = { title: "奇葩说 第四季", year: 2017, douban: "26747853", episodes: 24 };
 
+// 「地球超新鲜」 tv:296202 (#279): 20 上/下 parts a season on TMDB, 10 期 on Douban; season 0 holds
+// 178 extras.
+const EARTH_TMDB: Season[] = [
+  { season: 0, episodeCount: 178, airYear: 2025 },
+  { season: 1, episodeCount: 20, airYear: 2025 },
+  { season: 2, episodeCount: 20, airYear: 2026 },
+];
+const EARTH: DoubanParent = {
+  title: "地球超新鲜 第二季",
+  year: 2026,
+  seasons: [{ season: 1, episodeCount: 10, airYear: 2026 }],
+  tmdb: "tv:296202",
+  douban: [{ id: "37815373", season: 1, episodeEnd: 10 }],
+};
+const EARTH_S1 = { title: "地球超新鲜", year: 2025, douban: "37090502", episodes: 10 };
+
 describe("Douban per-season entries of a parent that is itself a later season (#272)", () => {
   const handles: TestDbHandle[] = [];
   afterEach(async () => {
@@ -2600,4 +2616,212 @@ describe("Douban per-season entries of a parent that is itself a later season (#
       expect(await segmentsOf(db, parentDouban)).toMatchObject([{ season: 1, baseline: "douban" }]);
     },
   );
+
+  // #279: Douban counts 《地球超新鲜》 in 期, TMDB in 上/下 parts, so each season has twice the
+  // episodes on TMDB. The parent is the second season's entry and holds the whole series' TMDB ID.
+  describe("counted in installments while TMDB lists parts (#279)", () => {
+    const whole = (season: number) => ({
+      season,
+      episode_start: 1,
+      episode_end: null,
+      target_episode_start: 1,
+      baseline: "douban",
+      non_linear: true,
+      needs_review: false,
+    });
+    const split = (season: number, entryEpisodes: number) => ({
+      season,
+      rule: "split_episodes",
+      entryEpisodes,
+    });
+
+    test("both seasons land whole on TMDB S1 and S2 as split parts; nothing else does", () => {
+      const place = (
+        orphan: { title: string; year: number; episodes: number },
+        tmdb: Season[] | null = EARTH_TMDB,
+      ) =>
+        placeCatalogEntrySeasonWithTmdb(
+          { baseline: "douban", seasons: own(orphan.episodes, orphan.year), title: orphan.title },
+          { baseline: "douban", seasons: EARTH.seasons, title: EARTH.title },
+          tmdb,
+        );
+      expect(place(EARTH_S1)).toEqual({
+        placement: split(1, 10),
+        seasons: EARTH_TMDB,
+        targetPlacement: split(2, 10),
+      });
+
+      const none = { placement: null, seasons: null, targetPlacement: null };
+      expect(place(EARTH_S1, null)).toEqual(none);
+      // A same-name remake or spin-off from another year.
+      expect(place({ ...EARTH_S1, year: 2027 })).toEqual(none);
+      // A count neither equal to TMDB's nor split into it.
+      expect(place({ ...EARTH_S1, episodes: 12 })).toEqual(none);
+      // Season 0's 178 extras never take a regular season, whatever its count or year.
+      expect(
+        place({ ...EARTH_S1, year: 2024, episodes: 89 }, [
+          { season: 0, episodeCount: 178, airYear: 2024 },
+          ...EARTH_TMDB.slice(1),
+        ]),
+      ).toEqual(none);
+
+      const target = (title: string, episodes: number, airYear: number) =>
+        placeTargetCatalogEntryOnTmdb(
+          { baseline: "douban", seasons: own(episodes, airYear), title },
+          EARTH_TMDB,
+        );
+      expect(target("地球超新鲜 第二季", 10, 2026)).toEqual(split(2, 10));
+      expect(target("地球超新鲜 第二季", 20, 2026)).toEqual({
+        season: 2,
+        rule: "same_year_and_count",
+      });
+      // The named season in another year, with a count neither equal nor split, or not named.
+      expect(target("地球超新鲜 第二季", 10, 2025)).toBeNull();
+      expect(target("地球超新鲜 第二季", 12, 2026)).toBeNull();
+      expect(target("地球超新鲜", 10, 2026)).toBeNull();
+    });
+
+    test("an entry naming no season takes the year's only regular season at a multiple of its count", () => {
+      const place = (title: string, episodes: number, airYear: number, seasons: Season[]) =>
+        placeCatalogEntrySeason(
+          { baseline: "douban", seasons: own(episodes, airYear), title },
+          { baseline: "douban", seasons },
+        );
+      expect(place("地球超新鲜", 10, 2025, EARTH_TMDB)).toEqual(split(1, 10));
+      expect(place("地球超新鲜", 10, 2026, EARTH_TMDB)).toEqual(split(2, 10));
+      // Two same-year regular seasons the count can't tell apart.
+      expect(
+        place("某节目", 10, 2025, [
+          { season: 1, episodeCount: 20, airYear: 2025 },
+          { season: 2, episodeCount: 30, airYear: 2025 },
+        ]),
+      ).toBeNull();
+      // About twice but no multiple: TMDB may have folded cours together (「咒术回战」 24 → 47).
+      expect(place("地球超新鲜", 10, 2025, [{ season: 1, episodeCount: 21, airYear: 2025 }])).toBe(
+        null,
+      );
+      // A title naming another season, or one naming that season with about twice the count.
+      expect(place("地球超新鲜 第三季", 10, 2025, EARTH_TMDB)).toBeNull();
+      expect(
+        place("地球超新鲜 第一季", 10, 2025, [{ season: 1, episodeCount: 21, airYear: 2025 }]),
+      ).toEqual(split(1, 10));
+    });
+
+    async function seedEarth(db: Db, orphan = EARTH_S1) {
+      const seeded = await seedDoubanParent(db, EARTH, orphan);
+      // The first season's Tencent collection: 19 of its 20 parts, non-linear.
+      const variant = await db
+        .insertInto("variants")
+        .values({ media_id: seeded.orphanId, platform: "tencent", description: "原声" })
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      const tencent = await db
+        .insertInto("associations")
+        .values({
+          media_id: seeded.orphanId,
+          namespace: "tencent",
+          native_id: "mzc002003s7kptv",
+          variant_id: variant.id,
+          status: "confirmed",
+        })
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      await db
+        .insertInto("segments")
+        .values({
+          association_id: tencent.id,
+          season: 1,
+          episode_start: 1,
+          episode_end: null,
+          target_episode_start: 1,
+          baseline: "douban",
+          non_linear: true,
+        })
+        .execute();
+      return { ...seeded, tencent: tencent.id };
+    }
+
+    test("地球超新鲜 merges into 地球超新鲜 第二季: S1 and S2 of TMDB, both split parts", async () => {
+      const db = await freshDb();
+      const { parentId, orphanId, orphanDouban, tencent } = await seedEarth(db);
+      const parentDouban = await doubanOf(db, parentId, "37815373");
+      // Without TMDB's seasons both entries are a season 1 of 10, of different years.
+      expect(
+        await verifyAndAutoMergeDuplicateMedia(db, {
+          mediaIdA: orphanId,
+          mediaIdB: parentId,
+          actorUserId: null,
+          reason: "test_279",
+        }),
+      ).toMatchObject({ merged: false });
+
+      expect(await merge(db, orphanId, parentId, EARTH.tmdb, EARTH_TMDB)).toMatchObject({
+        merged: true,
+        sourceMediaId: orphanId,
+        targetMediaId: parentId,
+      });
+      expect(await mergedInto(db, orphanId)).toBe(parentId);
+      expect(await seasonsOf(db, parentId)).toEqual(EARTH_TMDB);
+      expect(await segmentsOf(db, parentDouban)).toEqual([whole(2)]);
+      expect(await segmentsOf(db, orphanDouban)).toEqual([whole(1)]);
+      const moved = await db
+        .selectFrom("associations")
+        .select("media_id")
+        .where("id", "=", tencent)
+        .executeTakeFirstOrThrow();
+      expect(moved.media_id).toBe(parentId);
+      expect(await segmentsOf(db, tencent)).toEqual([whole(1)]);
+    });
+
+    test.each([
+      ["the parent's TMDB ID unconfirmed", EARTH_S1, EARTH_TMDB, EARTH.tmdb, unconfirmTmdb],
+      [
+        "TMDB's seasons of a series the parent doesn't hold",
+        EARTH_S1,
+        EARTH_TMDB,
+        "tv:99999",
+        null,
+      ],
+      [
+        "a same-name remake from another year",
+        { ...EARTH_S1, year: 2027 },
+        EARTH_TMDB,
+        EARTH.tmdb,
+        null,
+      ],
+      [
+        "a count neither equal nor split",
+        { ...EARTH_S1, episodes: 12 },
+        EARTH_TMDB,
+        EARTH.tmdb,
+        null,
+      ],
+      [
+        "only season 0 in the entry's year",
+        { ...EARTH_S1, year: 2024, episodes: 89 },
+        [{ season: 0, episodeCount: 178, airYear: 2024 }, ...EARTH_TMDB.slice(1)],
+        EARTH.tmdb,
+        null,
+      ],
+    ] as const)(
+      "an entry stays apart with %s",
+      async (_, orphan, tmdbSeasons, structureId, prep) => {
+        const db = await freshDb();
+        const { parentId, orphanId, orphanDouban } = await seedEarth(db, orphan);
+        await prep?.(db, parentId);
+        expect(await merge(db, orphanId, parentId, structureId, [...tmdbSeasons])).toMatchObject({
+          merged: false,
+        });
+        expect(await mergedInto(db, orphanId)).toBeNull();
+        expect(await segmentsOf(db, orphanDouban)).toMatchObject([
+          { season: 1, baseline: "douban" },
+        ]);
+        expect(await seasonsOf(db, parentId)).toEqual(EARTH.seasons);
+        const parentDouban = await doubanOf(db, parentId, "37815373");
+        expect(await segmentsOf(db, parentDouban)).toMatchObject([
+          { season: 1, baseline: "douban" },
+        ]);
+      },
+    );
+  });
 });
