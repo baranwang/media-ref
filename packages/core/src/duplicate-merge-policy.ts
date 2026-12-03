@@ -278,8 +278,9 @@ function catalogEntryOwnSeason(
  *   TMDB → 特别篇 S7);
  * - failing that, the same-year regular season the entry's title names, when its count is the
  *   entry's episodes split into parts (「一年一度喜剧大赛 第二季」, 12 期 on Douban, 23 上/下 on
- *   TMDB → S2). Its positions no longer line up one to one, so the entry covers that whole season
- *   without positions.
+ *   TMDB → S2), or, when the title names no season, the year's only regular season at an exact
+ *   multiple of its count (「地球超新鲜」, 10 期 → TMDB S1's 20 上/下, #279). Its positions no
+ *   longer line up one to one, so the entry covers that whole season without positions.
  *
  * Season 0 never matches, a show from another year never matches, and two same-year regular
  * seasons that the episode count can't tell apart place nothing: a wrong season is worse than a
@@ -297,15 +298,37 @@ export function placeCatalogEntrySeason(
   if (exact.length > 0) return null;
   if (sameYear.length === 1 && sameYear[0]!.episodeCount < only.episodeCount)
     return { season: sameYear[0]!.season, rule: "airing_same_year" };
-  // A count alone can't tell parts from cours TMDB folded into one season (「咒术回战」 24 on
-  // Douban, 47 in TMDB S1): the entry must also name that season.
-  const named = titleSeasonNumber(source.title);
-  const split = sameYear.find(
-    (s) => s.season === named && isSplitEpisodeCount(only.episodeCount, s.episodeCount),
-  );
+  const split = splitSeasonForEntry(only, sameYear, titleSeasonNumber(source.title));
   if (split)
     return { season: split.season, rule: "split_episodes", entryEpisodes: only.episodeCount };
   return null;
+}
+
+/**
+ * The same-year regular season a catalog entry is split into parts on (#225, #279). A season the
+ * entry's title names must be that season, at about twice its count or a multiple of it. An entry
+ * naming no season lands only on the year's one regular season, at an exact multiple of its count:
+ * 「地球超新鲜」 (2025, 10 期) is TMDB S1 (2025, 20 上/下). About twice is not enough there: TMDB
+ * may have folded two cours into one season (「咒术回战」, 24 on Douban, 47 in TMDB S1 2020). Nor is
+ * a year with several regular seasons, which the count alone can't tell apart.
+ */
+function splitSeasonForEntry(
+  entry: SeasonSnapshot,
+  sameYear: readonly SeasonSnapshot[],
+  named: number | null,
+): SeasonSnapshot | null {
+  if (named !== null)
+    return (
+      sameYear.find(
+        (s) => s.season === named && isSplitEpisodeCount(entry.episodeCount, s.episodeCount),
+      ) ?? null
+    );
+  const sole = sameYear.length === 1 ? sameYear[0]! : null;
+  return sole &&
+    isSplitEpisodeCount(entry.episodeCount, sole.episodeCount) &&
+    sole.episodeCount % entry.episodeCount === 0
+    ? sole
+    : null;
 }
 
 export function catalogEntrySeasonInTarget(
@@ -337,7 +360,9 @@ function tmdbSeasonsExtend(
  * The TMDB season a target built from one later season's Douban/Bangumi entry is itself (#272).
  * 「福尔摩斯：基本演绎法 第七季」 holds the whole series' TMDB ID (tv:1415), but its seasons list
  * only its own Douban entry as season 1 (2019, 13 集): TMDB's season 7. The season its title names
- * must have the entry's air year and episode count on TMDB; anything less places nothing.
+ * must have the entry's air year on TMDB, and its episode count or that count split into parts
+ * (#279): 「地球超新鲜 第二季」 lists 10 期 of 2026, TMDB's season 2 has 20 上/下 of 2026. Anything
+ * less places nothing.
  */
 export function placeTargetCatalogEntryOnTmdb(
   target: SeasonPlacementSide,
@@ -347,8 +372,11 @@ export function placeTargetCatalogEntryOnTmdb(
   const named = titleSeasonNumber(target.title);
   if (!only || only.airYear == null || only.episodeCount <= 0 || !named) return null;
   const tmdb = tmdbSeasons.find((s) => s.season === named);
-  return tmdb && tmdb.airYear === only.airYear && tmdb.episodeCount === only.episodeCount
-    ? { season: named, rule: "same_year_and_count" }
+  if (!tmdb || tmdb.airYear !== only.airYear) return null;
+  if (tmdb.episodeCount === only.episodeCount)
+    return { season: named, rule: "same_year_and_count" };
+  return isSplitEpisodeCount(only.episodeCount, tmdb.episodeCount)
+    ? { season: named, rule: "split_episodes", entryEpisodes: only.episodeCount }
     : null;
 }
 
@@ -377,7 +405,8 @@ export interface TmdbCatalogEntryPlacement {
  *
  * TMDB may contradict the target's seasons only when the target is itself one later season's
  * entry (#272): 「奇葩说 第五季」 lists its 2018 entry as season 1, TMDB's season 5. When the season
- * its title names has its year and count on TMDB (`placeTargetCatalogEntryOnTmdb`), its own season
+ * its title names has its year and count (or that count in parts, #279) on TMDB
+ * (`placeTargetCatalogEntryOnTmdb`), its own season
  * 1 moves there (`targetPlacement`), and the source is then placed on TMDB's seasons as above.
  */
 export function placeCatalogEntrySeasonWithTmdb(
