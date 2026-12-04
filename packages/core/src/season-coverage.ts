@@ -157,6 +157,7 @@ export async function withSegmentSeasonEpisodes(
   gateway: TmdbGateway,
   catalog: CatalogEvidence,
   segments: readonly SegmentInput[],
+  { throwOnFetchError = false }: { throwOnFetchError?: boolean } = {},
 ): Promise<CatalogEvidence> {
   const tmdbId = catalog.namespace === "tmdb" && catalog.canonicalId.match(/^tv:(\d+)$/)?.[1];
   if (!tmdbId) return catalog;
@@ -170,8 +171,10 @@ export async function withSegmentSeasonEpisodes(
         seasonEpisodes[season] = episodes;
         added = true;
       }
-    } catch {
-      // No runtime to compare: the gate falls back to the season's episode count.
+    } catch (error) {
+      // A caller that must tell an outage from "no runtime listed" (the review-rules re-check)
+      // asks for the error; the gate falls back to the season's episode count.
+      if (throwOnFetchError) throw error;
     }
   }
   return added ? { ...catalog, seasonEpisodes } : catalog;

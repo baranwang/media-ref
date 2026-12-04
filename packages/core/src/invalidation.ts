@@ -514,6 +514,84 @@ export async function loadCatalogEvidenceForMedia(
   };
 }
 
+/**
+ * Takes a confirmed association down: a `delisted` revision carrying its current segments and
+ * `reason`, then the association itself. The caller holds the media-namespace lock and the row.
+ */
+export async function writeDelistedRevisionInTx(
+  trx: Transaction<Database>,
+  input: {
+    association: { id: string; variant_id: string | null };
+    reason: string;
+    now: Date;
+  },
+): Promise<string> {
+  const { association } = input;
+  const segmentRows = await trx
+    .selectFrom("segments")
+    .select([
+      "season",
+      "episode_start",
+      "episode_end",
+      "target_episode_start",
+      "baseline",
+      "non_linear",
+      "needs_review",
+    ])
+    .where("association_id", "=", association.id)
+    .orderBy("season", "asc")
+    .orderBy("episode_start", "asc")
+    .orderBy("id", "asc")
+    .execute();
+
+  const snapshotSegments: StoredSegmentJson[] = segmentRows.map((seg) => ({
+    season: seg.season,
+    episodeStart: seg.episode_start,
+    episodeEnd: seg.episode_end,
+    targetEpisodeStart: seg.target_episode_start,
+    baseline: seg.baseline,
+    nonLinear: Boolean(seg.non_linear),
+    needsReview: Boolean(seg.needs_review),
+  }));
+
+  const maxRevRow = await trx
+    .selectFrom("association_revisions")
+    .select(sql<number | null>`max(revision_number)`.as("max_rev"))
+    .where("association_id", "=", association.id)
+    .executeTakeFirst();
+
+  const nextRevisionNumber = (maxRevRow?.max_rev ?? 0) + 1;
+
+  const newRevision = await trx
+    .insertInto("association_revisions")
+    .values({
+      association_id: association.id,
+      revision_number: nextRevisionNumber,
+      change_request_id: null,
+      variant_id: association.variant_id,
+      status: "delisted",
+      segments: JSON.stringify(snapshotSegments),
+      actor_user_id: null,
+      reason: input.reason,
+      created_at: input.now,
+    })
+    .returning("id")
+    .executeTakeFirstOrThrow();
+
+  await trx
+    .updateTable("associations")
+    .set({
+      status: "delisted",
+      needs_review: false,
+      current_revision_id: newRevision.id,
+      updated_at: input.now,
+    })
+    .where("id", "=", association.id)
+    .execute();
+
+  return newRevision.id;
+}
+
 async function handleConfirmedNotFoundInTx(
   trx: Transaction<Database>,
   input: {
@@ -564,67 +642,11 @@ async function handleConfirmedNotFoundInTx(
     return { outcome: "locked_alert", platformMarkedNotFound: false };
   }
 
-  const segmentRows = await trx
-    .selectFrom("segments")
-    .select([
-      "season",
-      "episode_start",
-      "episode_end",
-      "target_episode_start",
-      "baseline",
-      "non_linear",
-      "needs_review",
-    ])
-    .where("association_id", "=", currentAssoc.id)
-    .orderBy("season", "asc")
-    .orderBy("episode_start", "asc")
-    .orderBy("id", "asc")
-    .execute();
-
-  const snapshotSegments: StoredSegmentJson[] = segmentRows.map((seg) => ({
-    season: seg.season,
-    episodeStart: seg.episode_start,
-    episodeEnd: seg.episode_end,
-    targetEpisodeStart: seg.target_episode_start,
-    baseline: seg.baseline,
-    nonLinear: Boolean(seg.non_linear),
-    needsReview: Boolean(seg.needs_review),
-  }));
-
-  const maxRevRow = await trx
-    .selectFrom("association_revisions")
-    .select(sql<number | null>`max(revision_number)`.as("max_rev"))
-    .where("association_id", "=", currentAssoc.id)
-    .executeTakeFirst();
-
-  const nextRevisionNumber = (maxRevRow?.max_rev ?? 0) + 1;
-
-  const newRevision = await trx
-    .insertInto("association_revisions")
-    .values({
-      association_id: currentAssoc.id,
-      revision_number: nextRevisionNumber,
-      change_request_id: null,
-      variant_id: currentAssoc.variant_id,
-      status: "delisted",
-      segments: JSON.stringify(snapshotSegments),
-      actor_user_id: null,
-      reason: DELISTED_BY_RECHECK_REASON,
-      created_at: input.now,
-    })
-    .returning("id")
-    .executeTakeFirstOrThrow();
-
-  await trx
-    .updateTable("associations")
-    .set({
-      status: "delisted",
-      needs_review: false,
-      current_revision_id: newRevision.id,
-      updated_at: input.now,
-    })
-    .where("id", "=", currentAssoc.id)
-    .execute();
+  await writeDelistedRevisionInTx(trx, {
+    association: currentAssoc,
+    reason: DELISTED_BY_RECHECK_REASON,
+    now: input.now,
+  });
 
   let platformMarkedNotFound = false;
   if (isPlatformNamespace(currentAssoc.namespace)) {
