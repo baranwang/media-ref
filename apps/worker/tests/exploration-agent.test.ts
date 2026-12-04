@@ -499,16 +499,28 @@ describe("Exploration agent: discover → judge → gate", () => {
       held: { episode_end: null },
       submitted: undefined,
       error: "ALREADY_MAPPED_TO_OTHER_SEASON",
+      mappedInPrompt: true,
     },
     {
       name: "accepted on the positions another season leaves free",
       held: { episode_end: 10 },
       submitted: [{ season: 1, episodeStart: 1, episodeEnd: 13, targetEpisodeStart: 11 }],
       error: undefined,
+      mappedInPrompt: true,
+    },
+    // #306: older Douban-seeded data put 「大江大河2」's collections on the TMDB-baseline series as
+    // their own `season 1 / douban`. Another baseline's season 2 is not this media's season 2:
+    // the submission goes on, and the conflict check at review replaces the old mapping.
+    {
+      name: "accepted when the season it holds is in another baseline",
+      held: { episode_end: null, baseline: "douban" as const },
+      submitted: undefined,
+      error: undefined,
+      mappedInPrompt: false,
     },
   ])(
     "a collection already holding another season of the media: $name",
-    async ({ held, submitted, error }) => {
+    async ({ held, submitted, error, mappedInPrompt }) => {
       const replies: unknown[] = [];
       const invokeModel = (request: ModelInvocationRequest): ModelInvocationResponse => {
         const tools = request.messages.filter((m) => m.role === "tool");
@@ -559,16 +571,17 @@ describe("Exploration agent: discover → judge → gate", () => {
           association_id: assoc.id,
           season: 2,
           episode_start: 1,
-          ...held,
           target_episode_start: 1,
           baseline: "tmdb",
+          ...held,
         })
         .execute();
 
       await explore();
 
       const prompt = outbound.modelRequests[0]!.messages.find((m) => m.role === "user")!.content;
-      expect(prompt).toContain('"alreadyMappedToSeasons"');
+      if (mappedInPrompt) expect(prompt).toContain('"alreadyMappedToSeasons"');
+      else expect(prompt).not.toContain('"alreadyMappedToSeasons"');
       const requests = await testDb.readDb.selectFrom("change_requests").select("id").execute();
       if (error) {
         expect(replies).toMatchObject([{ ok: false, error }]);

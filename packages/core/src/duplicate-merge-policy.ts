@@ -10,6 +10,7 @@ import {
   type MediaType,
   type NormalizedSegment,
   type SeasonSnapshot,
+  type SegmentValidationResult,
 } from "@media-ref/client";
 import type {
   AssociationNamespaceRow,
@@ -92,6 +93,45 @@ export function retainedTargetVariantSegments(
       return { groups, conflict: { variantId, errors: result.errors.map((e) => e.message) } };
   }
   return { groups, conflict: null };
+}
+
+/** A catalog entry a merge leaves on the target: its own (`fromTarget`) or the source's. */
+export interface RetainedCatalogEntry {
+  id: string;
+  segments: readonly NormalizedSegment[];
+  fromTarget: boolean;
+}
+
+/**
+ * `validateVariantSegments` over the catalog entries a merge leaves on the target, except that
+ * the target's own segments in another baseline than its own are not compared with segments in
+ * its baseline. A season number means nothing across baselines: older Douban-seeded data left
+ * later-season entries on a series as their own `season 1 / douban` (「怪奇物语 第五季」 on
+ * TMDB-baseline 怪奇物语, #306), and the series' season-1 entry, placed on TMDB S1, is not the same
+ * episodes as that. Everything else is compared as before: entries in one baseline, the source's
+ * segments left in another baseline (an entry no season placement moved) against all, and a
+ * whole-media entry against any other.
+ */
+export function validateRetainedCatalogEntries(
+  entries: readonly RetainedCatalogEntry[],
+  options: { baseline: BaselineSource | null; allowHierarchicalScopes?: boolean },
+): SegmentValidationResult {
+  const { baseline } = options;
+  const legacy = (entry: RetainedCatalogEntry, segment: NormalizedSegment) =>
+    entry.fromTarget && baseline !== null && segment.baseline !== baseline;
+  const validate = (keep: (entry: RetainedCatalogEntry, segment: NormalizedSegment) => boolean) =>
+    validateVariantSegments(
+      entries
+        .filter((e) => e.segments.length === 0 || e.segments.some((s) => keep(e, s)))
+        .map((e) => ({ associationId: e.id, segments: e.segments.filter((s) => keep(e, s)) })),
+      options,
+    );
+  if (!entries.some((e) => e.segments.some((s) => legacy(e, s)))) return validate(() => true);
+  const errors = [
+    validate((e, s) => !legacy(e, s)),
+    validate((_, s) => s.baseline !== baseline),
+  ].flatMap((result) => (result.valid ? [] : result.errors));
+  return errors.length === 0 ? { valid: true } : { valid: false, errors };
 }
 
 export interface MergeCandidateExternalId {
@@ -1371,10 +1411,13 @@ export async function verifyAutoMergeEligibilityInTx(
         retained.set(incoming.nativeId, incoming);
       }
     }
-    const validation = validateVariantSegments([...retained.values()], {
-      baseline: target.baseline,
-      allowHierarchicalScopes: getNamespaceCapabilities(catalogNs).allowHierarchicalScopes,
-    });
+    const validation = validateRetainedCatalogEntries(
+      [...retained.values()].map((a) => ({ ...a, fromTarget: tgtAssocs.includes(a) })),
+      {
+        baseline: target.baseline,
+        allowHierarchicalScopes: getNamespaceCapabilities(catalogNs).allowHierarchicalScopes,
+      },
+    );
 
     if (!validation.valid) {
       return {
