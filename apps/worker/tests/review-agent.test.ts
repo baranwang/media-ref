@@ -4805,3 +4805,217 @@ describe("review agent: one episode the platform files as a movie (#270)", () =>
     expect(association.needs_review).toBe(true);
   });
 });
+
+// 我们的父辈 (#304): TMDB tv 46849 has one season of three episodes (94 / 90 / 96 minutes).
+// Bilibili ss28839 files it as a movie (type 2) of three entries of about 90 minutes; ss28840 is
+// three 110-minute films instead. 罪恶之家: TMDB movie 359305 (An Inspector Calls, 2015) runs 88
+// minutes; Bilibili ss45028 files it as 电视剧 (type 5), one 5175-second entry; ss45029 is a
+// 10-episode series of the same name.
+function filedAsOtherTypeStub(request: ExternalHttpRequest): ExternalHttpResponse {
+  const url = request.url;
+  if (request.namespace === "tmdb" && url.includes("/tv/46849/season/1")) {
+    return jsonResponse(url, {
+      episodes: [94, 90, 96].map((runtime, i) => ({
+        episode_number: i + 1,
+        name: ["一个不同的时代", "一场不同的战争", "一个面目全非的国家"][i],
+        air_date: "2013-03-17",
+        runtime,
+      })),
+    });
+  }
+  if (request.namespace === "tmdb" && url.includes("/tv/46849")) {
+    return jsonResponse(url, {
+      id: 46849,
+      name: "我们的父辈",
+      original_name: "Unsere Mütter, unsere Väter",
+      first_air_date: "2013-03-17",
+      seasons: [{ season_number: 1, episode_count: 3, air_date: "2013-03-17" }],
+      external_ids: { imdb_id: null, tvdb_id: null },
+    });
+  }
+  if (request.namespace === "tmdb" && url.includes("/movie/359305")) {
+    return jsonResponse(url, {
+      id: 359305,
+      title: "罪恶之家",
+      original_title: "An Inspector Calls",
+      release_date: "2015-09-13",
+      runtime: 88,
+      external_ids: { imdb_id: null },
+    });
+  }
+  const seasonId = Number(url.match(/season_id=(\d+)/)?.[1] ?? 0);
+  if (request.namespace === "bilibili" && (seasonId === 28839 || seasonId === 28840)) {
+    const minutes = seasonId === 28839 ? [90.6, 88.5, 94.5] : [110, 110, 110];
+    return jsonResponse(url, {
+      code: 0,
+      message: "success",
+      result: {
+        season_id: seasonId,
+        title: "我们的父辈",
+        type: 2,
+        ...premieredOn("2013-03-17 00:00:00"),
+        episodes: minutes.map((m, i) => ({
+          id: seasonId * 10 + i,
+          title: String(i + 1),
+          long_title: ["一个不同的时代", "一场不同的战争", "一个面目全非的国家"][i],
+          badge: "",
+          badge_type: 0,
+          section_type: 0,
+          duration: Math.round(m * 60_000),
+        })),
+      },
+    });
+  }
+  if (request.namespace === "bilibili" && (seasonId === 45028 || seasonId === 45029)) {
+    const series = seasonId === 45029;
+    return jsonResponse(url, {
+      code: 0,
+      message: "success",
+      result: {
+        season_id: seasonId,
+        title: "检察官来访",
+        type: 5,
+        ...premieredOn("2015-09-13 00:00:00"),
+        episodes: Array.from({ length: series ? 10 : 1 }, (_, i) => ({
+          id: seasonId * 10 + i,
+          title: String(i + 1),
+          long_title: "",
+          badge: "",
+          badge_type: 0,
+          section_type: 0,
+          duration: series ? 45 * 60_000 : 5_175_000,
+        })),
+      },
+    });
+  }
+  return httpStub(request);
+}
+
+describe("review agent: a work the platform files under the other media type (#304)", () => {
+  const handles: TestDbHandle[] = [];
+
+  afterEach(async () => {
+    while (handles.length > 0) {
+      await handles.pop()!.cleanup();
+    }
+  });
+
+  const approves =
+    (nativeId: string, tv: boolean): ScriptedModel =>
+    (request) => {
+      const turn = turnOf(request);
+      if (turn === 0) {
+        return tv
+          ? reply(turn, [
+              ["get_collection", { namespace: "bilibili", id: nativeId }],
+              ["get_catalog_season", { season: 1 }],
+            ])
+          : reply(turn, [["get_collection", { namespace: "bilibili", id: nativeId }]]);
+      }
+      return reply(turn, [
+        [
+          "approve",
+          {
+            reasons: conflictCodes(request).map((code) => ({
+              code,
+              reason: "平台的类型标反了；各条正片的标题和时长与目录逐一对应，是同一部作品",
+            })),
+          },
+        ],
+      ]);
+    };
+
+  const run = async (nativeId: string, tv: boolean) => {
+    const ctx = await setup(
+      approves(nativeId, tv),
+      {},
+      createDefaultAdapterRegistry(),
+      {},
+      filedAsOtherTypeStub,
+    );
+    handles.push(ctx.testDb);
+    const id = await ctx.submit(
+      nativeId,
+      tv
+        ? {
+            targetExternalKey: "tmdb:tv:46849",
+            segments: [
+              {
+                season: 1,
+                episodeStart: 1,
+                episodeEnd: 3,
+                targetEpisodeStart: 1,
+                baseline: "tmdb",
+              },
+            ],
+          }
+        : { targetExternalKey: "tmdb:movie:359305", segments: [] },
+    );
+    await ctx.drain();
+    return { ctx, cr: await ctx.changeRequest(id) };
+  };
+
+  const recheck = async (ctx: Awaited<ReturnType<typeof run>>["ctx"], nativeId: string) => {
+    const db = ctx.testDb.writeDb;
+    const association = await db
+      .selectFrom("associations")
+      .select("id")
+      .where("namespace", "=", "bilibili")
+      .where("native_id", "=", nativeId)
+      .executeTakeFirstOrThrow();
+    const { job } = await enqueueJob(db, {
+      jobType: "invalidation_recheck",
+      payload: { associationId: association.id },
+      dedupeKey: `invalidation_recheck:${association.id}`,
+      runAfter: T0,
+    });
+    await ctx.drain();
+    return {
+      job: (await getJobById(db, job.id))!,
+      association: await db
+        .selectFrom("associations")
+        .select(["status", "needs_review"])
+        .where("id", "=", association.id)
+        .executeTakeFirstOrThrow(),
+    };
+  };
+
+  test.each([
+    { name: "我们的父辈: a miniseries filed as three films", nativeId: "ss28839", tv: true },
+    { name: "罪恶之家: a TV film filed as 电视剧", nativeId: "ss45028", tv: false },
+  ])(
+    "$name is a conflict the model may explain, and its approval holds on a recheck",
+    async ({ nativeId, tv }) => {
+      const { ctx, cr } = await run(nativeId, tv);
+      const codes = conflictCodes(ctx.outbound.modelRequests[0]!);
+      expect(codes).toContain("media_type_platform_category");
+      expect(codes).not.toContain("media_type_mismatch");
+      expect(cr.status).toBe("approved");
+      expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({
+        verdict: "approve",
+        fallback: null,
+      });
+      const { job, association } = await recheck(ctx, nativeId);
+      expect(job.result).toMatchObject({ outcome: "still_valid" });
+      expect(association).toEqual({ status: "confirmed", needs_review: false });
+    },
+  );
+
+  test.each([
+    { name: "three films far longer than the episodes", nativeId: "ss28840", tv: true },
+    { name: "a series of the film's name", nativeId: "ss45029", tv: false },
+  ])("$name stays a media_type_mismatch no approval overrides", async ({ nativeId, tv }) => {
+    const { ctx, cr } = await run(nativeId, tv);
+    expect(conflictCodes(ctx.outbound.modelRequests[0]!)).toContain("media_type_mismatch");
+    expect(cr).toMatchObject({
+      status: "rejected",
+      evidence: {
+        reviewAgent: {
+          verdict: "reject",
+          concluded: "approve",
+          fallback: expect.stringContaining("non_overridable_conflict: media_type_mismatch"),
+        },
+      },
+    });
+  });
+});

@@ -188,6 +188,106 @@ function isEpisodeFiledAsFilm(
   return seasonCount !== null && seasonCount > 0 && seasonCount <= SPECIAL_SEASON_MAX_EPISODES;
 }
 
+/** A miniseries a platform files as films runs over at most this many entries (上 / 中 / 下, Teil 1–3). */
+const MINISERIES_MAX_PARTS = 6;
+
+/**
+ * Whether a movie collection is a short tv miniseries the platform files as films, one feature
+ * entry per catalog episode (《我们的父辈》: TMDB 3 episodes, 优酷 / 哔哩哔哩 3 films of about 90
+ * minutes) (#304). It holds 2 to 6 feature entries; the submission's linear segments map each of
+ * them to exactly one catalog episode, and every episode they map to one of them; and each entry
+ * runs within 15% of the runtime the catalog lists for its episode. A single entry is
+ * media_type_single_episode's. A theatrical film or its sequels, a film edit or a recap of a
+ * series, a count that differs from the mapped episodes, an episode without a runtime or an entry
+ * out of tolerance keeps the plain media_type_mismatch.
+ */
+function isMiniseriesFiledAsFilms(
+  catalog: CatalogEvidence,
+  collection: CollectionInfo,
+  segments: readonly NormalizedSegment[],
+): boolean {
+  if (catalog.mediaType !== "tv" || collection.mediaType !== "movie") return false;
+  const episodes = collection.featureEpisodes;
+  if (
+    episodes.length < 2 ||
+    episodes.length > MINISERIES_MAX_PARTS ||
+    collection.featureEpisodeCount !== episodes.length
+  ) {
+    return false;
+  }
+  if (
+    [
+      collection.title,
+      collection.originalTitle,
+      ...episodes.flatMap((ep) => [ep.title, ep.longTitle]),
+    ].some((label) => label && NOT_AN_EPISODE_MARKER.test(label))
+  ) {
+    return false;
+  }
+  if (segments.length === 0 || segments.some((s) => s.nonLinear)) return false;
+
+  // The runtime in seconds of the catalog episode each 1-based platform position is mapped to.
+  const runtimeByPosition = new Map<number, number>();
+  const mappedEpisodes = new Set<string>();
+  for (const segment of segments) {
+    const end =
+      segment.episodeEnd ??
+      catalog.seasons.find((s) => s.season === segment.season)?.episodeCount ??
+      (catalog.seasons.length === 0 ? catalog.episodeCount : null) ??
+      null;
+    if (end === null || end < segment.episodeStart) return false;
+    if (end - segment.episodeStart + 1 > episodes.length) return false;
+    for (let episode = segment.episodeStart; episode <= end; episode++) {
+      const position = segment.targetEpisodeStart + episode - segment.episodeStart;
+      const key = `${segment.season}:${episode}`;
+      if (position < 1 || position > episodes.length) return false;
+      if (runtimeByPosition.has(position) || mappedEpisodes.has(key)) return false;
+      const runtimeMinutes = catalog.seasonEpisodes?.[segment.season]?.find(
+        (ep) => ep.episode === episode,
+      )?.runtimeMinutes;
+      if (typeof runtimeMinutes !== "number" || runtimeMinutes <= 0) return false;
+      runtimeByPosition.set(position, runtimeMinutes * 60);
+      mappedEpisodes.add(key);
+    }
+  }
+  if (runtimeByPosition.size !== episodes.length) return false;
+  return episodes.every((ep, i) => {
+    const runtimeSeconds = runtimeByPosition.get(i + 1)!;
+    const duration = ep.durationSeconds;
+    return (
+      typeof duration === "number" &&
+      duration > 0 &&
+      Math.abs(duration - runtimeSeconds) <= runtimeSeconds * EPISODE_RUNTIME_TOLERANCE_RATIO
+    );
+  });
+}
+
+/**
+ * Whether a tv collection is the catalog's film (a TV film) that the platform files in its plain
+ * TV-series channel, not a genre channel (《罪恶之家》 An Inspector Calls 2015: 哔哩哔哩 电视剧, one
+ * entry of 86 minutes against TMDB's 88) (#304). It holds one feature entry that runs within the
+ * tolerance of the runtime the catalog lists, and no label of a TV edit, a recap, a special or a
+ * commentary. Without a catalog runtime, or with more entries, it keeps the plain
+ * media_type_mismatch: a series of the same name, or a TV series against its film, is not the film.
+ */
+function isFilmInSeriesChannel(
+  collection: CollectionInfo,
+  catalogRuntimeMinutes: number | null | undefined,
+): boolean {
+  if (collection.mediaType !== "tv" || collection.mediaTypeFromGenre === true) return false;
+  const [only, ...rest] = collection.featureEpisodes;
+  if (!only || rest.length > 0 || collection.featureEpisodeCount !== 1) return false;
+  if (typeof catalogRuntimeMinutes !== "number" || catalogRuntimeMinutes <= 0) return false;
+  if (
+    [collection.title, collection.originalTitle, only.title, only.longTitle].some(
+      (label) => label && NOT_A_FILM_MARKER.test(label),
+    )
+  ) {
+    return false;
+  }
+  return runsAsLongAsTheFilm(only.durationSeconds, catalogRuntimeMinutes);
+}
+
 export interface CatalogEvidence {
   namespace: CatalogNamespace;
   canonicalId: string;
@@ -248,6 +348,7 @@ export type Step1ConflictCode =
   | "media_type_mismatch"
   | "media_type_genre_channel"
   | "media_type_single_episode"
+  | "media_type_platform_category"
   | "year_missing"
   | "year_mismatch"
   | "title_missing"
@@ -1081,6 +1182,25 @@ export function evaluateEvidenceGateStep1(
         code: "media_type_single_episode",
         field: "mediaType",
         message: `Media type unverified: catalog=tv; ${collection.namespace}:${collection.canonicalId} is a movie of one entry, mapped to one catalog episode it runs as long as. Check it is that episode (a single-episode work or one night of a special), not a theatrical film, a film edit or a recap.`,
+        ...values,
+      });
+    } else if (isMiniseriesFiledAsFilms(catalog, collection, segments)) {
+      conflicts.push({
+        step: 1,
+        code: "media_type_platform_category",
+        field: "mediaType",
+        message: `Media type unverified: catalog=tv; ${collection.namespace}:${collection.canonicalId} is a movie of ${collection.featureEpisodes.length} entries, each mapped to one catalog episode it runs as long as. Check it is the miniseries filed as films, one entry per episode, not a theatrical film, its sequels, a film edit or a recap.`,
+        ...values,
+      });
+    } else if (
+      catalog.mediaType === "movie" &&
+      isFilmInSeriesChannel(collection, catalog.runtimeMinutes)
+    ) {
+      conflicts.push({
+        step: 1,
+        code: "media_type_platform_category",
+        field: "mediaType",
+        message: `Media type unverified: catalog=movie; ${collection.namespace}:${collection.canonicalId} is tv in a series channel and holds one entry of the film's runtime. Check it is the film (a TV film), not a series, a TV edit or a recap.`,
         ...values,
       });
     } else {

@@ -798,6 +798,11 @@ function createUnguardedEvidenceCheck(options: EvidenceCheckJobOptions): JobHand
         year: catalogEvidence.year,
         seasons: catalogEvidence.seasons,
         externalIds: catalogEvidence.externalIds,
+        // The film's runtime decides the genre and series channel exceptions: the review agent
+        // reruns Step 1 on this record (#304).
+        ...(typeof catalogEvidence.runtimeMinutes === "number" && catalogEvidence.runtimeMinutes > 0
+          ? { runtimeMinutes: catalogEvidence.runtimeMinutes }
+          : {}),
         ...(catalogEvidence.unairedSeasons
           ? { unairedSeasons: [...catalogEvidence.unairedSeasons] }
           : {}),

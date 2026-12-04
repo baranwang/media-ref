@@ -78,6 +78,7 @@ const REASON_TEXT: Record<string, string> = {
   media_type_mismatch: "平台作品类型和资料站对不上",
   media_type_genre_channel: "平台把这部片放在题材频道，类型要再核实",
   media_type_single_episode: "平台把这一集当作电影上架，类型要再核实",
+  media_type_platform_category: "平台上架的类型和资料站相反，类型要再核实",
   shared_id_conflict: "平台上的外部编号属于另一部作品",
   segment_season_not_found: "提交的季数在平台合集里对不上",
   segment_episode_overflow: "提交的集数范围在平台合集里对不上",
