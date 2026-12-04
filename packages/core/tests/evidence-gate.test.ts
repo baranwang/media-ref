@@ -2509,3 +2509,306 @@ describe("Evidence Gate: one episode the platform files as a movie (#270)", () =
     },
   );
 });
+
+describe("Evidence Gate: a work the platform files under the other media type (#304)", () => {
+  type SegmentOverrides = Partial<{
+    season: number;
+    episodeStart: number;
+    episodeEnd: number | null;
+    targetEpisodeStart: number;
+    nonLinear: boolean;
+  }>;
+  const segment = (overrides: SegmentOverrides = {}) => ({
+    season: 1,
+    episodeStart: 1,
+    episodeEnd: 3 as number | null,
+    targetEpisodeStart: 1,
+    baseline: "tmdb" as const,
+    nonLinear: false,
+    needsReview: false,
+    ...overrides,
+  });
+  const codes = (
+    catalog: CatalogEvidence,
+    collection: CollectionInfo,
+    segments: ReturnType<typeof segment>[] = [],
+  ) =>
+    evaluateEvidenceGateStep1(catalog, collection, { segments })
+      .conflicts.filter((c) => c.field === "mediaType")
+      .map((c) => c.code);
+
+  // 我们的父辈: TMDB tv:46849 S1 holds 3 episodes of 94 / 90 / 96 minutes.
+  const parents = (overrides: Partial<CatalogEvidence> = {}): CatalogEvidence => ({
+    namespace: "tmdb",
+    canonicalId: "tv:46849",
+    mediaType: "tv",
+    title: "我们的父辈",
+    originalTitle: "Unsere Mütter, unsere Väter",
+    year: 2013,
+    seasons: [{ season: 1, episodeCount: 3, airYear: 2013 }],
+    seasonEpisodes: {
+      1: [
+        { episode: 1, title: "一个不同的时代", airDate: "2013-03-17", runtimeMinutes: 94 },
+        { episode: 2, title: "一场不同的战争", airDate: "2013-03-18", runtimeMinutes: 90 },
+        { episode: 3, title: "一个面目全非的国家", airDate: "2013-03-20", runtimeMinutes: 96 },
+      ],
+    },
+    externalIds: { tmdb: "tv:46849" },
+    ...overrides,
+  });
+  // Bilibili ss28839 (type=2, 电影): 3 entries of 90.6 / 88.5 / 94.5 minutes.
+  const parentsFilms = (overrides: Partial<CollectionInfo> = {}): CollectionInfo => ({
+    namespace: "bilibili",
+    canonicalId: "ss28839",
+    title: "我们的父辈",
+    year: 2013,
+    mediaType: "movie",
+    featureEpisodeCount: 3,
+    featureEpisodes: [
+      { index: 1, title: "上", longTitle: "一个不同的时代", durationSeconds: 5436 },
+      { index: 2, title: "中", longTitle: "一场不同的战争", durationSeconds: 5310 },
+      { index: 3, title: "下", longTitle: "一个面目全非的国家", durationSeconds: 5670 },
+    ],
+    ...overrides,
+  });
+  // Youku cdacdbe1919949599afa (category=电影) lists the parts in reverse.
+  const parentsReversed = (): CollectionInfo =>
+    parentsFilms({
+      namespace: "youku",
+      canonicalId: "cdacdbe1919949599afa",
+      title: "我们的父辈系列电影合集",
+      featureEpisodes: [
+        { index: 1, title: "我们的父辈3：一个面目全非的国家", durationSeconds: 5672 },
+        { index: 2, title: "我们的父辈2：一场不同的战争", durationSeconds: 5308 },
+        { index: 3, title: "我们的父辈1：一个不同的时代", durationSeconds: 5667 },
+      ],
+    });
+  const reversedSegments = [
+    segment({ episodeStart: 1, episodeEnd: 1, targetEpisodeStart: 3 }),
+    segment({ episodeStart: 2, episodeEnd: 2, targetEpisodeStart: 2 }),
+    segment({ episodeStart: 3, episodeEnd: 3, targetEpisodeStart: 1 }),
+  ];
+
+  // 罪恶之家 (An Inspector Calls, 2015): TMDB movie:359305 runs 88 minutes; Bilibili ss45028
+  // 「检察官来访」 files it as 电视剧 (type=5), one 5175-second entry.
+  const inspectorCalls = (overrides: Partial<CatalogEvidence> = {}): CatalogEvidence => ({
+    namespace: "tmdb",
+    canonicalId: "movie:359305",
+    mediaType: "movie",
+    title: "罪恶之家",
+    originalTitle: "An Inspector Calls",
+    year: 2015,
+    seasons: [],
+    runtimeMinutes: 88,
+    externalIds: { tmdb: "movie:359305" },
+    ...overrides,
+  });
+  const inspectorCallsSeries = (overrides: Partial<CollectionInfo> = {}): CollectionInfo => ({
+    namespace: "bilibili",
+    canonicalId: "ss45028",
+    title: "检察官来访",
+    year: 2015,
+    mediaType: "tv",
+    featureEpisodeCount: 1,
+    featureEpisodes: [{ index: 1, title: "1", longTitle: "检察官来访", durationSeconds: 5175 }],
+    ...overrides,
+  });
+
+  test("我们的父辈: a 3-episode miniseries filed as 3 films may be weighed by the review agent", () => {
+    expect(codes(parents(), parentsFilms(), [segment()])).toEqual(["media_type_platform_category"]);
+    // Mapped open-ended over the whole season, it is the same three episodes.
+    expect(codes(parents(), parentsFilms(), [segment({ episodeEnd: null })])).toEqual([
+      "media_type_platform_category",
+    ]);
+    // Youku's reverse listing, mapped episode by episode in reverse, compares each entry with the
+    // episode it is mapped to.
+    expect(codes(parents(), parentsReversed(), reversedSegments)).toEqual([
+      "media_type_platform_category",
+    ]);
+  });
+
+  test("罪恶之家: a TV film filed in the 电视剧 channel may be weighed by the review agent", () => {
+    expect(codes(inspectorCalls(), inspectorCallsSeries())).toEqual([
+      "media_type_platform_category",
+    ]);
+  });
+
+  test("the mapping itself passes step 2, so only the media type is left to the review agent", () => {
+    const result = evaluateEvidenceGate({
+      catalog: parents(),
+      collection: parentsFilms(),
+      segments: [segment()],
+    });
+    expect(result.decision).toBe("needs_review");
+    expect(result.step1.conflicts.map((c) => c.code)).toEqual(["media_type_platform_category"]);
+    expect(result.step2?.conflicts).toEqual([]);
+  });
+
+  // 24-minute episodes, as a TV anime of the same name as its theatrical films lists them.
+  const animeSeason = (episodes: number) =>
+    parents({
+      seasons: [{ season: 1, episodeCount: episodes, airYear: 2013 }],
+      seasonEpisodes: {
+        1: Array.from({ length: episodes }, (_, i) => ({
+          episode: i + 1,
+          title: null,
+          airDate: null,
+          runtimeMinutes: 24,
+        })),
+      },
+    });
+  const filmsOf = (minutes: readonly number[]) =>
+    parentsFilms({
+      featureEpisodeCount: minutes.length,
+      featureEpisodes: minutes.map((m, i) => ({ index: i + 1, durationSeconds: m * 60 })),
+    });
+
+  test.each([
+    {
+      name: "a film collection whose entry count differs from the mapped episodes",
+      catalog: parents(),
+      collection: parentsFilms(),
+      segments: [segment({ episodeEnd: 2 })],
+    },
+    {
+      name: "a film collection of more entries than the mapped season",
+      catalog: parents(),
+      collection: filmsOf([94, 90, 96, 90]),
+      segments: [segment()],
+    },
+    {
+      name: "an entry out of the 15% tolerance of its episode",
+      catalog: parents(),
+      collection: filmsOf([94, 120, 96]),
+      segments: [segment()],
+    },
+    {
+      name: "a reverse listing mapped in order",
+      catalog: parents({
+        seasonEpisodes: {
+          1: [
+            { episode: 1, title: null, airDate: null, runtimeMinutes: 60 },
+            { episode: 2, title: null, airDate: null, runtimeMinutes: 90 },
+            { episode: 3, title: null, airDate: null, runtimeMinutes: 120 },
+          ],
+        },
+      }),
+      collection: filmsOf([120, 90, 60]),
+      segments: [segment()],
+    },
+    {
+      name: "episodes without a catalog runtime",
+      catalog: parents({ seasonEpisodes: undefined }),
+      collection: parentsFilms(),
+      segments: [segment()],
+    },
+    {
+      name: "a 剧场版 of the series",
+      catalog: parents(),
+      collection: parentsFilms({ title: "我们的父辈 剧场版" }),
+      segments: [segment()],
+    },
+    {
+      name: "a 总集篇 entry",
+      catalog: parents(),
+      collection: parentsFilms({
+        featureEpisodes: [
+          { index: 1, title: "上", durationSeconds: 5436 },
+          { index: 2, title: "总集篇", durationSeconds: 5310 },
+          { index: 3, title: "下", durationSeconds: 5670 },
+        ],
+      }),
+      segments: [segment()],
+    },
+    {
+      name: "two positions mapped to one catalog episode",
+      catalog: parents(),
+      collection: parentsFilms(),
+      segments: [
+        segment({ episodeStart: 1, episodeEnd: 2, targetEpisodeStart: 1 }),
+        segment({ episodeStart: 2, episodeEnd: 2, targetEpisodeStart: 3 }),
+      ],
+    },
+    {
+      name: "a non-linear segment",
+      catalog: parents(),
+      collection: parentsFilms(),
+      segments: [segment({ nonLinear: true })],
+    },
+    {
+      name: "a submission without segments",
+      catalog: parents(),
+      collection: parentsFilms(),
+      segments: [],
+    },
+    {
+      name: "a series filed as films past the 6-entry cap",
+      catalog: animeSeason(7),
+      collection: filmsOf([24, 24, 24, 24, 24, 24, 24]),
+      segments: [segment({ episodeEnd: 7 })],
+    },
+    {
+      name: "theatrical films mapped to TV episodes of the same name",
+      catalog: animeSeason(12),
+      collection: filmsOf([90, 95, 100]),
+      segments: [segment()],
+    },
+  ])(
+    "tv catalog: $name keeps the media_type_mismatch no review overrides",
+    ({ catalog, collection, segments }) => {
+      expect(codes(catalog, collection, segments)).toEqual(["media_type_mismatch"]);
+    },
+  );
+
+  test.each([
+    {
+      name: "a TV series of the film's name",
+      catalog: inspectorCalls(),
+      collection: inspectorCallsSeries({
+        featureEpisodeCount: 10,
+        featureEpisodes: Array.from({ length: 10 }, (_, i) => ({
+          index: i + 1,
+          durationSeconds: 24 * 60,
+        })),
+      }),
+    },
+    {
+      name: "one entry far off the film's runtime",
+      catalog: inspectorCalls(),
+      collection: inspectorCallsSeries({
+        featureEpisodes: [{ index: 1, title: "1", durationSeconds: 45 * 60 }],
+      }),
+    },
+    {
+      name: "one entry when the catalog lists no runtime",
+      catalog: inspectorCalls({ runtimeMinutes: null }),
+      collection: inspectorCallsSeries(),
+    },
+    {
+      name: "a TV edit of the film",
+      catalog: inspectorCalls(),
+      collection: inspectorCallsSeries({ title: "检察官来访 TV版" }),
+    },
+    {
+      name: "an entry of unknown length",
+      catalog: inspectorCalls(),
+      collection: inspectorCallsSeries({ featureEpisodes: [{ index: 1, title: "1" }] }),
+    },
+    {
+      name: "one listed entry of an unknown total",
+      catalog: inspectorCalls(),
+      collection: inspectorCallsSeries({ featureEpisodeCount: null }),
+    },
+  ])(
+    "movie catalog: $name keeps the media_type_mismatch no review overrides",
+    ({ catalog, collection }) => {
+      expect(codes(catalog, collection)).toEqual(["media_type_mismatch"]);
+    },
+  );
+
+  test("a genre channel's single entry is still media_type_genre_channel", () => {
+    expect(codes(inspectorCalls(), inspectorCallsSeries({ mediaTypeFromGenre: true }))).toEqual([
+      "media_type_genre_channel",
+    ]);
+  });
+});

@@ -124,15 +124,16 @@ const EPISODE_COUNT_CONFLICT_CODES: ReadonlySet<string> = new Set([
 /**
  * Step 1 conflicts a correction may keep when the submission already had them and the model
  * explained them: they come from how the platform labels the collection (「斗破苍穹年番」, an upload
- * year, no year at all, a single episode filed as a movie), not from the season or episodes the
- * correction changes. The gate reports a single episode again only when the correction still maps
- * the entry to one episode of its length.
+ * year, no year at all, a single episode or a miniseries filed as films), not from the season or
+ * episodes the correction changes. The gate reports them again only when the correction still maps
+ * each entry to one episode of its length.
  */
 const CARRIED_IDENTITY_CONFLICT_CODES: ReadonlySet<string> = new Set([
   "title_mismatch",
   "year_mismatch",
   "year_missing",
   "media_type_single_episode",
+  "media_type_platform_category",
 ]);
 
 /**
@@ -2048,9 +2049,9 @@ function approvalBlocker(
   }
   const collection = fetched.fetchedCollections.get(`${cr.namespace}:${cr.nativeId}`)!;
   const catalog = cr.evidence?.catalog as unknown as CatalogEvidence | undefined;
-  const singleEpisode = singleEpisodeBlocker(catalog, collection, cr, conflictCodes, fetched);
-  if (singleEpisode) {
-    return singleEpisode;
+  const runtimeMediaType = runtimeMediaTypeBlocker(catalog, collection, cr, conflictCodes, fetched);
+  if (runtimeMediaType) {
+    return runtimeMediaType;
   }
   const derivative = derivativeWorkBlocker(catalog, collection, cr.segments, fetched);
   if (derivative) {
@@ -2154,27 +2155,37 @@ function derivativeWorkBlocker(
 }
 
 /**
- * A single episode filed as a movie (#270) is only an exception while the session's own catalog
- * season and collection still say so: the gate may have fallen back to the season's episode count
- * when its fetch failed, and the runtime the session fetched can show the entry is a film instead.
- * Rerun Step 1's media type check on what the session saw; anything else is the plain
+ * Media type exceptions the gate derives from catalog runtimes: a single episode filed as a movie
+ * (#270), a miniseries filed as films or a TV film in a series channel (#304).
+ */
+const RUNTIME_MEDIA_TYPE_CODES: ReadonlySet<string> = new Set([
+  "media_type_single_episode",
+  "media_type_platform_category",
+]);
+
+/**
+ * A runtime-derived media type exception is only one while the session's own catalog season and
+ * collection still say so: the gate may have fallen back to the season's episode count when its
+ * fetch failed, and the runtimes the session fetched can show an entry is a film instead. Rerun
+ * Step 1's media type check on what the session saw; anything else is the plain
  * media_type_mismatch, which no review overrides.
  */
-function singleEpisodeBlocker(
+function runtimeMediaTypeBlocker(
   catalog: CatalogEvidence | undefined,
   collection: CollectionInfo,
   cr: ChangeRequestRecord,
   conflictCodes: readonly string[],
   fetched: SessionFetches,
 ): string | null {
-  if (!catalog || !conflictCodes.includes("media_type_single_episode")) {
+  const reported = conflictCodes.filter((code) => RUNTIME_MEDIA_TYPE_CODES.has(code));
+  if (!catalog || reported.length === 0) {
     return null;
   }
   const step1 = evaluateEvidenceGateStep1(withSessionSeasons(catalog, fetched), collection, {
     segments: cr.segments,
   });
   const mediaType = step1.conflicts.filter((c) => c.field === "mediaType").map((c) => c.code);
-  return mediaType.length === 0 || mediaType.includes("media_type_single_episode")
+  return mediaType.length === 0 || mediaType.some((code) => reported.includes(code))
     ? null
     : `non_overridable_conflict: ${mediaType.join(", ")}`;
 }

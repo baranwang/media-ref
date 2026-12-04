@@ -339,7 +339,30 @@ const REVIEWED_CONFLICT_FIELDS: Readonly<Record<string, readonly string[]>> = {
   year_mismatch: ["year"],
   media_type_genre_channel: ["mediaType", "featureEpisodeCount"],
   media_type_single_episode: ["mediaType", "featureEpisodeCount"],
+  media_type_platform_category: ["mediaType", "featureEpisodeCount"],
 };
+
+/**
+ * The movie catalog with the film's TMDB runtime, which the media snapshot does not keep: the gate
+ * reads a tv collection against it as the film in a genre or series channel (#289, #304). A failed
+ * fetch adds nothing, and the gate keeps the plain media_type_mismatch where it needs the runtime.
+ */
+async function withMovieRuntime(
+  gateway: TmdbGateway,
+  catalog: CatalogEvidence,
+): Promise<CatalogEvidence> {
+  const tmdbId = catalog.namespace === "tmdb" && catalog.canonicalId.match(/^movie:(\d+)$/)?.[1];
+  if (!tmdbId || typeof catalog.runtimeMinutes === "number") return catalog;
+  try {
+    const runtimeMinutes = (await gateway.fetchMediaSnapshotAndExternalIds("movie", tmdbId))
+      ?.runtimeMinutes;
+    return typeof runtimeMinutes === "number" && runtimeMinutes > 0
+      ? { ...catalog, runtimeMinutes }
+      : catalog;
+  } catch {
+    return catalog;
+  }
+}
 
 /**
  * The Step 1 conflict codes the review agent approved the association's current revision over,
@@ -1054,8 +1077,9 @@ export function createInvalidationRecheckJobHandler(
       needsReview: Boolean(seg.needs_review),
     }));
 
-    // A movie mapped into a tv catalog may be one episode filed as a film: fetch the mapped season's
-    // runtimes, as the evidence job did, so the gate can re-derive that exception (#270).
+    // A movie mapped into a tv catalog may be episodes filed as films: fetch the mapped seasons'
+    // runtimes, as the evidence job did, so the gate can re-derive that exception (#270, #304). A tv
+    // collection of a movie catalog may be the film in a channel: fetch the film's runtime (#304).
     const gateCatalog =
       collectionResult.info.mediaType === "movie" &&
       catalogEvidence.mediaType === "tv" &&
@@ -1065,7 +1089,12 @@ export function createInvalidationRecheckJobHandler(
             catalogEvidence,
             segments,
           )
-        : catalogEvidence;
+        : collectionResult.info.mediaType === "tv" && catalogEvidence.mediaType === "movie"
+          ? await withMovieRuntime(
+              options.tmdbGateway ?? createTmdbGateway(ctx.outbound, options.tmdbConfig),
+              catalogEvidence,
+            )
+          : catalogEvidence;
     const rerun = evaluateEvidenceGateStep1(gateCatalog, collectionResult.info, { segments });
     // Conflicts the review agent approved this revision over stay approved while their evidence holds.
     const reviewed =
