@@ -1,5 +1,6 @@
 import {
   isBaselineSource,
+  isCatalogNamespace,
   isPlatformNamespace,
   validateVariantSegments,
   type BaselineSource,
@@ -27,6 +28,7 @@ import {
 } from "./demands.ts";
 import { backfillMissingExternalIdsInTx } from "./external-ids.ts";
 import {
+  boundedTargetCatalogEntryEnd,
   heldTmdbSeasons,
   parseMediaSeasonsJson,
   placeCatalogEntrySeasonWithTmdb,
@@ -2136,6 +2138,63 @@ async function placeCatalogEntrySegmentsInTx(
 }
 
 /**
+ * The target's own Douban/Bangumi entry, open-ended on the season a 年番 is numbered on in, stops
+ * at its own last episode before the 年番 lands after it (#249): see
+ * `boundedTargetCatalogEntryEnd`, which the merge eligibility check applies too.
+ */
+async function boundTargetCatalogEntrySegmentsInTx(
+  trx: Transaction<Database>,
+  input: {
+    mediaId: string;
+    baseline: BaselineSource | null;
+    placement: CatalogEntrySeasonPlacement;
+    now: Date;
+  },
+): Promise<void> {
+  const rows = await trx
+    .selectFrom("segments")
+    .innerJoin("associations", "associations.id", "segments.association_id")
+    .select([
+      "segments.id",
+      "associations.namespace",
+      "associations.episode_count",
+      "segments.season",
+      "segments.baseline",
+      "segments.episode_start",
+      "segments.episode_end",
+      "segments.target_episode_start",
+      "segments.non_linear",
+    ])
+    .where("associations.media_id", "=", input.mediaId)
+    .where("associations.is_external_id", "=", false)
+    .where("segments.season", "=", input.placement.season)
+    .where("segments.episode_end", "is", null)
+    .execute();
+  for (const row of rows) {
+    if (!isCatalogNamespace(row.namespace)) continue;
+    const end = boundedTargetCatalogEntryEnd(
+      {
+        season: row.season,
+        baseline: row.baseline,
+        episodeStart: row.episode_start,
+        episodeEnd: row.episode_end,
+        targetEpisodeStart: row.target_episode_start,
+        nonLinear: Boolean(row.non_linear),
+      },
+      row.episode_count,
+      input.placement,
+      input.baseline,
+    );
+    if (end === null) continue;
+    await trx
+      .updateTable("segments")
+      .set({ episode_end: end, updated_at: input.now })
+      .where("id", "=", row.id)
+      .execute();
+  }
+}
+
+/**
  * A Douban/Bangumi entry's media that took the TMDB ID of the series it is a 年番 of, when no
  * other media held it (#241): its own season 1 is `season` of that series from `firstEpisode`.
  * Places its segments and pending requests there in TMDB coordinates, as a merge into the series
@@ -2496,6 +2555,14 @@ export async function mergeMediaInTx(
   }
 
   const entrySeason = placement?.season ?? null;
+  if (placement?.episodeOffset) {
+    await boundTargetCatalogEntrySegmentsInTx(trx, {
+      mediaId: canonicalTarget.id,
+      baseline: canonicalTarget.baseline,
+      placement,
+      now,
+    });
+  }
   if (placement !== null) {
     await placeCatalogEntrySegmentsInTx(trx, {
       mediaId: source.id,

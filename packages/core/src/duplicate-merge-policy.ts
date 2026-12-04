@@ -36,6 +36,8 @@ export interface MergeCandidateAssociation {
   status: AssociationStatusRow;
   locked: boolean;
   segments: NormalizedSegment[];
+  /** The collection's own episode count, where known (a Douban/Bangumi entry's 集数). */
+  episodeCount?: number | null;
 }
 
 const ASSOCIATION_STATUS_RANK: Record<AssociationStatusRow, number> = {
@@ -578,6 +580,40 @@ export function offsetCatalogEntryEpisodes(
 }
 
 /**
+ * Where a target's own Douban/Bangumi entry stops when a later 年番 is numbered on in its season
+ * (#249): 「牧神记 年番1」 mapped S1 E1–open on 牧神记 claims every TMDB episode, so 年番2 at E53 can
+ * never land beside it. Its own episode count bounds it: E1–52. Returns the bounded end, or null
+ * when the segment is not such an open end or its own episodes would still reach the placed entry.
+ */
+export function boundedTargetCatalogEntryEnd(
+  segment: {
+    season: number;
+    baseline: BaselineSource;
+    episodeStart: number;
+    episodeEnd: number | null;
+    targetEpisodeStart: number;
+    nonLinear?: boolean;
+  },
+  episodeCount: number | null | undefined,
+  placement: CatalogEntrySeasonPlacement | null,
+  targetBaseline: BaselineSource | null,
+): number | null {
+  const offset = placement?.episodeOffset ?? 0;
+  if (
+    offset <= 0 ||
+    segment.season !== placement!.season ||
+    segment.baseline !== targetBaseline ||
+    segment.episodeEnd !== null ||
+    segment.nonLinear ||
+    !episodeCount ||
+    episodeCount < segment.targetEpisodeStart
+  )
+    return null;
+  const end = segment.episodeStart + episodeCount - segment.targetEpisodeStart;
+  return end <= offset ? end : null;
+}
+
+/**
  * Whether a segment on the entry's own season 1 covers all of it: from episode 1 to its last
  * episode or an open end. Only such a segment covers a whole season the entry is split into.
  */
@@ -958,7 +994,7 @@ export async function loadMediaMergeCandidateSnapshotInTx(
     trx
       .selectFrom("associations")
       .where("is_external_id", "=", false)
-      .select(["id", "namespace", "native_id", "variant_id", "status", "locked"])
+      .select(["id", "namespace", "native_id", "variant_id", "status", "locked", "episode_count"])
       .where("media_id", "=", row.id)
       .where("status", "in", ["confirmed", "seed_unconfirmed"])
       .orderBy("created_at", "asc")
@@ -1028,6 +1064,7 @@ export async function loadMediaMergeCandidateSnapshotInTx(
       status: assoc.status,
       locked: Boolean(assoc.locked),
       segments: segmentsByAssoc.get(assoc.id) ?? [],
+      episodeCount: assoc.episode_count,
     })),
   };
 }
@@ -1139,6 +1176,28 @@ export async function verifyAutoMergeEligibilityInTx(
           : target.associations,
       };
   }
+  // The target's own entry, open-ended on the season the 年番 is numbered on in, stops at its own
+  // last episode (#249): mergeMediaInTx writes the same bound.
+  if (placement?.episodeOffset)
+    target = {
+      ...target,
+      associations: target.associations.map((a) =>
+        isCatalogNamespace(a.namespace)
+          ? {
+              ...a,
+              segments: a.segments.map((s) => {
+                const end = boundedTargetCatalogEntryEnd(
+                  s,
+                  a.episodeCount,
+                  placement,
+                  target.baseline,
+                );
+                return end === null ? s : { ...s, episodeEnd: end };
+              }),
+            }
+          : a,
+      ),
+    };
   const source =
     placement === null
       ? picked.source

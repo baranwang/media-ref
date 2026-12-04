@@ -2131,6 +2131,8 @@ describe("catalog-group exploration", () => {
       title?: string;
       year?: number;
       year1Open?: boolean;
+      /** 年番1's own episode count on its Bangumi association. */
+      year1Count?: number;
       rival?: boolean;
       /** No media holds tv:236534 yet. */
       unclaimed?: boolean;
@@ -2217,6 +2219,7 @@ describe("catalog-group exploration", () => {
         namespace: "bangumi",
         native_id: "499990",
         status: "confirmed",
+        episode_count: options.year1Count ?? null,
       })
       .returning("id")
       .executeTakeFirstOrThrow();
@@ -2262,7 +2265,13 @@ describe("catalog-group exploration", () => {
         .select(["season", "episode_start", "episode_end", "baseline", "needs_review"])
         .where("association_id", "=", orphanAssociation.id)
         .execute();
-    return { ...ctx, parentId: parent.id, mergedInto, segments };
+    const year1Segments = () =>
+      ctx.testDb.readDb
+        .selectFrom("segments")
+        .select(["season", "episode_start", "episode_end"])
+        .where("association_id", "=", year1.id)
+        .execute();
+    return { ...ctx, parentId: parent.id, mergedInto, segments, year1Segments };
   }
 
   test("TMDB fallback places a 年番 on its parent's one season from the episode it starts at (#241)", async () => {
@@ -2312,6 +2321,29 @@ describe("catalog-group exploration", () => {
       autoMergeBlockedReason: "conflicting_catalog_association:bangumi",
       catalogEntryPlacement: { mediaId: ctx.mediaId, season: 1, firstEpisode: 53 },
     });
+  });
+
+  test("年番1's open end stops at its own episode count so the next 年番 merges after it (#249)", async () => {
+    const ctx = await setupAnnual(
+      () => callTool("submit_tmdb_id", { nativeId: "tv:236534", season: 1, episodeStart: 53 }),
+      { year1Open: true, year1Count: 52 },
+    );
+    await ctx.runJobs();
+    expect(await ctx.mergedInto()).toBe(ctx.parentId);
+    expect(await ctx.year1Segments()).toEqual([{ season: 1, episode_start: 1, episode_end: 52 }]);
+    expect(await ctx.segments()).toEqual([
+      { season: 1, episode_start: 53, episode_end: 104, baseline: "tmdb", needs_review: false },
+    ]);
+  });
+
+  test("年番1's own episodes still reaching the placed 年番 keep the merge blocked (#249)", async () => {
+    const ctx = await setupAnnual(
+      () => callTool("submit_tmdb_id", { nativeId: "tv:236534", season: 1, episodeStart: 53 }),
+      { year1Open: true, year1Count: 60 },
+    );
+    await ctx.runJobs();
+    expect(await ctx.mergedInto()).toBeNull();
+    expect(await ctx.year1Segments()).toEqual([{ season: 1, episode_start: 1, episode_end: null }]);
   });
 
   test("once 年番1 is bounded, the convergence retry merges the blocked 年番3 with its saved range (#241)", async () => {
