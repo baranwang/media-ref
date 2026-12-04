@@ -52,19 +52,22 @@ export const REVIEW_RULES_RECHECK_RETRY_MS = 7 * 24 * 60 * 60 * 1000;
 export const DELISTED_BY_REVIEW_RULES_REASON = "delisted_by_review_rules_recheck";
 
 /**
- * One check per association revision and rules version: a revision written after a check (a segment
- * correction, a new approval) is checked again, since the check only ever judges the revision it read.
+ * One check per association revision, media and rules version: a revision written after a check (a
+ * segment correction, a new approval), or a merge that moves the association onto another media
+ * (whose catalog and baseline the check reads), is checked again, since a check only judges what it
+ * read.
  */
 export function reviewRulesRecheckDedupeKey(
   associationId: string,
   revisionId: string | null,
+  mediaId: string,
 ): string {
-  return `${REVIEW_RULES_RECHECK_JOB_TYPE}:v${REVIEW_RULES_VERSION}:${associationId}:${revisionId ?? "none"}`;
+  return `${REVIEW_RULES_RECHECK_JOB_TYPE}:v${REVIEW_RULES_VERSION}:${associationId}:${revisionId ?? "none"}:${mediaId}`;
 }
 
 /**
  * Queues a check for confirmed platform associations not yet checked under the current rules
- * version. The job rows are the record: one with this version's and the current revision's key
+ * version. The job rows are the record: one with this version's, the current revision's and media's key
  * that completed, or is still running, means the association was checked; one that failed is retried a week later. Locked
  * associations are left out, as every take-down path leaves them (ADR 0004 §3).
  */
@@ -82,7 +85,7 @@ export async function enqueueReviewRulesRechecks(
   const keyPrefix = `${REVIEW_RULES_RECHECK_JOB_TYPE}:v${REVIEW_RULES_VERSION}:`;
   const rows = await db
     .selectFrom("associations as a")
-    .select(["a.id", "a.current_revision_id"])
+    .select(["a.id", "a.current_revision_id", "a.media_id"])
     .where("a.status", "=", "confirmed")
     .where("a.is_external_id", "=", false)
     .where("a.locked", "=", false)
@@ -96,7 +99,7 @@ export async function enqueueReviewRulesRechecks(
             .where(
               "dedupe_key",
               "=",
-              sql<string>`${keyPrefix} || a.id::text || ':' || coalesce(a.current_revision_id::text, 'none')`,
+              sql<string>`${keyPrefix} || a.id::text || ':' || coalesce(a.current_revision_id::text, 'none') || ':' || a.media_id::text`,
             )
             .where((job) =>
               job.or([job("status", "!=", "failed"), job("updated_at", ">", retryBefore)]),
@@ -114,7 +117,7 @@ export async function enqueueReviewRulesRechecks(
     await enqueueJob(db, {
       jobType: REVIEW_RULES_RECHECK_JOB_TYPE,
       payload: { associationId: row.id, rulesVersion: REVIEW_RULES_VERSION },
-      dedupeKey: reviewRulesRecheckDedupeKey(row.id, row.current_revision_id),
+      dedupeKey: reviewRulesRecheckDedupeKey(row.id, row.current_revision_id, row.media_id),
       runAfter: now,
       maxAttempts: 3,
     });

@@ -315,11 +315,14 @@ describe("review rules re-check of confirmed associations (#296)", () => {
       return rechecks.map((m) => (m.payload as { associationId: string }).associationId).sort();
     };
 
-    // The revisions each check reads; a delist writes a newer one.
-    const revisionIds = new Map(
-      (await db.selectFrom("associations").select(["id", "current_revision_id"]).execute()).map(
-        (r) => [r.id, r.current_revision_id],
-      ),
+    // The revisions and media each check reads; a delist writes a newer revision.
+    const checked = new Map(
+      (
+        await db
+          .selectFrom("associations")
+          .select(["id", "current_revision_id", "media_id"])
+          .execute()
+      ).map((r) => [r.id, r]),
     );
 
     // Off the sweep's minute nothing is queued.
@@ -347,16 +350,14 @@ describe("review rules re-check of confirmed associations (#296)", () => {
         .select(["dedupe_key", "status", "result"])
         .where("job_type", "=", REVIEW_RULES_RECHECK_JOB_TYPE)
         .execute();
-    const keyOf = (id: string, revisionId: string | null | undefined) =>
-      `${REVIEW_RULES_RECHECK_JOB_TYPE}:v${REVIEW_RULES_VERSION}:${id}:${revisionId ?? "none"}`;
+    const keyOf = (id: string) =>
+      `${REVIEW_RULES_RECHECK_JOB_TYPE}:v${REVIEW_RULES_VERSION}:${id}:${checked.get(id)?.current_revision_id ?? "none"}:${checked.get(id)?.media_id}`;
     let rows = await jobs();
     expect(rows.map((j) => j.dedupe_key ?? "").sort()).toEqual(
-      [feature, shortCuts, unreachable, guide].map((id) => keyOf(id, revisionIds.get(id))).sort(),
+      [feature, shortCuts, unreachable, guide].map((id) => keyOf(id)).sort(),
     );
     for (const id of [feature, shortCuts, unreachable]) {
-      expect(rows.find((j) => j.dedupe_key === keyOf(id, revisionIds.get(id)))?.status).toBe(
-        "pending",
-      );
+      expect(rows.find((j) => j.dedupe_key === keyOf(id))?.status).toBe("pending");
     }
 
     // The failed reads are retried by their own jobs and judged once they succeed.
@@ -396,10 +397,7 @@ describe("review rules re-check of confirmed associations (#296)", () => {
     expect(await db.selectFrom("platform_checks").selectAll().execute()).toEqual([]);
     rows = await jobs();
     expect(
-      rows.find((j) => j.dedupe_key === keyOf(feature, revisionIds.get(feature)))?.result as Record<
-        string,
-        unknown
-      >,
+      rows.find((j) => j.dedupe_key === keyOf(feature))?.result as Record<string, unknown>,
     ).toMatchObject({ outcome: "still_valid", rulesVersion: REVIEW_RULES_VERSION });
 
     // Each revision is checked once per rules version: the next sweep queues nothing.
@@ -410,7 +408,7 @@ describe("review rules re-check of confirmed associations (#296)", () => {
       await db
         .selectFrom("association_revisions")
         .select("variant_id")
-        .where("id", "=", revisionIds.get(feature)!)
+        .where("id", "=", checked.get(feature)!.current_revision_id!)
         .executeTakeFirstOrThrow()
     ).variant_id;
     const corrected = await db
@@ -431,6 +429,17 @@ describe("review rules re-check of confirmed associations (#296)", () => {
       .execute();
     expect(await run(new Date(now.getTime() + 30 * 60_000))).toEqual([feature]);
     expect((await status()).get(feature)).toBe("confirmed");
+
+    // A merge that moves a checked association onto another media gets it checked there too.
+    const mergeTarget = await addMedia("牧神记", "tmdb", 2024);
+    await db
+      .updateTable("associations")
+      .set({ media_id: mergeTarget })
+      .where("id", "=", feature)
+      .execute();
+    expect(await run(new Date(now.getTime() + 45 * 60_000))).toEqual([feature]);
+    expect((await status()).get(feature)).toBe("confirmed");
+    expect(await run(new Date(now.getTime() + 60 * 60_000))).toEqual([]);
   });
 
   test("keeps the approval's catalog titles after a segment correction", async () => {
