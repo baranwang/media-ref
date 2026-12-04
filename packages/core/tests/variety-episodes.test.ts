@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vite-plus/test";
-import { isBroadcastLabel, selectBroadcastEpisodes } from "../src/adapters/variety.ts";
+import { episodeHalf, isBroadcastLabel, selectBroadcastEpisodes } from "../src/adapters/variety.ts";
 import labels from "./fixtures/variety/episode-labels.json" with { type: "json" };
 
 // Real episode lists (title, long title) as our adapters fetched them before filtering, 2026-11-26.
@@ -66,5 +66,32 @@ describe("selectBroadcastEpisodes on real variety collections", () => {
     ]) {
       expect(isBroadcastLabel(no), no).toBe(false);
     }
+  });
+});
+
+// #305: documentaries and dramas splitting each episode into halves, as Mango TV, Tencent and Youku
+// label them.
+describe("episodeHalf", () => {
+  test.each([
+    ["第1集：危机重重（上）", "上", "危机重重"],
+    ["第12集：天风海雨（下）", "下", "天风海雨"],
+    ["危机重重 上", "上", "危机重重"],
+    ["天风海雨 下", "下", "天风海雨"],
+    ["第3集(中)", "中", ""],
+    ["第3集 下", "下", ""],
+  ])("%s is the %s half of %s", (title, half, stem) => {
+    expect(episodeHalf({ index: 1, title })).toEqual({ half, stem });
+  });
+
+  test.each([
+    "第1集：危机重重",
+    "天上人间",
+    "危机重重上",
+    "第1期上",
+    "01案：夜半酒店Ⅰ（上）",
+    "加更：第1集：危机重重（上）",
+    "预告：危机重重（上）",
+  ])("%s is no half of a split episode", (title) => {
+    expect(episodeHalf({ index: 1, title })).toBeNull();
   });
 });

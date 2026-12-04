@@ -1,7 +1,8 @@
 import { isPlatformNamespace, type Namespace, type SegmentInput } from "@media-ref/client";
-import type { CollectionInfo } from "./adapters/types.ts";
+import type { CollectionInfo, FeatureEpisode } from "./adapters/types.ts";
 import {
   broadcastInstallment,
+  episodeHalf,
   episodeInstallment,
   hasVarietyExtraMarker,
   isVarietyExtraCollection,
@@ -355,16 +356,58 @@ function installmentComplete(parts: readonly EpisodeInstallment[], earlierParts:
   return highest > 0 && highest >= earlierParts && (halves || earlierParts > 0);
 }
 
+/** A collection's broadcast episode and the installment it belongs to. */
+type InstallmentEntry = { episode: FeatureEpisode; installment: EpisodeInstallment };
+
+/**
+ * The installments of a collection whose episodes are split into halves without installment
+ * numbers ("第1集：标题（上）", "标题 下", Tencent's 第1集…第12集 numbering the halves on; #305):
+ * an 上 opens the next installment and the 中 and 下 right after it, named alike, belong to it.
+ * Null when the halves do not pair up (a 下 with no 上, an 上 whose 下 is missing before the next
+ * one) or an unsplit episode sits among them: only a clip well under half a split episode's length
+ * (Tencent's 人物志) is left out, so an extra unsplit episode is never ignored.
+ */
+function splitInstallments(episodes: readonly FeatureEpisode[]): InstallmentEntry[] | null {
+  const halves = episodes.map((episode) => ({ episode, half: episodeHalf(episode) }));
+  const durations = halves.flatMap(({ episode, half }) =>
+    half && episode.durationSeconds ? [episode.durationSeconds] : [],
+  );
+  const shortest = durations.length > 0 ? Math.min(...durations) : null;
+  const entries: InstallmentEntry[] = [];
+  let open: string | null = null;
+  let number = 0;
+  for (const { episode, half } of halves) {
+    if (half === null) {
+      if (isVarietyExtraEpisode(episode)) continue;
+      const { durationSeconds } = episode;
+      if (shortest !== null && durationSeconds && durationSeconds * 2 < shortest) continue;
+      return null;
+    }
+    if (half.half === "上") {
+      if (open !== null) return null;
+      open = half.stem;
+      number++;
+    } else {
+      if (open === null || (open && half.stem && open !== half.stem)) return null;
+      if (half.half === "下") open = null;
+    }
+    entries.push({ episode, installment: { number, half: half.half, part: null, arc: null } });
+  }
+  return entries.length > 0 ? entries : null;
+}
+
 /**
  * Whether a collection reaches the finale of a season whose catalog lists no episodes (Douban,
  * Bangumi), where the episode count is all that says where the season ends (#259), or whose listed
  * episode titles do not name the installments (TMDB's 第一回 …, a closing 特辑; #269). Its broadcast
- * installments (第N期, or N案 on detective shows) must be exactly 1..count, so a collection that
- * stops partway or runs past the count does not reach it, and the first one must have aired in the
- * season's year, so another season of the same length does not either. The last installment must
- * be whole by its part labels, or be followed by an entry closing the season (收官篇), so a
- * collection cut off inside it does not reach the finale either. Extras (加更, 纯享, 彩蛋 …) count
- * for nothing, and a collection that is itself an extra cut (纯享版) never reaches it.
+ * installments (第N期, N案 on detective shows, or halves 上/下 paired up; #305) must be exactly
+ * 1..K, so a collection that stops partway or runs past the count does not reach it, and the first
+ * one must have aired in the season's year, so another season of the same length does not either.
+ * The count is K, with the last installment whole by its part labels or followed by an entry
+ * closing the season (收官篇), so a collection cut off inside it does not reach the finale either;
+ * or the catalog counts each half (Douban's 24 for 12 cases × 上/下), and the count is 2K with every
+ * installment exactly an 上 and a 下. Extras (加更, 纯享, 彩蛋 …) count for nothing, and a collection
+ * that is itself an extra cut (纯享版) never reaches it.
  */
 function installmentsReachFinale(
   info: CollectionInfo,
@@ -372,44 +415,58 @@ function installmentsReachFinale(
   airYear: number | null,
 ): boolean {
   if (scope.count <= 0 || isVarietyExtraCollection(info.title)) return false;
-  const inScope = info.featureEpisodes.filter(
-    (ep) => ep.index >= scope.targetStart && ep.index <= scope.targetEnd,
-  );
+  const inScope = info.featureEpisodes
+    .filter((ep) => ep.index >= scope.targetStart && ep.index <= scope.targetEnd)
+    .toSorted((a, b) => a.index - b.index);
+  const labelled = inScope.flatMap((episode) => {
+    const installment = episodeInstallment(episode);
+    return installment ? [{ episode, installment }] : [];
+  });
+  const entries = labelled.length > 0 ? labelled : splitInstallments(inScope);
+  if (entries === null) return false;
   const premieres = new Map<number, string | null>();
   const parts = new Map<number, EpisodeInstallment[]>();
-  let finalEnd = 0;
-  for (const ep of inScope) {
-    const installment = episodeInstallment(ep);
-    if (installment === null) continue;
+  for (const { episode, installment } of entries) {
     const { number } = installment;
-    const dates = [premieres.get(number), ep.airDate].filter((d): d is string => Boolean(d));
+    const dates = [premieres.get(number), episode.airDate].filter((d): d is string => Boolean(d));
     premieres.set(number, dates.toSorted()[0] ?? null);
     parts.set(number, [...(parts.get(number) ?? []), installment]);
-    if (number === scope.count) finalEnd = Math.max(finalEnd, ep.index);
   }
-  for (let number = 1; number <= scope.count; number++) {
+  const last = premieres.size;
+  for (let number = 1; number <= last; number++) {
     if (!premieres.has(number)) return false;
   }
   const premiere = premieres.get(1);
-  if (
-    premieres.size !== scope.count ||
-    (airYear !== null && premiere && Number(premiere.slice(0, 4)) !== airYear)
-  ) {
-    return false;
+  if (airYear !== null && premiere && Number(premiere.slice(0, 4)) !== airYear) return false;
+  if (last === scope.count) {
+    const finalEnd = Math.max(
+      ...entries.filter((e) => e.installment.number === last).map((e) => e.episode.index),
+    );
+    const earlierParts = Math.max(
+      0,
+      ...[...parts]
+        .filter(([number]) => number < last)
+        .flatMap(([, list]) => list.map((p) => p.part ?? 0)),
+    );
+    const closed = inScope.some(
+      (ep) =>
+        ep.index > finalEnd &&
+        !isVarietyExtraEpisode(ep) &&
+        [ep.title, ep.longTitle].some((label) => label && SEASON_FINALE_PATTERN.test(label)),
+    );
+    return closed || installmentComplete(parts.get(last)!, earlierParts);
   }
-  const earlierParts = Math.max(
-    0,
-    ...[...parts]
-      .filter(([number]) => number < scope.count)
-      .flatMap(([, list]) => list.map((p) => p.part ?? 0)),
+  // Each half counted as an episode: every installment, the last included, is an 上 and a 下.
+  return (
+    last * 2 === scope.count &&
+    [...parts.values()].every(
+      (list) =>
+        list.length === 2 &&
+        list.every((p) => p.part === null) &&
+        list.some((p) => p.half === "上") &&
+        list.some((p) => p.half === "下"),
+    )
   );
-  const closed = inScope.some(
-    (ep) =>
-      ep.index > finalEnd &&
-      !isVarietyExtraEpisode(ep) &&
-      [ep.title, ep.longTitle].some((label) => label && SEASON_FINALE_PATTERN.test(label)),
-  );
-  return closed || installmentComplete(parts.get(scope.count)!, earlierParts);
 }
 
 /**

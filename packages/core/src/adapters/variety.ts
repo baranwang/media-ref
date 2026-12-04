@@ -107,6 +107,37 @@ export function episodeInstallment(episode: FeatureEpisode): EpisodeInstallment 
   return null;
 }
 
+/**
+ * An episode split into halves without an installment number of its own: "第1集：危机重重（上）",
+ * "危机重重 上", "第2集：危机重重（下）" (Tencent numbers the halves on). The stem is what is left of
+ * the label once the 第N集 prefix and the half are taken off.
+ */
+const SPLIT_HALF_PATTERN =
+  /^(?:第\s*\d+\s*集\s*[:：]?\s*)?(.*?)\s*(?:[（(]\s*([上中下])\s*[集篇]?\s*[)）]|(?<=\s|集)([上中下])[集篇]?)$/u;
+
+export interface EpisodeHalf {
+  half: "上" | "中" | "下";
+  /** The label without its 第N集 prefix and half, spaces removed; "" when nothing is left. */
+  stem: string;
+}
+
+/**
+ * The half an episode of a split installment is, by a "第N集：标题（上）" or "标题 下" label; null
+ * for extras, for 第N期 / N案 installments (episodeInstallment reads those) and for unsplit labels.
+ */
+export function episodeHalf(episode: FeatureEpisode): EpisodeHalf | null {
+  if (episodeInstallment(episode) !== null || isVarietyExtraEpisode(episode)) return null;
+  for (const label of labels(episode)) {
+    const match = label.match(SPLIT_HALF_PATTERN);
+    if (!match) continue;
+    return {
+      half: (match[2] ?? match[3]) as EpisodeHalf["half"],
+      stem: match[1]!.replace(/\s+/gu, ""),
+    };
+  }
+  return null;
+}
+
 function isBroadcastEpisode(episode: FeatureEpisode): boolean {
   const all = labels(episode);
   return (

@@ -833,6 +833,190 @@ describe("season coverage on a catalog without an episode list (#259)", () => {
   });
 });
 
+// #305: Douban lists no episodes, and the platform splits each episode into halves without an
+// installment number of its own (左宗棠收复新疆, 6 集 on Douban), or numbers its cases while Douban
+// counts each half (明星大侦探 第六季, 24 集 = 12 案 × 上/下). Shaped on the issue's samples.
+describe("season coverage of halves on a catalog without an episode list (#305)", () => {
+  type Episode = Omit<CollectionInfo["featureEpisodes"][number], "index">;
+  const coverage = (
+    count: number,
+    airYear: number,
+    featureEpisodes: CollectionInfo["featureEpisodes"],
+    title = "t",
+  ) =>
+    seasonCoverageConflict(
+      {
+        namespace: "douban",
+        canonicalId: "1",
+        title,
+        year: airYear,
+        mediaType: "tv",
+        externalIds: {},
+        seasons: [{ season: 1, episodeCount: count, airYear }],
+        seasonEpisodes: { 1: [] },
+        seasonsWithoutEpisodeList: [1],
+      },
+      {
+        namespace: "mgtv",
+        canonicalId: "1",
+        title,
+        year: airYear,
+        mediaType: "tv",
+        featureEpisodeCount: featureEpisodes.length,
+        featureEpisodes,
+      },
+      [
+        {
+          season: 1,
+          episodeStart: 1,
+          episodeEnd: null,
+          targetEpisodeStart: 1,
+          baseline: "douban",
+          nonLinear: true,
+        },
+      ],
+    )?.code ?? null;
+  const indexed = (episodes: readonly Episode[]) =>
+    episodes.map((ep, i) => ({ ...ep, index: i + 1 }));
+
+  const names = ["危机重重", "大战前夕", "铁马冰河", "黄沙百战", "金瓯无缺", "天风海雨"];
+  const halves = (
+    label: (name: string, half: string, episode: number, position: number) => string,
+  ) =>
+    indexed(
+      names.flatMap((name, i) =>
+        ["上", "下"].map((half, h) => ({
+          title: label(name, half, i + 1, i * 2 + h + 1),
+          durationSeconds: 1600,
+          airDate: `2025-08-${String(4 + i * 3).padStart(2, "0")}`,
+        })),
+      ),
+    );
+  const mgtv = halves((name, half, episode) => `第${episode}集：${name}（${half}）`);
+  const youku = halves((name, half) => `${name} ${half}`);
+  const tencent = indexed([
+    ...halves((name, half, _, position) => `第${position}集：${name}（${half}）`),
+    { title: "左宗棠人物志", durationSeconds: 90, airDate: "2025-08-22" },
+    { title: "刘锦棠人物志", durationSeconds: 75, airDate: "2025-08-22" },
+  ]);
+
+  test.each([
+    ["mgtv", mgtv],
+    ["tencent", tencent],
+    ["youku", youku],
+  ])("左宗棠收复新疆 on %s, each episode in halves, reaches the finale", (_, episodes) => {
+    expect(coverage(6, 2025, episodes)).toBeNull();
+  });
+
+  test("halves stopping at the last episode's 上 are not the whole season", () => {
+    for (const episodes of [mgtv, tencent, youku]) {
+      const cut = episodes.filter((ep) => !/天风海雨\s*（?下/u.test(ep.title!));
+      expect(cut).toHaveLength(episodes.length - 1);
+      expect(coverage(6, 2025, indexed(cut))).toBe("season_finale_unverified");
+    }
+  });
+
+  test("a missing half before the last is not the whole season", () => {
+    const gap = mgtv.filter((ep) => ep.title !== "第3集：铁马冰河（下）");
+    expect(coverage(6, 2025, indexed(gap))).toBe("season_finale_unverified");
+    const lone = mgtv.filter((ep) => ep.title !== "第3集：铁马冰河（上）");
+    expect(coverage(6, 2025, indexed(lone))).toBe("season_finale_unverified");
+  });
+
+  test("more episodes than the count, split or not, are not this season", () => {
+    const seventh = { durationSeconds: 1600, airDate: "2025-08-24" };
+    const more = indexed([
+      ...mgtv,
+      { ...seventh, title: "第7集：西域长歌（上）" },
+      { ...seventh, title: "第7集：西域长歌（下）" },
+    ]);
+    expect(coverage(6, 2025, more)).toBe("season_finale_unverified");
+    const unsplit = indexed([...mgtv, { ...seventh, title: "第7集：西域长歌" }]);
+    expect(coverage(6, 2025, unsplit)).toBe("season_finale_unverified");
+    const unknownLength = indexed([...mgtv, { title: "西域长歌" }]);
+    expect(coverage(6, 2025, unknownLength)).toBe("season_finale_unverified");
+  });
+
+  test("a count neither the episodes nor their halves is not this season", () => {
+    for (const count of [5, 7, 11, 13]) {
+      expect(coverage(count, 2025, mgtv)).toBe("season_finale_unverified");
+    }
+    // Douban counting the halves: 12 for 6 episodes × 上/下.
+    expect(coverage(12, 2025, mgtv)).toBeNull();
+  });
+
+  test("another year's season split the same way is not this one", () => {
+    expect(coverage(6, 2024, mgtv)).toBe("season_finale_unverified");
+  });
+
+  test("a 纯享版 or 加更 collection of halves never reaches the finale", () => {
+    expect(coverage(6, 2025, mgtv, "左宗棠收复新疆 纯享版")).toBe("season_finale_unverified");
+    const extras = indexed(mgtv.map((ep) => ({ ...ep, title: `加更：${ep.title}` })));
+    expect(coverage(6, 2025, extras)).toBe("season_finale_unverified");
+  });
+
+  const cases = [
+    "夜半酒店Ⅰ",
+    "夜半酒店Ⅱ",
+    "恐怖童谣",
+    "宇宙最强综艺",
+    "破冰",
+    "幽灵剧场",
+    "人类观察",
+    "黑白天使",
+    "致命游戏",
+    "恐怖病栋",
+    "芒城风云I",
+    "芒城风云II",
+  ];
+  const detective = (caseCount = 12, last = ["上", "下"]): CollectionInfo["featureEpisodes"] =>
+    indexed([
+      { title: "超前彩蛋", airDate: "2020-12-17" },
+      ...cases.slice(0, caseCount).flatMap((name, i) =>
+        (i === caseCount - 1 ? last : ["上", "下"]).map((half) => ({
+          title: `${String(i + 1).padStart(2, "0")}案：${name}（${half}）`,
+          airDate: i === 0 ? "2020-12-24" : `2021-0${1 + Math.floor(i / 5)}-0${1 + (i % 5)}`,
+        })),
+      ),
+      { title: "特别企划：侦探团聚会", airDate: "2021-03-12" },
+      { title: "收官大会", airDate: "2021-03-18" },
+    ]);
+
+  test("明星大侦探 第六季, 12 cases × 上/下 counted 24 on Douban, reaches the finale", () => {
+    expect(coverage(24, 2020, detective())).toBeNull();
+    expect(coverage(12, 2020, detective())).toBeNull();
+  });
+
+  test("cases counted by halves still need the last case's 下, the count and the year", () => {
+    expect(coverage(24, 2020, detective(12, ["上"]))).toBe("season_finale_unverified");
+    expect(coverage(22, 2020, detective())).toBe("season_finale_unverified");
+    expect(coverage(26, 2020, detective())).toBe("season_finale_unverified");
+    expect(coverage(24, 2020, detective(11))).toBe("season_finale_unverified");
+    expect(coverage(24, 2019, detective())).toBe("season_finale_unverified");
+    expect(coverage(24, 2020, detective(), "明星大侦探 第六季 纯享版")).toBe(
+      "season_finale_unverified",
+    );
+  });
+
+  test("11 cases and a 收官晚宴 in three parts are not a season of 12 (大侦探 第七季)", () => {
+    const seventh = indexed([
+      ...detective(11).filter((ep) => /案/u.test(ep.title!)),
+      ...["上", "中", "下"].map((half) => ({
+        title: `收官晚宴（${half}）`,
+        airDate: "2021-03-18",
+      })),
+    ]);
+    expect(coverage(12, 2020, seventh)).toBe("season_finale_unverified");
+    expect(coverage(24, 2020, seventh)).toBe("season_finale_unverified");
+  });
+
+  test("a case split 上/中/下 is not two halves", () => {
+    const thirds = detective(12, ["上", "中", "下"]);
+    expect(coverage(12, 2020, thirds)).toBeNull();
+    expect(coverage(24, 2020, thirds)).toBe("season_finale_unverified");
+  });
+});
+
 // #269: media counted in Douban's numbering that later confirmed a TMDB ID. The review sees the
 // TMDB season, while the whole-season segment is counted in Douban's. The six collections and
 // TMDB seasons are the issue's samples as the platforms and TMDB list them.
