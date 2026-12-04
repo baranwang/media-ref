@@ -30,7 +30,13 @@ type Season = { season: number; episodeCount: number; airYear: number };
 interface Sample {
   name: string;
   parent: { title: string; year: number; tmdb: string; seasons: Season[] };
-  parentDouban: Array<{ id: string; season: number; episodeEnd: number | null }>;
+  /** The parent's own Douban entries, in TMDB's baseline unless `baseline` says otherwise. */
+  parentDouban: Array<{
+    id: string;
+    season: number;
+    episodeEnd: number | null;
+    baseline?: "tmdb" | "douban";
+  }>;
   orphan: { title: string; year: number; douban: string; episodes: number };
 }
 
@@ -211,7 +217,8 @@ async function seed(db: Db, s: Sample) {
       .execute();
     return row.id;
   };
-  for (const d of s.parentDouban) await addDouban(parent.id, d.id, { ...d, baseline: "tmdb" });
+  for (const d of s.parentDouban)
+    await addDouban(parent.id, d.id, { ...d, baseline: d.baseline ?? "tmdb" });
   const orphanDouban = await addDouban(orphan.id, s.orphan.douban, {
     season: 1,
     episodeEnd: s.orphan.episodes,
@@ -343,6 +350,87 @@ describe("Douban per-season entries built as their own media (#201)", () => {
         .where("association_id", "=", orphanDouban)
         .execute();
       expect(segments).toEqual([{ season: 1, baseline: "douban" }]);
+    },
+  );
+
+  // #306: older Douban-seeded data left 「怪奇物语 第五季」 (35774681) on TMDB-baseline 怪奇物语 as
+  // its own S1 E1–8 / douban. That is no TMDB season: the season-1 entry still lands on TMDB S1.
+  const STRANGER_FIRST: Sample = {
+    ...STRANGER,
+    name: "怪奇物语 第一季",
+    parentDouban: [{ id: "35774681", season: 1, episodeEnd: 8, baseline: "douban" }],
+    orphan: { title: "怪奇物语 第一季", year: 2016, douban: "26359270", episodes: 8 },
+  };
+
+  test("a season-1 entry merges beside the parent's entry left in another baseline (#306)", async () => {
+    const testDb = await createTestDb();
+    handles.push(testDb);
+    const db = testDb.writeDb;
+    const { parentId, orphanId } = await seed(db, STRANGER_FIRST);
+
+    const result = await verifyAndAutoMergeDuplicateMedia(db, {
+      mediaIdA: orphanId,
+      mediaIdB: parentId,
+      actorUserId: null,
+      reason: "test_306",
+    });
+    expect(result).toMatchObject({
+      merged: true,
+      sourceMediaId: orphanId,
+      targetMediaId: parentId,
+    });
+    const douban = await db
+      .selectFrom("associations")
+      .innerJoin("segments", "segments.association_id", "associations.id")
+      .select(["associations.native_id", "segments.season", "segments.baseline"])
+      .where("associations.media_id", "=", parentId)
+      .where("associations.namespace", "=", "douban")
+      .orderBy("associations.native_id")
+      .execute();
+    expect(douban).toEqual([
+      { native_id: "26359270", season: 1, baseline: "tmdb" },
+      { native_id: "35774681", season: 1, baseline: "douban" },
+    ]);
+  });
+
+  test.each([
+    // Two entries on the same TMDB positions are two claims to one season.
+    [
+      "the parent's own entry in its baseline",
+      { ...STRANGER_FIRST, parentDouban: [{ id: "35774681", season: 1, episodeEnd: 8 }] },
+    ],
+    // An entry no season placement moves stays in its own baseline: it is still compared with the
+    // parent's entries in that baseline, as before.
+    [
+      "the parent's entry in the unplaced entry's baseline",
+      {
+        ...XIANNI,
+        parentDouban: [
+          { id: "35679839", season: 1, episodeEnd: null, baseline: "douban" as const },
+        ],
+      },
+    ],
+  ] as const)(
+    "a Douban entry on the same positions as %s still blocks the merge (#306)",
+    async (_, sample) => {
+      const testDb = await createTestDb();
+      handles.push(testDb);
+      const db = testDb.writeDb;
+      const { parentId, orphanId } = await seed(db, {
+        ...sample,
+        parentDouban: [...sample.parentDouban],
+      });
+
+      const result = await verifyAndAutoMergeDuplicateMedia(db, {
+        mediaIdA: orphanId,
+        mediaIdB: parentId,
+        actorUserId: null,
+        reason: "test_306",
+      });
+      expect(result).toMatchObject({
+        merged: false,
+        blockReason: "conflicting_catalog_association:douban",
+      });
     },
   );
 });

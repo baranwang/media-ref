@@ -606,6 +606,12 @@ interface MappedSeason {
 /**
  * Seasons each collection of this media on `namespace` already holds, for collections that do
  * not hold `season`. Whole-media requests (season null) are not checked.
+ *
+ * Only segments in the media's own baseline count: a season number in another baseline is not a
+ * season of this media's catalog. Older Douban-seeded data put later-season entries and their
+ * collections on a TMDB-baseline series as their own `season 1 / douban` (#306): 「大江大河2」's
+ * collections sat on S1 E1–39 / douban, so the agent took TMDB S2's collections for season 1's.
+ * Such a collection is left to the conflict check when the submission is reviewed.
  */
 async function loadMappedSeasons(
   db: Db,
@@ -631,6 +637,7 @@ async function loadMappedSeasons(
     .where("associations.media_id", "=", media.id)
     .where("associations.namespace", "=", namespace)
     .where("associations.status", "=", "confirmed")
+    .$if(media.baseline !== null, (qb) => qb.where("segments.baseline", "=", media.baseline!))
     .orderBy("segments.season")
     .orderBy("segments.target_episode_start")
     .execute();
