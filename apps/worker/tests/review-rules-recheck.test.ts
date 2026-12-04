@@ -350,14 +350,16 @@ describe("review rules re-check of confirmed associations (#296)", () => {
         .select(["dedupe_key", "status", "result"])
         .where("job_type", "=", REVIEW_RULES_RECHECK_JOB_TYPE)
         .execute();
+    // The key ends with a digest of the segments; compare what precedes it.
     const keyOf = (id: string) =>
-      `${REVIEW_RULES_RECHECK_JOB_TYPE}:v${REVIEW_RULES_VERSION}:${id}:${checked.get(id)?.current_revision_id ?? "none"}:${checked.get(id)?.media_id}`;
+      `${REVIEW_RULES_RECHECK_JOB_TYPE}:v${REVIEW_RULES_VERSION}:${id}:${checked.get(id)?.current_revision_id ?? "none"}:${checked.get(id)?.media_id}:`;
+    const stem = (key: string | null) => (key ?? "").slice(0, (key ?? "").lastIndexOf(":") + 1);
     let rows = await jobs();
-    expect(rows.map((j) => j.dedupe_key ?? "").sort()).toEqual(
+    expect(rows.map((j) => stem(j.dedupe_key)).sort()).toEqual(
       [feature, shortCuts, unreachable, guide].map((id) => keyOf(id)).sort(),
     );
     for (const id of [feature, shortCuts, unreachable]) {
-      expect(rows.find((j) => j.dedupe_key === keyOf(id))?.status).toBe("pending");
+      expect(rows.find((j) => stem(j.dedupe_key) === keyOf(id))?.status).toBe("pending");
     }
 
     // The failed reads are retried by their own jobs and judged once they succeed.
@@ -397,7 +399,7 @@ describe("review rules re-check of confirmed associations (#296)", () => {
     expect(await db.selectFrom("platform_checks").selectAll().execute()).toEqual([]);
     rows = await jobs();
     expect(
-      rows.find((j) => j.dedupe_key === keyOf(feature))?.result as Record<string, unknown>,
+      rows.find((j) => stem(j.dedupe_key) === keyOf(feature))?.result as Record<string, unknown>,
     ).toMatchObject({ outcome: "still_valid", rulesVersion: REVIEW_RULES_VERSION });
 
     // Each revision is checked once per rules version: the next sweep queues nothing.
@@ -440,6 +442,15 @@ describe("review rules re-check of confirmed associations (#296)", () => {
     expect(await run(new Date(now.getTime() + 45 * 60_000))).toEqual([feature]);
     expect((await status()).get(feature)).toBe("confirmed");
     expect(await run(new Date(now.getTime() + 60 * 60_000))).toEqual([]);
+
+    // So does a placement that rewrites its segments in place (a rebase onto TMDB numbering).
+    await db
+      .updateTable("segments")
+      .set({ episode_end: 52 })
+      .where("association_id", "=", feature)
+      .execute();
+    expect(await run(new Date(now.getTime() + 75 * 60_000))).toEqual([feature]);
+    expect((await status()).get(feature)).toBe("confirmed");
   });
 
   test("keeps the approval's catalog titles after a segment correction", async () => {

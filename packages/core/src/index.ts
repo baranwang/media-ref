@@ -315,7 +315,6 @@ export {
   REVIEW_RULES_RECHECK_BATCH_SIZE,
   REVIEW_RULES_RECHECK_JOB_TYPE,
   REVIEW_RULES_VERSION,
-  reviewRulesRecheckDedupeKey,
   type ReviewRulesRecheckJobOptions,
 } from "./review-rules-recheck.ts";
 export {
