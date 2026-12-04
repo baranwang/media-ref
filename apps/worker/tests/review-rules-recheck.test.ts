@@ -115,6 +115,8 @@ function httpStub(request: ExternalHttpRequest): ExternalHttpResponse {
     return bilibiliSeason(url, 45971, "牧神记 速看", 111, 1_200_000);
   }
   if (request.namespace === "tmdb" && url.includes("/tv/236534/season/1")) {
+    // TMDB down at first: the runtime rule waits for a successful read instead of passing.
+    if (transient) return jsonResponse(url, { status_message: "busy" }, 503);
     return jsonResponse(url, {
       episodes: Array.from({ length: 115 }, (_, i) => ({
         episode_number: i + 1,
@@ -312,6 +314,13 @@ describe("review rules re-check of confirmed associations (#296)", () => {
       return rechecks.map((m) => (m.payload as { associationId: string }).associationId).sort();
     };
 
+    // The revisions each check reads; a delist writes a newer one.
+    const revisionIds = new Map(
+      (await db.selectFrom("associations").select(["id", "current_revision_id"]).execute()).map(
+        (r) => [r.id, r.current_revision_id],
+      ),
+    );
+
     // Off the sweep's minute nothing is queued.
     expect(await run(new Date(now.getTime() - 60_000))).toEqual([]);
     expect(await run(now)).toEqual([feature, shortCuts, unreachable, guide].sort());
@@ -325,9 +334,44 @@ describe("review rules re-check of confirmed associations (#296)", () => {
       );
     let statuses = await status();
     expect(statuses.get(guide)).toBe("delisted");
-    expect(statuses.get(shortCuts)).toBe("delisted");
+    // Their platform or TMDB read failed: nothing changes until a read succeeds.
+    expect(statuses.get(shortCuts)).toBe("confirmed");
     expect(statuses.get(feature)).toBe("confirmed");
     expect(statuses.get(unreachable)).toBe("confirmed");
+    expect(statuses.get(locked)).toBe("confirmed");
+
+    const jobs = async () =>
+      db
+        .selectFrom("background_jobs")
+        .select(["dedupe_key", "status", "result"])
+        .where("job_type", "=", REVIEW_RULES_RECHECK_JOB_TYPE)
+        .execute();
+    const keyOf = (id: string, revisionId: string | null | undefined) =>
+      `${REVIEW_RULES_RECHECK_JOB_TYPE}:v${REVIEW_RULES_VERSION}:${id}:${revisionId ?? "none"}`;
+    let rows = await jobs();
+    expect(rows.map((j) => j.dedupe_key ?? "").sort()).toEqual(
+      [feature, shortCuts, unreachable, guide].map((id) => keyOf(id, revisionIds.get(id))).sort(),
+    );
+    for (const id of [feature, shortCuts, unreachable]) {
+      expect(rows.find((j) => j.dedupe_key === keyOf(id, revisionIds.get(id)))?.status).toBe(
+        "pending",
+      );
+    }
+
+    // The failed reads are retried by their own jobs and judged once they succeed.
+    transient = false;
+    const later = new Date(now.getTime() + 60_000);
+    clock = later;
+    await worker.scheduled(scheduledAt(later));
+    const retried = emitted.splice(0).filter((m) => m.jobType === REVIEW_RULES_RECHECK_JOB_TYPE);
+    expect(
+      retried.map((m) => (m.payload as { associationId: string }).associationId).sort(),
+    ).toEqual([feature, shortCuts, unreachable].sort());
+    await worker.queue(queueBatch(retried, later));
+    statuses = await status();
+    expect(statuses.get(shortCuts)).toBe("delisted");
+    expect(statuses.get(unreachable)).toBe("delisted");
+    expect(statuses.get(feature)).toBe("confirmed");
     expect(statuses.get(locked)).toBe("confirmed");
 
     const revisions = await db
@@ -335,7 +379,7 @@ describe("review rules re-check of confirmed associations (#296)", () => {
       .select(["association_id", "revision_number", "status", "reason", "segments"])
       .where("status", "=", "delisted")
       .execute();
-    expect(revisions).toHaveLength(2);
+    expect(revisions).toHaveLength(3);
     const guideRevision = revisions.find((r) => r.association_id === guide)!;
     expect(guideRevision).toMatchObject({ revision_number: 2, status: "delisted" });
     expect(guideRevision.reason).toBe(
@@ -349,36 +393,42 @@ describe("review rules re-check of confirmed associations (#296)", () => {
     );
     // Nothing marks the platform as searched and empty: exploration may still find the feature.
     expect(await db.selectFrom("platform_checks").selectAll().execute()).toEqual([]);
-
-    // The failed read is retried by its own job and judged once it succeeds.
-    const jobs = await db
-      .selectFrom("background_jobs")
-      .select(["dedupe_key", "status", "result"])
-      .where("job_type", "=", REVIEW_RULES_RECHECK_JOB_TYPE)
-      .execute();
-    expect(jobs.map((j) => j.dedupe_key ?? "").sort()).toEqual(
-      [feature, shortCuts, unreachable, guide]
-        .map((id) => `${REVIEW_RULES_RECHECK_JOB_TYPE}:v${REVIEW_RULES_VERSION}:${id}`)
-        .sort(),
-    );
+    rows = await jobs();
     expect(
-      jobs.find((j) => j.dedupe_key?.endsWith(feature))?.result as Record<string, unknown>,
+      rows.find((j) => j.dedupe_key === keyOf(feature, revisionIds.get(feature)))?.result as Record<
+        string,
+        unknown
+      >,
     ).toMatchObject({ outcome: "still_valid", rulesVersion: REVIEW_RULES_VERSION });
-    expect(jobs.find((j) => j.dedupe_key?.endsWith(unreachable))?.status).toBe("pending");
 
-    transient = false;
-    const later = new Date(now.getTime() + 60_000);
-    clock = later;
-    await worker.scheduled(scheduledAt(later));
-    const retried = emitted.splice(0).filter((m) => m.jobType === REVIEW_RULES_RECHECK_JOB_TYPE);
-    expect(retried.map((m) => (m.payload as { associationId: string }).associationId)).toEqual([
-      unreachable,
-    ]);
-    await worker.queue(queueBatch(retried, later));
-    statuses = await status();
-    expect(statuses.get(unreachable)).toBe("delisted");
-
-    // Each association is checked once per rules version: the next sweep queues nothing.
+    // Each revision is checked once per rules version: the next sweep queues nothing.
     expect(await run(new Date(now.getTime() + 15 * 60_000))).toEqual([]);
+
+    // A newer revision of a checked association (a segment correction) gets its own check.
+    const variantId = (
+      await db
+        .selectFrom("association_revisions")
+        .select("variant_id")
+        .where("id", "=", revisionIds.get(feature)!)
+        .executeTakeFirstOrThrow()
+    ).variant_id;
+    const corrected = await db
+      .insertInto("association_revisions")
+      .values({
+        association_id: feature,
+        revision_number: 2,
+        variant_id: variantId,
+        status: "confirmed",
+        segments: JSON.stringify([]),
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await db
+      .updateTable("associations")
+      .set({ current_revision_id: corrected.id })
+      .where("id", "=", feature)
+      .execute();
+    expect(await run(new Date(now.getTime() + 30 * 60_000))).toEqual([feature]);
+    expect((await status()).get(feature)).toBe("confirmed");
   });
 });

@@ -51,14 +51,21 @@ export const REVIEW_RULES_RECHECK_RETRY_MS = 7 * 24 * 60 * 60 * 1000;
 /** Revision reason of an association taken down by this job; the rule and its evidence follow. */
 export const DELISTED_BY_REVIEW_RULES_REASON = "delisted_by_review_rules_recheck";
 
-export function reviewRulesRecheckDedupeKey(associationId: string): string {
-  return `${REVIEW_RULES_RECHECK_JOB_TYPE}:v${REVIEW_RULES_VERSION}:${associationId}`;
+/**
+ * One check per association revision and rules version: a revision written after a check (a segment
+ * correction, a new approval) is checked again, since the check only ever judges the revision it read.
+ */
+export function reviewRulesRecheckDedupeKey(
+  associationId: string,
+  revisionId: string | null,
+): string {
+  return `${REVIEW_RULES_RECHECK_JOB_TYPE}:v${REVIEW_RULES_VERSION}:${associationId}:${revisionId ?? "none"}`;
 }
 
 /**
  * Queues a check for confirmed platform associations not yet checked under the current rules
- * version. The job rows are the record: one with this version's key that completed, or is still
- * running, means the association was checked; one that failed is retried a week later. Locked
+ * version. The job rows are the record: one with this version's and the current revision's key
+ * that completed, or is still running, means the association was checked; one that failed is retried a week later. Locked
  * associations are left out, as every take-down path leaves them (ADR 0004 §3).
  */
 export async function enqueueReviewRulesRechecks(
@@ -75,7 +82,7 @@ export async function enqueueReviewRulesRechecks(
   const keyPrefix = `${REVIEW_RULES_RECHECK_JOB_TYPE}:v${REVIEW_RULES_VERSION}:`;
   const rows = await db
     .selectFrom("associations as a")
-    .select("a.id")
+    .select(["a.id", "a.current_revision_id"])
     .where("a.status", "=", "confirmed")
     .where("a.is_external_id", "=", false)
     .where("a.locked", "=", false)
@@ -86,7 +93,11 @@ export async function enqueueReviewRulesRechecks(
           eb
             .selectFrom("background_jobs")
             .select("id")
-            .where("dedupe_key", "=", sql<string>`${keyPrefix} || a.id::text`)
+            .where(
+              "dedupe_key",
+              "=",
+              sql<string>`${keyPrefix} || a.id::text || ':' || coalesce(a.current_revision_id::text, 'none')`,
+            )
             .where((job) =>
               job.or([job("status", "!=", "failed"), job("updated_at", ">", retryBefore)]),
             ),
@@ -103,7 +114,7 @@ export async function enqueueReviewRulesRechecks(
     await enqueueJob(db, {
       jobType: REVIEW_RULES_RECHECK_JOB_TYPE,
       payload: { associationId: row.id, rulesVersion: REVIEW_RULES_VERSION },
-      dedupeKey: reviewRulesRecheckDedupeKey(row.id),
+      dedupeKey: reviewRulesRecheckDedupeKey(row.id, row.current_revision_id),
       runAfter: now,
       maxAttempts: 3,
     });
@@ -239,18 +250,31 @@ export function createReviewRulesRecheckJobHandler(
     }));
 
     // The review agent compares runtimes with the TMDB episodes of the seasons a submission maps;
-    // fetch the same ones. A failed fetch leaves no runtime, and the duration rule then says nothing;
-    // so do segments in another catalog's numbering, whose seasons TMDB's need not match.
-    const withEpisodes =
+    // fetch the same ones. A failed fetch is retried rather than read as "no runtime", since a
+    // completed check is not repeated for this revision. Episodes TMDB lists without a runtime leave
+    // the duration rule silent; so do segments in another catalog's numbering, whose seasons TMDB's
+    // need not match.
+    let withEpisodes = catalog;
+    if (
       catalog.mediaType === "tv" &&
       segments.length > 0 &&
       segments.every((s) => s.baseline === "tmdb")
-        ? await withSegmentSeasonEpisodes(
-            options.tmdbGateway ?? createTmdbGateway(ctx.outbound, options.tmdbConfig),
-            catalog,
-            segments,
-          )
-        : catalog;
+    ) {
+      try {
+        withEpisodes = await withSegmentSeasonEpisodes(
+          options.tmdbGateway ?? createTmdbGateway(ctx.outbound, options.tmdbConfig),
+          catalog,
+          segments,
+          { throwOnFetchError: true },
+        );
+      } catch (error) {
+        return {
+          status: "retry",
+          errorMessage:
+            error instanceof Error ? error.message : "review_rules_recheck_tmdb_fetch_failed",
+        };
+      }
+    }
     const mappedSeasons = new Set(segments.map((s) => s.season));
     const runtime = catalogRuntimeSeconds(
       Object.entries(withEpisodes.seasonEpisodes ?? {})
@@ -297,8 +321,8 @@ export function createReviewRulesRecheckJobHandler(
           ADVISORY_LOCK_CLASSES.MEDIA_NAMESPACE,
           `${association.media_id}:${association.namespace}`,
         );
-        // Only the revision checked here is taken down: a newer one, or a lock taken meanwhile,
-        // waits for its own check.
+        // Only the revision checked here is taken down. A newer revision has its own dedupe key, so
+        // the next sweep checks it; a lock taken meanwhile keeps it out of every sweep.
         const current = await trx
           .selectFrom("associations")
           .select(["id", "variant_id"])
