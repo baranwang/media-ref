@@ -11,7 +11,7 @@
     "@media-ref/client": "workspace:*",
     "@media-ref/mcp-app": "workspace:*",
     "@media-ref/ui": "workspace:*",
-    "@remotion/bundler": "4.0.547",
+    "@remotion/bundler": "4.0.548",
     "@remotion/cli": "4.0.547",
     "@remotion/tailwind-v4": "4.0.547",
     "@tanstack/react-query": "^5.108.4",
