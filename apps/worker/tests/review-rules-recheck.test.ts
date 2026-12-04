@@ -315,6 +315,24 @@ describe("review rules re-check of confirmed associations (#296)", () => {
       return rechecks.map((m) => (m.payload as { associationId: string }).associationId).sort();
     };
 
+    // Platform demands the guide and the feature fulfilled.
+    const fulfilledDemand = async (mediaId: string) =>
+      (
+        await db
+          .insertInto("demands")
+          .values({
+            media_id: mediaId,
+            season: 1,
+            namespace_group: "platform",
+            status: "fulfilled",
+            next_eligible_at: new Date("2026-12-31T00:00:00Z"),
+          })
+          .returning("id")
+          .executeTakeFirstOrThrow()
+      ).id;
+    const annual2Demand = await fulfilledDemand(annual2);
+    const parentDemand = await fulfilledDemand(parent);
+
     // The revisions and media each check reads; a delist writes a newer revision.
     const checked = new Map(
       (
@@ -338,6 +356,17 @@ describe("review rules re-check of confirmed associations (#296)", () => {
       );
     let statuses = await status();
     expect(statuses.get(guide)).toBe("delisted");
+    // Its demand opens again, explorable now; the feature still covers the parent's.
+    const demands = new Map(
+      (await db.selectFrom("demands").select(["id", "status", "next_eligible_at"]).execute()).map(
+        (d) => [d.id, d],
+      ),
+    );
+    expect(demands.get(annual2Demand)).toMatchObject({ status: "open" });
+    expect(demands.get(annual2Demand)!.next_eligible_at.getTime()).toBeLessThanOrEqual(
+      now.getTime(),
+    );
+    expect(demands.get(parentDemand)?.status).toBe("fulfilled");
     // Their platform or TMDB read failed: nothing changes until a read succeeds.
     expect(statuses.get(shortCuts)).toBe("confirmed");
     expect(statuses.get(feature)).toBe("confirmed");

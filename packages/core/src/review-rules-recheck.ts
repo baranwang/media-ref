@@ -26,6 +26,7 @@ import {
   mappedPositions,
   type DerivativeWorkSignal,
 } from "./derivative-work.ts";
+import { reopenDemandsAfterSegmentMoveInTx } from "./demands.ts";
 import { loadCatalogEvidenceForMedia, writeDelistedRevisionInTx } from "./invalidation.ts";
 import { enqueueJob, type JobExecutionOutcome, type JobHandler } from "./jobs.ts";
 import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
@@ -206,7 +207,9 @@ export function createReviewRulesRecheckJobHandler(
       .executeTakeFirst();
     if (!association) return skip("association_not_found");
     if (association.status !== "confirmed") return skip(`association_status_${association.status}`);
-    if (association.locked) return skip("association_locked");
+    // Not a check: fail it, so the sweep queues it again a week after it is unlocked (unlocking
+    // changes nothing the check key covers).
+    if (association.locked) return { status: "failed", errorMessage: "association_locked" };
     const adapter = adapterRegistry.get(association.namespace);
     if (!adapter || !isTier2Adapter(adapter)) return skip("adapter_cannot_fetch");
 
@@ -342,6 +345,14 @@ export function createReviewRulesRecheckJobHandler(
           .executeTakeFirst();
         if (!current) return;
         await writeDelistedRevisionInTx(trx, { association: current, reason, now: ctx.now });
+        // A demand it fulfilled opens again once nothing else covers it, explorable now: the
+        // platform was not searched and found empty, so exploration may still find the feature.
+        await reopenDemandsAfterSegmentMoveInTx(trx, {
+          mediaId: association.media_id,
+          seasons: segments.map((s) => s.season),
+          namespaceGroup: "platform",
+          now: ctx.now,
+        });
       },
     };
   };
