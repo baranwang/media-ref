@@ -391,6 +391,7 @@ export {
   placeCatalogEntrySeasonWithTmdb,
   placeTargetCatalogEntryOnTmdb,
   rebaseCatalogEntrySegments,
+  boundedTargetCatalogEntryEnd,
   requestedCatalogEntrySeason,
   selectCanonicalMergeTarget,
   titleSeasonNumber,
