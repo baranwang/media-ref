@@ -3,6 +3,7 @@ import {
   DELISTED_BY_REVIEW_RULES_REASON,
   REVIEW_RULES_RECHECK_JOB_TYPE,
   REVIEW_RULES_VERSION,
+  ensureReviewAgentUser,
   type ExternalHttpRequest,
   type ExternalHttpResponse,
   type JobQueueMessage,
@@ -430,5 +431,145 @@ describe("review rules re-check of confirmed associations (#296)", () => {
       .execute();
     expect(await run(new Date(now.getTime() + 30 * 60_000))).toEqual([feature]);
     expect((await status()).get(feature)).toBe("confirmed");
+  });
+
+  test("keeps the approval's catalog titles after a segment correction", async () => {
+    const testDb: TestDbHandle = await createTestDb();
+    handles.push(testDb);
+    const db = testDb.writeDb;
+    transient = false;
+    const now = new Date("2026-12-04T00:07:00.000Z");
+
+    // The catalog itself is the guide (its accepted title carries 带你看), so the marker is its own.
+    const mediaId = (
+      await db
+        .insertInto("media")
+        .values({
+          type: "tv",
+          title: "牧神记 导览",
+          year: 2025,
+          baseline: "douban",
+          seasons: JSON.stringify([{ season: 1, episodeCount: 610 }]),
+        })
+        .returning("id")
+        .executeTakeFirstOrThrow()
+    ).id;
+    const variant = await db
+      .insertInto("variants")
+      .values({ media_id: mediaId, platform: "youku", description: MUSHEN_GUIDE })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    const association = await db
+      .insertInto("associations")
+      .values({
+        media_id: mediaId,
+        namespace: "youku",
+        native_id: MUSHEN_GUIDE,
+        variant_id: variant.id,
+        status: "confirmed",
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    const segment = {
+      season: 1,
+      episodeStart: 1,
+      episodeEnd: null,
+      targetEpisodeStart: 1,
+      baseline: "douban" as const,
+      nonLinear: false,
+      needsReview: false,
+    };
+    const changeRequest = await db
+      .insertInto("change_requests")
+      .values({
+        status: "approved",
+        submitter_user_id: await ensureReviewAgentUser(db),
+        media_id: mediaId,
+        target_external_key: `media:${mediaId}`,
+        namespace: "youku",
+        raw_native_id: MUSHEN_GUIDE,
+        native_id: MUSHEN_GUIDE,
+        segments: JSON.stringify([segment]),
+        evidence: JSON.stringify({ catalog: { title: "带你看《牧神记》", aliases: [] } }),
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await db
+      .insertInto("segments")
+      .values({
+        association_id: association.id,
+        season: 1,
+        episode_start: 1,
+        episode_end: null,
+        target_episode_start: 1,
+        baseline: "douban",
+      })
+      .execute();
+    const approval = await db
+      .insertInto("association_revisions")
+      .values({
+        association_id: association.id,
+        revision_number: 1,
+        variant_id: variant.id,
+        status: "confirmed",
+        change_request_id: changeRequest.id,
+        segments: JSON.stringify([segment]),
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    // A segment correction: no request of its own, the approval kept through restored_from.
+    const correction = await db
+      .insertInto("association_revisions")
+      .values({
+        association_id: association.id,
+        revision_number: 2,
+        variant_id: variant.id,
+        status: "confirmed",
+        change_request_id: null,
+        restored_from_revision_id: approval.id,
+        segments: JSON.stringify([segment]),
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await db
+      .updateTable("associations")
+      .set({ current_revision_id: correction.id })
+      .where("id", "=", association.id)
+      .execute();
+
+    const emitted: JobQueueMessage[] = [];
+    const worker = createBackgroundWorker({
+      db,
+      outbound: createFakeOutboundClient({ fetchExternal: httpStub }),
+      queue: {
+        async send(message) {
+          emitted.push(message);
+        },
+      },
+      config: {
+        enableDailyTmdbSync: false,
+        enableExplorationScheduling: false,
+        defaultRetryDelayMs: 0,
+        tmdb: { accessToken: "test-tmdb-token" },
+      },
+      now: () => now,
+    });
+    await worker.scheduled(scheduledAt(now));
+    const rechecks = emitted.filter((m) => m.jobType === REVIEW_RULES_RECHECK_JOB_TYPE);
+    expect(rechecks).toHaveLength(1);
+    await worker.queue(queueBatch(rechecks, now));
+
+    const row = await db
+      .selectFrom("associations")
+      .select("status")
+      .where("id", "=", association.id)
+      .executeTakeFirstOrThrow();
+    expect(row.status).toBe("confirmed");
+    const job = await db
+      .selectFrom("background_jobs")
+      .select("result")
+      .where("job_type", "=", REVIEW_RULES_RECHECK_JOB_TYPE)
+      .executeTakeFirstOrThrow();
+    expect(job.result).toMatchObject({ outcome: "still_valid" });
   });
 });

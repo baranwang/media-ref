@@ -130,7 +130,7 @@ export interface ReviewRulesRecheckJobOptions {
 
 /**
  * The titles the catalog side knows the media by: the media's own, and the catalog title and
- * aliases recorded when the current revision's change request was checked. A derivative marker in
+ * aliases recorded when the current revision's approving change request was checked. A derivative marker in
  * any of them (a documentary called 「……解说」) is the catalog's own and does not count.
  */
 async function catalogTitles(
@@ -140,9 +140,18 @@ async function catalogTitles(
 ): Promise<string[]> {
   const titles = [media.title, media.originalTitle ?? null];
   if (revisionId) {
+    // A segment correction or a restore writes a revision with no request of its own; its approval
+    // is the revision its restored_from_revision_id points at, as in the revocation path.
     const row = await db
       .selectFrom("association_revisions as r")
-      .innerJoin("change_requests as cr", "cr.id", "r.change_request_id")
+      .innerJoin("association_revisions as origin", (join) =>
+        join.on(
+          "origin.id",
+          "=",
+          sql<string>`coalesce(${sql.ref("r.restored_from_revision_id")}, ${sql.ref("r.id")})`,
+        ),
+      )
+      .innerJoin("change_requests as cr", "cr.id", "origin.change_request_id")
       .select("cr.evidence")
       .where("r.id", "=", revisionId)
       .executeTakeFirst();
