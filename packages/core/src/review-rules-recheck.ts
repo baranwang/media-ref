@@ -1,0 +1,317 @@
+/**
+ * Re-applies the review agent's code-enforced rejection rules to platform associations confirmed
+ * before those rules existed (#296).
+ *
+ * A rule the review agent enforces in code (its approval and correction blockers) only stops new
+ * submissions. An association approved under the older rules keeps serving clients until something
+ * takes it down. This job is that something: each time `REVIEW_RULES_VERSION` goes up, every
+ * confirmed platform association is read once more and checked against the rules that can be judged
+ * from the association alone; one that breaks them is delisted with a revision naming the rule and
+ * its evidence. Anything short of a clear hit (a transient fetch error, no runtimes to compare)
+ * leaves the association as it is. The job calls no model, so a sweep costs one platform fetch and
+ * at most a TMDB season fetch per mapped season.
+ */
+import { PLATFORM_NAMESPACES } from "@media-ref/client";
+import type { Db } from "@media-ref/db";
+import { sql } from "kysely";
+import {
+  createDefaultAdapterRegistry,
+  isTier2Adapter,
+  type AdapterRegistry,
+  type CollectionEvidenceResult,
+} from "./adapters/index.ts";
+import {
+  catalogRuntimeSeconds,
+  derivativeWorkSignal,
+  mappedPositions,
+  type DerivativeWorkSignal,
+} from "./derivative-work.ts";
+import { loadCatalogEvidenceForMedia, writeDelistedRevisionInTx } from "./invalidation.ts";
+import { enqueueJob, type JobExecutionOutcome, type JobHandler } from "./jobs.ts";
+import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
+import { isUuid } from "./media-service.ts";
+import { withSegmentSeasonEpisodes } from "./season-coverage.ts";
+import { createTmdbGateway, type TmdbGateway, type TmdbGatewayConfig } from "./tmdb.ts";
+
+export const REVIEW_RULES_RECHECK_JOB_TYPE = "review_rules_recheck";
+
+/**
+ * The version of the rejection rules confirmed associations are checked against. Raise it when the
+ * review agent's code-enforced rules tighten in a way `recheckSignal` can judge, so every confirmed
+ * platform association is checked once more.
+ * - 1: derivative works, by title, episode titles or episode runtime against TMDB's (#241, #290).
+ */
+export const REVIEW_RULES_VERSION = 1;
+
+/** Associations queued per sweep. */
+export const REVIEW_RULES_RECHECK_BATCH_SIZE = 25;
+/** A check that gave up (its fetches kept failing) is queued again after this long. */
+export const REVIEW_RULES_RECHECK_RETRY_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Revision reason of an association taken down by this job; the rule and its evidence follow. */
+export const DELISTED_BY_REVIEW_RULES_REASON = "delisted_by_review_rules_recheck";
+
+export function reviewRulesRecheckDedupeKey(associationId: string): string {
+  return `${REVIEW_RULES_RECHECK_JOB_TYPE}:v${REVIEW_RULES_VERSION}:${associationId}`;
+}
+
+/**
+ * Queues a check for confirmed platform associations not yet checked under the current rules
+ * version. The job rows are the record: one with this version's key that completed, or is still
+ * running, means the association was checked; one that failed is retried a week later. Locked
+ * associations are left out, as every take-down path leaves them (ADR 0004 §3).
+ */
+export async function enqueueReviewRulesRechecks(
+  db: Db,
+  {
+    now,
+    batchSize = REVIEW_RULES_RECHECK_BATCH_SIZE,
+  }: {
+    now: Date;
+    batchSize?: number;
+  },
+): Promise<number> {
+  const retryBefore = new Date(now.getTime() - REVIEW_RULES_RECHECK_RETRY_MS);
+  const keyPrefix = `${REVIEW_RULES_RECHECK_JOB_TYPE}:v${REVIEW_RULES_VERSION}:`;
+  const rows = await db
+    .selectFrom("associations as a")
+    .select("a.id")
+    .where("a.status", "=", "confirmed")
+    .where("a.is_external_id", "=", false)
+    .where("a.locked", "=", false)
+    .where("a.namespace", "in", [...PLATFORM_NAMESPACES])
+    .where((eb) =>
+      eb.not(
+        eb.exists(
+          eb
+            .selectFrom("background_jobs")
+            .select("id")
+            .where("dedupe_key", "=", sql<string>`${keyPrefix} || a.id::text`)
+            .where((job) =>
+              job.or([job("status", "!=", "failed"), job("updated_at", ">", retryBefore)]),
+            ),
+        ),
+      ),
+    )
+    // Newest first: the latest approvals are the likeliest to predate a rule just added.
+    .orderBy("a.created_at", "desc")
+    .orderBy("a.id")
+    .limit(batchSize)
+    .execute();
+
+  for (const row of rows) {
+    await enqueueJob(db, {
+      jobType: REVIEW_RULES_RECHECK_JOB_TYPE,
+      payload: { associationId: row.id, rulesVersion: REVIEW_RULES_VERSION },
+      dedupeKey: reviewRulesRecheckDedupeKey(row.id),
+      runAfter: now,
+      maxAttempts: 3,
+    });
+  }
+  return rows.length;
+}
+
+export interface ReviewRulesRecheckJobOptions {
+  adapterRegistry?: AdapterRegistry;
+  tmdbConfig?: TmdbGatewayConfig;
+  tmdbGateway?: TmdbGateway;
+}
+
+/**
+ * The titles the catalog side knows the media by: the media's own, and the catalog title and
+ * aliases recorded when the current revision's change request was checked. A derivative marker in
+ * any of them (a documentary called 「……解说」) is the catalog's own and does not count.
+ */
+async function catalogTitles(
+  db: Db,
+  media: { title: string; originalTitle?: string | null },
+  revisionId: string | null,
+): Promise<string[]> {
+  const titles = [media.title, media.originalTitle ?? null];
+  if (revisionId) {
+    const row = await db
+      .selectFrom("association_revisions as r")
+      .innerJoin("change_requests as cr", "cr.id", "r.change_request_id")
+      .select("cr.evidence")
+      .where("r.id", "=", revisionId)
+      .executeTakeFirst();
+    const evidence = (
+      typeof row?.evidence === "string" ? JSON.parse(row.evidence) : row?.evidence
+    ) as
+      | { catalog?: { title?: unknown; originalTitle?: unknown; aliases?: unknown } }
+      | null
+      | undefined;
+    const catalog = evidence?.catalog;
+    titles.push(
+      typeof catalog?.title === "string" ? catalog.title : null,
+      typeof catalog?.originalTitle === "string" ? catalog.originalTitle : null,
+      ...(Array.isArray(catalog?.aliases)
+        ? catalog.aliases.filter((a): a is string => typeof a === "string")
+        : []),
+    );
+  }
+  return titles.filter((t): t is string => typeof t === "string" && t.length > 0);
+}
+
+export function createReviewRulesRecheckJobHandler(
+  options: ReviewRulesRecheckJobOptions = {},
+): JobHandler {
+  const adapterRegistry = options.adapterRegistry ?? createDefaultAdapterRegistry();
+
+  return async (ctx): Promise<JobExecutionOutcome> => {
+    const associationId = ctx.job.payload.associationId;
+    if (typeof associationId !== "string" || !isUuid(associationId)) {
+      return {
+        status: "failed",
+        errorMessage: "review_rules_recheck job payload requires a valid associationId UUID",
+      };
+    }
+    const rulesVersion = REVIEW_RULES_VERSION;
+    const skip = (reason: string): JobExecutionOutcome => ({
+      status: "completed",
+      result: { associationId, rulesVersion, skipped: true, reason },
+    });
+
+    const association = await ctx.db
+      .selectFrom("associations")
+      .select([
+        "id",
+        "media_id",
+        "namespace",
+        "native_id",
+        "status",
+        "locked",
+        "current_revision_id",
+      ])
+      .where("id", "=", associationId)
+      .where("is_external_id", "=", false)
+      .executeTakeFirst();
+    if (!association) return skip("association_not_found");
+    if (association.status !== "confirmed") return skip(`association_status_${association.status}`);
+    if (association.locked) return skip("association_locked");
+    const adapter = adapterRegistry.get(association.namespace);
+    if (!adapter || !isTier2Adapter(adapter)) return skip("adapter_cannot_fetch");
+
+    let collection: CollectionEvidenceResult;
+    try {
+      collection = await adapter.fetchCollection(association.native_id, ctx.outbound);
+    } catch (error) {
+      return {
+        status: "retry",
+        errorMessage: error instanceof Error ? error.message : "review_rules_recheck_fetch_failed",
+      };
+    }
+    if (collection.status === "transient_error") {
+      return {
+        status: "retry",
+        ...(collection.retryAfterMs !== undefined ? { delayMs: collection.retryAfterMs } : {}),
+        errorMessage: collection.reason,
+      };
+    }
+    // A page gone is the invalidation re-check's to take down.
+    if (collection.status === "not_found") return skip("collection_not_found");
+
+    const [catalog, segmentRows] = await Promise.all([
+      loadCatalogEvidenceForMedia(ctx.db, association.media_id),
+      ctx.db
+        .selectFrom("segments")
+        .select([
+          "season",
+          "episode_start",
+          "episode_end",
+          "target_episode_start",
+          "baseline",
+          "non_linear",
+        ])
+        .where("association_id", "=", association.id)
+        .orderBy("season", "asc")
+        .orderBy("episode_start", "asc")
+        .execute(),
+    ]);
+    if (!catalog) return skip("media_snapshot_unavailable");
+    const segments = segmentRows.map((s) => ({
+      season: s.season,
+      episodeStart: s.episode_start,
+      episodeEnd: s.episode_end,
+      targetEpisodeStart: s.target_episode_start,
+      baseline: s.baseline,
+      nonLinear: Boolean(s.non_linear),
+    }));
+
+    // The review agent compares runtimes with the TMDB episodes of the seasons a submission maps;
+    // fetch the same ones. A failed fetch leaves no runtime, and the duration rule then says nothing;
+    // so do segments in another catalog's numbering, whose seasons TMDB's need not match.
+    const withEpisodes =
+      catalog.mediaType === "tv" &&
+      segments.length > 0 &&
+      segments.every((s) => s.baseline === "tmdb")
+        ? await withSegmentSeasonEpisodes(
+            options.tmdbGateway ?? createTmdbGateway(ctx.outbound, options.tmdbConfig),
+            catalog,
+            segments,
+          )
+        : catalog;
+    const mappedSeasons = new Set(segments.map((s) => s.season));
+    const runtime = catalogRuntimeSeconds(
+      Object.entries(withEpisodes.seasonEpisodes ?? {})
+        .filter(([season]) => mappedSeasons.has(Number(season)))
+        .flatMap(([, episodes]) => episodes),
+    );
+    const positions = mappedPositions(
+      segments,
+      collection.info.featureEpisodes.length,
+      (season) => catalog.seasons.find((s) => s.season === season)?.episodeCount ?? null,
+    );
+    const signal: DerivativeWorkSignal | null = derivativeWorkSignal(
+      await catalogTitles(
+        ctx.db,
+        { title: catalog.title, originalTitle: catalog.originalTitle },
+        association.current_revision_id,
+      ),
+      collection.info,
+      runtime,
+      positions,
+    );
+
+    if (!signal) {
+      return {
+        status: "completed",
+        result: { associationId, rulesVersion, outcome: "still_valid" },
+      };
+    }
+
+    const reason = `${DELISTED_BY_REVIEW_RULES_REASON}: ${signal.code}: ${signal.detail}`;
+    return {
+      status: "completed",
+      result: {
+        associationId,
+        rulesVersion,
+        outcome: "delisted",
+        rule: signal.code,
+        detail: signal.detail,
+        checkedRevisionId: association.current_revision_id,
+      },
+      async onCommit(trx) {
+        await acquireAdvisoryLock(
+          trx,
+          ADVISORY_LOCK_CLASSES.MEDIA_NAMESPACE,
+          `${association.media_id}:${association.namespace}`,
+        );
+        // Only the revision checked here is taken down: a newer one, or a lock taken meanwhile,
+        // waits for its own check.
+        const current = await trx
+          .selectFrom("associations")
+          .select(["id", "variant_id"])
+          .where("id", "=", association.id)
+          .where("media_id", "=", association.media_id)
+          .where("status", "=", "confirmed")
+          .where("locked", "=", false)
+          .where("current_revision_id", "is not distinct from", association.current_revision_id)
+          .forUpdate()
+          .executeTakeFirst();
+        if (!current) return;
+        await writeDelistedRevisionInTx(trx, { association: current, reason, now: ctx.now });
+      },
+    };
+  };
+}

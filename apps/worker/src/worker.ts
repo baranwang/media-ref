@@ -16,6 +16,7 @@ import {
   createExplorationJobHandler,
   createInvalidationRecheckJobHandler,
   createReviewAgentJobHandler,
+  createReviewRulesRecheckJobHandler,
   DEFAULT_REVIEW_AGENT_MAX_DURATION_MS,
   createSeedEvidenceCheckJobHandler,
   createTmdbDailyExportsJobHandler,
@@ -38,10 +39,12 @@ import {
   releaseLeaseOnDispatchFailure,
   rescheduleJobWithFencing,
   enqueueAvailabilityRefreshes,
+  enqueueReviewRulesRechecks,
   enqueuePendingEvidenceChecks,
   enqueuePendingReviews,
   enqueueTmdbLookupDemands,
   REVIEW_AGENT_JOB_TYPE,
+  REVIEW_RULES_RECHECK_JOB_TYPE,
   scheduleExplorationJobs,
   retryFailedSeedEvidenceChecks,
   SEED_EVIDENCE_CHECK_JOB_TYPE,
@@ -444,6 +447,11 @@ export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWo
     [AVAILABILITY_REFRESH_JOB_TYPE]: createAvailabilityRefreshJobHandler({
       adapterRegistry: deps.adapterRegistry,
     }),
+    [REVIEW_RULES_RECHECK_JOB_TYPE]: createReviewRulesRecheckJobHandler({
+      adapterRegistry: deps.adapterRegistry,
+      tmdbConfig: deps.config?.catalog?.tmdb ?? deps.config?.tmdb,
+      tmdbGateway: deps.config?.catalog?.tmdbGateway ?? deps.tmdbGateway,
+    }),
     [TMDB_SYNC_JOB_TYPE]: createTmdbSyncJobHandler({
       tmdbConfig: deps.config?.tmdb,
       tmdbGateway: deps.tmdbGateway,
@@ -547,6 +555,20 @@ export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWo
           "availability_refresh_sweep_failed",
           AVAILABILITY_REFRESH_JOB_TYPE,
           () => enqueueAvailabilityRefreshes(deps.db, { now }),
+        );
+      }
+
+      // Confirmed platform associations approved under older review rules: check each once against
+      // the current rules version and take down those the rules now reject (#296). One batch per
+      // quarter hour, off the availability sweep's minute, keeps the platform reads spread out.
+      if (
+        now.getUTCMinutes() % 15 === 7 &&
+        (!deps.config?.jobTypes || deps.config.jobTypes.includes(REVIEW_RULES_RECHECK_JOB_TYPE))
+      ) {
+        await runScheduledStep(
+          "review_rules_recheck_sweep_failed",
+          REVIEW_RULES_RECHECK_JOB_TYPE,
+          () => enqueueReviewRulesRechecks(deps.db, { now }),
         );
       }
 
