@@ -209,7 +209,7 @@ type MovePlan =
  * episode: the season may count one more (#291), and a closed run within the season's count is not
  * flagged for review.
  */
-function planMove(
+export function planCatalogSeasonMove(
   segments: readonly {
     episodeStart: number;
     episodeEnd: number | null;
@@ -233,12 +233,14 @@ function planMove(
       },
     };
   }
-  if (only && only.episodeEnd === null && entryEpisodes >= only.episodeStart) {
+  // The entry's last episode in media coordinates: the segment keeps its offset into the entry.
+  const lastEpisode = only ? only.episodeStart + entryEpisodes - only.targetEpisodeStart : 0;
+  if (only && only.episodeEnd === null && lastEpisode >= only.episodeStart) {
     return {
       ok: true,
       episodeRange: {
         episodeStart: only.episodeStart,
-        episodeEnd: entryEpisodes,
+        episodeEnd: lastEpisode,
         targetEpisodeStart: only.targetEpisodeStart,
       },
     };
@@ -362,7 +364,7 @@ export function createCatalogSeasonRecheckJobHandler(
     if (!placement) return done({ outcome: "kept", reason: "no_single_season", ...evidence });
 
     const target = mediaSeasons.find((s) => s.season === placement.season)!;
-    const plan = planMove(
+    const plan = planCatalogSeasonMove(
       segments.map((s) => ({
         episodeStart: s.episode_start,
         episodeEnd: s.episode_end,

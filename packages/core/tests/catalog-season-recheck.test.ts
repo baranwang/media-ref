@@ -1,5 +1,9 @@
 import { describe, expect, test } from "vite-plus/test";
-import { placeRecordedCatalogEntry, type RecordedCatalogEntry } from "../src/index.ts";
+import {
+  planCatalogSeasonMove,
+  placeRecordedCatalogEntry,
+  type RecordedCatalogEntry,
+} from "../src/index.ts";
 
 // #309: where a Douban entry recorded on the wrong season of its series belongs, if anywhere.
 
@@ -121,5 +125,37 @@ describe("placing a recorded catalog entry on its media's season (#309)", () => 
         baseline: "tmdb",
       }),
     ).toBeNull();
+  });
+});
+
+describe("closing a moved entry's open end", () => {
+  const placement = { season: 5, rule: "same_year_and_count" as const };
+
+  test("stops at the entry's last episode", () => {
+    expect(
+      planCatalogSeasonMove(
+        [{ episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1 }],
+        placement,
+        8,
+        8,
+      ),
+    ).toEqual({
+      ok: true,
+      episodeRange: { episodeStart: 1, episodeEnd: 8, targetEpisodeStart: 1 },
+    });
+  });
+
+  test("keeps the segment's offset into the entry: E1– → entry E3– ends at E6, the entry's E8", () => {
+    expect(
+      planCatalogSeasonMove(
+        [{ episodeStart: 1, episodeEnd: null, targetEpisodeStart: 3 }],
+        placement,
+        8,
+        8,
+      ),
+    ).toEqual({
+      ok: true,
+      episodeRange: { episodeStart: 1, episodeEnd: 6, targetEpisodeStart: 3 },
+    });
   });
 });

@@ -325,6 +325,7 @@ export {
   createCatalogSeasonRecheckJobHandler,
   enqueueCatalogSeasonRechecks,
   placeRecordedCatalogEntry,
+  planCatalogSeasonMove,
   type CatalogSeasonRecheckJobOptions,
   type RecordedCatalogEntry,
 } from "./catalog-season-recheck.ts";
