@@ -39,6 +39,18 @@ const PART_HALF_PATTERN = /(?:^|[\s（(【:：·_-])([上中下])(?:集|部|篇)
 const PART_NUMERAL_PATTERN = /[（(]\s*([一二三四五六七八九十])\s*[)）]/u;
 /** "1", "01", "第1集", "第1集：56岁采访实录": the entry's episode number. */
 const PART_EPISODE_PATTERN = /^(?:0*([1-9]\d*)|第\s*0*([1-9]\d*)\s*集(?=$|[\s:：（(]))/u;
+/** One film in several dub or language versions runs over at most this many entries. */
+const FILM_MAX_VERSIONS = 3;
+/** Versions of one film differ only by logos and title cards: at most this share of the longest. */
+const FILM_VERSION_DURATION_SPREAD_RATIO = 0.03;
+/**
+ * Labels of a dub or language version (中日配音版, 全中文配音版, 普通话版, 原声): longer marks come
+ * first, so 中日配音 is read as one mark rather than as 配音.
+ */
+const DUB_VERSION_MARKER =
+  /中日配音|中文配音|日文配音|英文配音|粤语配音|粵語配音|普通话|普通話|国语|國語|粤语|粵語|台配|国配|國配|中配|日配|英配|原声|原聲|原音|原版|日语|日語|英语|英語|韩语|韓語|双语|雙語|中字|配音/gu;
+/** "第2集", "第3话", "第1期": an entry that is an episode, not a version. */
+const NOT_A_VERSION_MARKER = /第\s*[0-9一二三四五六七八九十]+\s*[集话話期部]/u;
 
 /**
  * Whether an entry runs as long as the film: within the tolerance of the catalog's runtime when
@@ -95,10 +107,41 @@ function arePartsOfOneFilm(episodes: readonly FeatureEpisode[]): boolean {
 }
 
 /**
+ * Whether the entries are one film in a few dub or language versions (中日配音版 / 全中文配音版,
+ * 普通话版 / 原声版): each runs as long as the film on its own, all run within a few percent of one
+ * another, and each is labelled with a different version (#316).
+ */
+function areVersionsOfOneFilm(
+  episodes: readonly FeatureEpisode[],
+  catalogRuntimeMinutes: number | null | undefined,
+): boolean {
+  if (episodes.length < 2 || episodes.length > FILM_MAX_VERSIONS) return false;
+  const durations: number[] = [];
+  for (const ep of episodes) {
+    if (!runsAsLongAsTheFilm(ep.durationSeconds, catalogRuntimeMinutes)) return false;
+    durations.push(ep.durationSeconds!);
+  }
+  const longest = Math.max(...durations);
+  if (longest - Math.min(...durations) > longest * FILM_VERSION_DURATION_SPREAD_RATIO) return false;
+  const versions = new Set<string>();
+  for (const ep of episodes) {
+    const labels = [ep.title, ep.longTitle].filter((l): l is string => !!l && !!l.trim());
+    if (labels.some((label) => NOT_A_VERSION_MARKER.test(label) || PART_HALF_PATTERN.test(label))) {
+      return false;
+    }
+    const marks = new Set(labels.flatMap((label) => label.match(DUB_VERSION_MARKER) ?? []));
+    if (marks.size === 0) return false;
+    versions.add([...marks].sort().join("+"));
+  }
+  return versions.size === episodes.length;
+}
+
+/**
  * Whether a collection is tv only because its platform files it under a genre channel (动漫, 纪录片,
  * 少儿, 国创), while its feature entries are the film, as a film in that channel is listed: a
  * single entry of the film's length, or the film split into a few parts (上 / 中 / 下, (一) (二),
- * episodes 1, 2, 3) that together run as long as the catalog runtime (#289). Its media type then
+ * episodes 1, 2, 3) that together run as long as the catalog runtime (#289), or the film in a few
+ * dub or language versions that each run as long as it (#316). Its media type then
  * says nothing against a movie: the review agent decides, instead of no one. A series, a TV edit,
  * a recap, a commentary or a clip keeps the plain media_type_mismatch.
  */
@@ -119,6 +162,7 @@ function isFilmInGenreChannel(
   if (episodes.length === 1) {
     return runsAsLongAsTheFilm(episodes[0]!.durationSeconds, catalogRuntimeMinutes);
   }
+  if (areVersionsOfOneFilm(episodes, catalogRuntimeMinutes)) return true;
   // Parts are held to the catalog runtime: without one, a short series would pass as well.
   if (episodes.length > FILM_MAX_PARTS) return false;
   if (typeof catalogRuntimeMinutes !== "number" || catalogRuntimeMinutes <= 0) return false;
@@ -1072,7 +1116,7 @@ export function evaluateEvidenceGateStep1(
         step: 1,
         code: "media_type_genre_channel",
         field: "mediaType",
-        message: `Media type unverified: catalog=movie; ${collection.namespace}:${collection.canonicalId} is tv only by its genre channel and holds the film's length in one entry or in its parts. Check it is the whole film, not a series, a TV edit or a recap.`,
+        message: `Media type unverified: catalog=movie; ${collection.namespace}:${collection.canonicalId} is tv only by its genre channel and holds the film's length in one entry, in its parts or in each of a few dub versions. Check it is the whole film, not a series, a TV edit or a recap, and that each version is this film rather than a sequel.`,
         ...values,
       });
     } else if (isEpisodeFiledAsFilm(catalog, collection, segments)) {
