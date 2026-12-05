@@ -145,6 +145,15 @@ const POSITION_GAP_CONFLICT_CODES: ReadonlySet<string> = new Set([
   "segment_episode_count_mismatch",
 ]);
 
+/** A season's episode count, or null when the catalog has none or records 0 (not yet known, #314). */
+function knownEpisodeCount(
+  seasons: ReadonlyArray<{ season: number; episodeCount?: number | null }> | undefined,
+  season: number,
+): number | null {
+  const count = seasons?.find((s) => s.season === season)?.episodeCount ?? null;
+  return count !== null && count > 0 ? count : null;
+}
+
 /** Why the segments' platform positions don't fit the collection: empty, past its end, or overlapping. */
 export function positionMisfit(
   segments: readonly NormalizedSegment[],
@@ -152,7 +161,9 @@ export function positionMisfit(
   seasons: CatalogEvidence["seasons"],
   lastAired: SessionFetches["lastAired"] = {},
 ): string | null {
-  const count = (season: number) => seasons.find((s) => s.season === season)?.episodeCount ?? null;
+  // A season count of 0 means the catalog (豆瓣) has not recorded it yet: unknown, as in
+  // checkSegmentsFitCollection, not a season with no episodes (#314).
+  const count = (season: number) => knownEpisodeCount(seasons, season);
   // An open end runs to the collection's end (a season still airing), at most to the season's end.
   const available = collection.featureEpisodes.length;
   if (segments.some((s) => s.nonLinear)) {
@@ -2092,7 +2103,7 @@ function boundToCollection(
       if (aired !== undefined && lastSeen >= aired) {
         return s;
       }
-      const count = seasons.find((x) => x.season === s.season)?.episodeCount ?? null;
+      const count = knownEpisodeCount(seasons, s.season);
       return s.episodeEnd === null && count !== null && lastSeen < count
         ? { ...s, episodeEnd: lastSeen }
         : s;
@@ -2140,10 +2151,8 @@ function derivativeWorkBlocker(
   const episodes = Object.entries(fetched.seasonEpisodes)
     .filter(([season]) => seasons.has(Number(season)))
     .flatMap(([, list]) => list);
-  const positions = mappedPositions(
-    segments,
-    collection.featureEpisodes.length,
-    (season) => catalog?.seasons?.find((s) => s.season === season)?.episodeCount ?? null,
+  const positions = mappedPositions(segments, collection.featureEpisodes.length, (season) =>
+    knownEpisodeCount(catalog?.seasons, season),
   );
   const signal = derivativeWorkSignal(
     [catalog?.title, catalog?.originalTitle, ...(catalog?.aliases ?? [])],

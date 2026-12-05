@@ -7,6 +7,7 @@ import {
   hasVarietyExtraMarker,
   isVarietyExtraCollection,
   isVarietyExtraEpisode,
+  numberedPart,
   type EpisodeInstallment,
 } from "./adapters/variety.ts";
 import type { CatalogEvidence, EvidenceGateConflict } from "./evidence-gate.ts";
@@ -228,6 +229,55 @@ export function subtitle(label: string, collectionTitle: string): string | null 
     : null;
 }
 
+/** The most numbered parts, (一)(二)…, any installment before `number` was split into. */
+function earlierParts(periods: ReadonlyMap<number, ReadonlySet<string>>, number: number): number {
+  let most = 0;
+  for (const [earlier, parts] of periods) {
+    if (earlier >= number) continue;
+    for (const part of parts) {
+      for (const half of ["", "上", "中", "下"] as const) {
+        most = Math.max(most, numberedPart(part, half) ?? 0);
+      }
+    }
+  }
+  return most;
+}
+
+/**
+ * Whether the numbered parts of `half` ("" for the whole installment) run unbroken from (一) to
+ * at least two and at least `atLeast`: a lone (一) says more parts follow, and a gap says one is
+ * missing.
+ */
+function numberedPartsComplete(
+  parts: ReadonlySet<string>,
+  half: "" | "上" | "中" | "下",
+  atLeast: number,
+): boolean {
+  const numbers = new Set<number>();
+  for (const part of parts) {
+    const number = numberedPart(part, half);
+    if (number !== null) numbers.add(number);
+  }
+  return numbers.size >= Math.max(2, atLeast) && Math.max(...numbers) === numbers.size;
+}
+
+/**
+ * Whether a platform installment's parts cover the catalog's `part` of it ("" for the whole
+ * installment, 上 / 中 / 下, or finer such as 上二). The whole installment covers any part: an
+ * unsplit entry, or numbered parts (一)(二)… complete (#315). A half is covered by itself or by its
+ * own numbered parts complete (上(一)(二)); the whole by its 上 and 下 halves. A numbered part the
+ * catalog lists itself ((三), 上二) is covered only by that part or an unsplit entry: the catalog
+ * says how many parts there are, so parts inferred complete from the platform cannot stand in.
+ */
+function coversCatalogPart(parts: ReadonlySet<string>, part: string, atLeast: number): boolean {
+  const isHalf = part === "上" || part === "中" || part === "下";
+  if (part !== "" && !isHalf) return parts.has("") || parts.has(part);
+  const half = (h: "上" | "中" | "下") => parts.has(h) || numberedPartsComplete(parts, h, atLeast);
+  if (parts.has("") || numberedPartsComplete(parts, "", atLeast)) return true;
+  if (part === "") return half("上") && half("下");
+  return half(part as "上" | "中" | "下");
+}
+
 function matchesSeasonEpisodes(
   info: CollectionInfo,
   episodes: readonly SeasonEpisode[],
@@ -292,8 +342,10 @@ function matchesSeasonEpisodes(
     if (!installment) continue;
     const { number, part } = installment;
     const parts = periods.get(number);
-    const covered =
-      parts?.has("") || (part ? parts?.has(part) : parts?.has("上") && parts.has("下"));
+    // The finale's numbered parts must run as far as any earlier installment's did: a collection
+    // still adding (二)(三) after (一) has not reached it yet.
+    const atLeast = ep === finale ? earlierParts(periods, number) : 0;
+    const covered = parts !== undefined && coversCatalogPart(parts, part, atLeast);
     const parent = part.charAt(0);
     const coveredByParent = part.length > 1 && parts?.has(parent);
     if (!covered && !coveredByParent) coversBroadcasts = false;

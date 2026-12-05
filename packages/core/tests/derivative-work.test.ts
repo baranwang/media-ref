@@ -111,6 +111,16 @@ describe("derivativeWorkSignal (#241)", () => {
     });
   });
 
+  test("mappedPositions runs an open end to the collection's end when the season count is 0 (#314)", () => {
+    expect(
+      mappedPositions(
+        [{ season: 1, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1 }],
+        8,
+        () => 0,
+      ),
+    ).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+  });
+
   test("mappedPositions lists the positions segments map, or null for a non-linear one", () => {
     const count = (season: number) => (season === 1 ? 6 : null);
     expect(
