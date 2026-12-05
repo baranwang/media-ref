@@ -65,6 +65,16 @@ const CASE_ARC_PATTERN =
 
 const CHINESE_NUMERALS = "一二三四五六七八九十";
 
+/**
+ * The numbered part a broadcastInstallment part names under `half` ("上" or "" for none): "上二" is
+ * part 2 of 上, "三" part 3 of the whole installment; null for any other part.
+ */
+export function numberedPart(part: string, half: "" | "上" | "中" | "下"): number | null {
+  if (part.length !== half.length + 1 || !part.startsWith(half)) return null;
+  const number = CHINESE_NUMERALS.indexOf(part.slice(half.length)) + 1;
+  return number > 0 ? number : null;
+}
+
 /** Labelled as an extra (加更, 纯享, 超前彩蛋, 花絮 …) rather than a broadcast. */
 export function isVarietyExtraEpisode(episode: FeatureEpisode): boolean {
   return labels(episode).some(
