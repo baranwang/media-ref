@@ -221,7 +221,8 @@ export function planCatalogSeasonMove(
 ): MovePlan {
   const only = segments.length === 1 ? segments[0]! : null;
   if (placement.rule === "split_episodes") {
-    if (!only || !coversWholeCatalogEntrySeason(only, placement))
+    // From the entry's first episode: a segment offset into the entry covers a part of it.
+    if (!only || only.targetEpisodeStart !== 1 || !coversWholeCatalogEntrySeason(only, placement))
       return { ok: false, reason: "split_entry_partly_mapped" };
     return {
       ok: true,

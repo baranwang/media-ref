@@ -159,3 +159,32 @@ describe("closing a moved entry's open end", () => {
     });
   });
 });
+
+describe("expanding a split entry to the whole season", () => {
+  const placement = { season: 2, rule: "split_episodes" as const, entryEpisodes: 20 };
+
+  test("a segment from the entry's first episode becomes the whole season, non-linear", () => {
+    expect(
+      planCatalogSeasonMove(
+        [{ episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1 }],
+        placement,
+        20,
+        39,
+      ),
+    ).toEqual({
+      ok: true,
+      episodeRange: { episodeStart: 1, episodeEnd: 39, targetEpisodeStart: 1, nonLinear: true },
+    });
+  });
+
+  test("a segment offset into the entry covers a part of it and stays", () => {
+    expect(
+      planCatalogSeasonMove(
+        [{ episodeStart: 1, episodeEnd: null, targetEpisodeStart: 3 }],
+        placement,
+        20,
+        39,
+      ),
+    ).toEqual({ ok: false, reason: "split_entry_partly_mapped" });
+  });
+});
