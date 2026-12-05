@@ -205,7 +205,11 @@ export type AutoMergeEligibilityResult =
       target: MergeCandidateMediaSnapshot;
       matchingExternalIds: Array<{ namespace: ExternalIdNamespace; nativeId: string }>;
       sharedCollections: Array<{ namespace: AssociationNamespaceRow; nativeId: string }>;
-      /** The entry's verified range, for `mergeMediaInTx`'s targetSeason / targetEpisodeStart. */
+      /**
+       * The entry's verified range, or the episode gap it was placed in (#312), for
+       * `mergeMediaInTx`'s targetSeason / targetEpisodeStart: pass it on, as the merge doesn't
+       * place an entry in a gap by itself.
+       */
       catalogEntryRange?: { season: number; firstEpisode: number };
       /** The target season the source's own season 1 lands on, or null when it doesn't move. */
       placedSeason: number | null;
@@ -643,14 +647,144 @@ export function boundedTargetCatalogEntryEnd(
     offset <= 0 ||
     segment.season !== placement!.season ||
     segment.baseline !== targetBaseline ||
-    segment.episodeEnd !== null ||
-    segment.nonLinear ||
-    !episodeCount ||
-    episodeCount < segment.targetEpisodeStart
+    segment.episodeEnd !== null
   )
     return null;
-  const end = segment.episodeStart + episodeCount - segment.targetEpisodeStart;
-  return end <= offset ? end : null;
+  const end = catalogEntrySegmentEnd(segment, episodeCount);
+  return end !== null && end <= offset ? end : null;
+}
+
+/**
+ * The last episode a catalog entry's segment covers, in media coordinates: its own end, or for an
+ * open end, where the entry's own episode count runs out. Null when that isn't known: a
+ * non-linear segment, or an open end of an entry without a count.
+ */
+function catalogEntrySegmentEnd(
+  segment: {
+    episodeStart: number;
+    episodeEnd: number | null;
+    targetEpisodeStart: number;
+    nonLinear?: boolean;
+  },
+  episodeCount: number | null | undefined,
+): number | null {
+  if (segment.nonLinear) return null;
+  if (segment.episodeEnd !== null) return segment.episodeEnd;
+  if (!episodeCount || episodeCount < segment.targetEpisodeStart) return null;
+  return segment.episodeStart + episodeCount - segment.targetEpisodeStart;
+}
+
+export type CatalogEntryEpisodeGapResult =
+  | { ok: true; season: number; firstEpisode: number }
+  | { ok: false; reason: string; details: Record<string, unknown> };
+
+/**
+ * Where a later season's catalog entry sits in one long season of the target, between the
+ * entries already mapped there (#312). TMDB numbers 「师兄啊师兄」 on through all its seasons in one
+ * S1 (2023, 169 集); its Douban 第一季 maps E1–13 there and its 年番1–3 E40–169, so 「师兄啊师兄
+ * 第二季」 (2023, 26 集) is the 26 episodes left between them, E14–39. An open-ended entry first
+ * stops at its own episode count, as before a 年番 (#249): 「冰之城墙」's 第一季 (15 集) maps S1
+ * E1–open, so 「冰之城墙 第2季」 (13 集) is S1 E16–28.
+ *
+ * Only an entry whose title names a later season (第二季 on) that the target doesn't list is
+ * placed, on the target's only regular season of its air year, which must count more episodes
+ * than the entry. The episodes no entry of its namespace maps there must leave exactly one gap of
+ * the entry's count (or, at the season's end, of one more: TMDB counts a trailing special, #291),
+ * and exactly the seasons before the one its title names must lie before that gap: one entry
+ * before 第二季. Null when the rule doesn't apply; a refusal says why it places nowhere.
+ */
+export function placeCatalogEntryInEpisodeGap(
+  source: SeasonPlacementSide,
+  target: SeasonPlacementSide & {
+    associations: readonly Pick<
+      MergeCandidateAssociation,
+      "id" | "namespace" | "segments" | "episodeCount"
+    >[];
+  },
+): CatalogEntryEpisodeGapResult | null {
+  const own = catalogEntryOwnSeason(source, target);
+  const named = titleSeasonNumber(source.title);
+  if (!own || own.episodeCount <= 0 || own.airYear == null || named === null || named < 2)
+    return null;
+  if (target.seasons.some((s) => s.season === named)) return null;
+  const sameYear = target.seasons.filter((s) => s.season > 0 && s.airYear === own.airYear);
+  const season = sameYear.length === 1 ? sameYear[0]! : null;
+  if (!season || season.episodeCount <= own.episodeCount) return null;
+  const refuse = (reason: string, extra: Record<string, unknown> = {}) => ({
+    ok: false as const,
+    reason,
+    details: {
+      titleSeason: named,
+      entryEpisodes: own.episodeCount,
+      entryAirYear: own.airYear,
+      season: season.season,
+      seasonEpisodes: season.episodeCount,
+      ...extra,
+    },
+  });
+
+  // Each entry's mapped run on that season, in the target's numbering.
+  const runs: Array<{ id: string; start: number; end: number }> = [];
+  for (const a of target.associations) {
+    if (a.namespace !== source.baseline) continue;
+    if (a.segments.length === 0)
+      return refuse("whole_media_catalog_entry", { associationId: a.id });
+    for (const s of a.segments) {
+      if (s.season !== season.season || s.baseline !== target.baseline) continue;
+      const end = s.needsReview ? null : catalogEntrySegmentEnd(s, a.episodeCount);
+      if (end === null || end > season.episodeCount)
+        return refuse("unknown_catalog_entry_positions", { associationId: a.id });
+      runs.push({ id: a.id, start: s.episodeStart, end });
+    }
+  }
+  if (runs.length === 0) return null;
+  runs.sort((a, b) => a.start - b.start);
+
+  const gaps: Array<{ start: number; end: number }> = [];
+  let next = 1;
+  for (const run of runs) {
+    if (run.start > next) gaps.push({ start: next, end: run.start - 1 });
+    next = Math.max(next, run.end + 1);
+  }
+  if (next <= season.episodeCount) gaps.push({ start: next, end: season.episodeCount });
+  const fits = gaps.filter((g) => {
+    const length = g.end - g.start + 1;
+    return (
+      length === own.episodeCount ||
+      (g.end === season.episodeCount && isTrailingExtraEpisodeCount(own.episodeCount, length))
+    );
+  });
+  if (fits.length !== 1) return refuse("no_unique_episode_gap", { gaps });
+  const gap = fits[0]!;
+  const before = new Set(runs.filter((r) => r.end < gap.start).map((r) => r.id));
+  const straddling = runs.some((r) => before.has(r.id) && r.start > gap.end);
+  if (before.size !== named - 1 || straddling)
+    return refuse("episode_gap_order_mismatch", { gap, entriesBefore: before.size });
+  return { ok: true, season: season.season, firstEpisode: gap.start };
+}
+
+/**
+ * The evidence that a catalog entry whose title names a season of the target is not that season
+ * by any rule: the season has the entry's air year but another episode count the rules don't
+ * accept (#312). 「黑色五叶草 第二季」 lists 24 集 of 2026, TMDB's S2 of 2026 26: whether TMDB adds
+ * two episodes after Douban's 24 or numbers them otherwise, the count doesn't say. Null otherwise.
+ */
+export function namedSeasonCountMismatch(
+  source: SeasonPlacementSide,
+  target: SeasonPlacementSide,
+): Record<string, unknown> | null {
+  const own = catalogEntryOwnSeason(source, target);
+  const named = titleSeasonNumber(source.title);
+  if (!own || own.airYear == null || named === null) return null;
+  const season = target.seasons.find((s) => s.season === named);
+  if (!season || season.airYear !== own.airYear || season.episodeCount === own.episodeCount)
+    return null;
+  return {
+    titleSeason: named,
+    entryEpisodes: own.episodeCount,
+    entryAirYear: own.airYear,
+    seasonEpisodes: season.episodeCount,
+  };
 }
 
 /**
@@ -1173,6 +1307,11 @@ export async function verifyAutoMergeEligibilityInTx(
   // A verified episode range is the entry's placement; it applies only with the entry as source.
   const range = input.catalogEntryPlacement ?? null;
   let placement: CatalogEntrySeasonPlacement | null;
+  // The episode gap a later season fits in the target's long season (#312), when it places there.
+  let gapRange: { season: number; firstEpisode: number } | null = null;
+  // Why the source's own entry placed on no season, when a rule says so: the catalog conflict
+  // that follows reports it.
+  let unplaced: { reason: string; details: Record<string, unknown> } | null = null;
   if (range) {
     const requested =
       picked.source.id === range.mediaId
@@ -1215,6 +1354,29 @@ export async function verifyAutoMergeEligibilityInTx(
             }))
           : target.associations,
       };
+    // A later season TMDB numbers on in one long season goes in the one gap its count fits
+    // (#312), placed like a verified range: mergeMediaInTx gets it as targetSeason/EpisodeStart.
+    if (placement === null) {
+      const gap = placeCatalogEntryInEpisodeGap(picked.source, target);
+      if (gap?.ok) {
+        const requested = requestedCatalogEntrySeason(
+          picked.source,
+          target,
+          gap.season,
+          gap.firstEpisode,
+        );
+        if (requested.ok) {
+          placement = requested.placement;
+          gapRange = { season: gap.season, firstEpisode: gap.firstEpisode };
+        }
+      } else if (gap) {
+        unplaced = { reason: gap.reason, details: gap.details };
+      }
+    }
+  }
+  if (placement === null && !unplaced) {
+    const mismatch = namedSeasonCountMismatch(picked.source, target);
+    if (mismatch) unplaced = { reason: "named_season_count_mismatch", details: mismatch };
   }
   // The target's own entry, open-ended on the season the 年番 is numbered on in, stops at its own
   // last episode (#249): mergeMediaInTx writes the same bound.
@@ -1420,14 +1582,16 @@ export async function verifyAutoMergeEligibilityInTx(
     );
 
     if (!validation.valid) {
+      // An entry left on its own season 1 because no season took it: say why none did (#312).
       return {
         eligible: false,
-        blockReason: `conflicting_catalog_association:${catalogNs}`,
+        blockReason: unplaced?.reason ?? `conflicting_catalog_association:${catalogNs}`,
         sourceMediaId: source.id,
         targetMediaId: target.id,
         details: {
           namespace: catalogNs,
           errors: validation.errors.map((e) => e.message),
+          ...unplaced?.details,
         },
       };
     }
@@ -1509,7 +1673,9 @@ export async function verifyAutoMergeEligibilityInTx(
     placedSeason: placement?.season ?? null,
     ...(range
       ? { catalogEntryRange: { season: range.season, firstEpisode: range.firstEpisode } }
-      : {}),
+      : gapRange
+        ? { catalogEntryRange: gapRange }
+        : {}),
   };
 }
 

@@ -952,6 +952,13 @@ async function syncSingleMediaType(
                   targetMediaId: eligibility.targetMediaId,
                   actorUserId: null,
                   reason: `tmdb_sync_external_id_duplicate:${ext.namespace}:${ext.nativeId}`,
+                  // The episode gap the eligibility check placed the entry in (#312).
+                  ...(eligibility.catalogEntryRange
+                    ? {
+                        targetSeason: eligibility.catalogEntryRange.season,
+                        targetEpisodeStart: eligibility.catalogEntryRange.firstEpisode,
+                      }
+                    : {}),
                   now,
                 });
               } else if (!eligibility.eligible) {
