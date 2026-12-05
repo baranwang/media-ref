@@ -22,6 +22,7 @@ import {
   verifyAutoMergeEligibilityInTx,
   type CatalogEntryRange,
   type MergeCandidateMediaSnapshot,
+  type TmdbSeasonEpisodes,
   type TmdbSeasonStructure,
 } from "./duplicate-merge-policy.ts";
 import { fulfillCoveredCatalogDemandsInTx } from "./demands.ts";
@@ -46,6 +47,8 @@ export interface VerifyAndAutoMergeDuplicateInput {
   catalogEntryPlacement?: CatalogEntryRange | null;
   /** TMDB's season structure for the series the target may hold, as fetched upstream (#262). */
   targetTmdbSeasons?: TmdbSeasonStructure | null;
+  /** TMDB's air dates for the season a later season's entry may be placed in (#318). */
+  targetSeasonEpisodes?: TmdbSeasonEpisodes | null;
   now?: Date;
 }
 
@@ -124,6 +127,7 @@ export async function verifyAndAutoMergeDuplicateMediaInTx(
     acquireMergeLocks: input.acquireMergeLocks,
     catalogEntryPlacement: input.catalogEntryPlacement ?? null,
     targetTmdbSeasons: input.targetTmdbSeasons ?? null,
+    targetSeasonEpisodes: input.targetSeasonEpisodes ?? null,
   });
 
   if (!eligibility.eligible) {
@@ -160,6 +164,7 @@ export async function verifyAndAutoMergeDuplicateMediaInTx(
         }
       : {}),
     targetTmdbSeasons: input.targetTmdbSeasons ?? null,
+    displacedSeedAssociationIds: eligibility.displacedSeedAssociationIds,
     now,
   });
 
@@ -693,6 +698,7 @@ async function recheckConflict(
   if (!gateway) return blocked("tmdb_gateway_unavailable");
 
   let fetched;
+  let tmdbId: string;
   // A saved 年番 range (#241): the air year of its first episode on TMDB, as exploration checked it.
   let rangeFirstAirYear: number | null = null;
   try {
@@ -704,6 +710,7 @@ async function recheckConflict(
       tmdb = hits.length === 1 ? hits[0]! : null;
     }
     if (!tmdb || tmdb.type !== anchor.type) return blocked("stale_merge_evidence");
+    tmdbId = tmdb.id;
     const key = `${tmdb.type}:${tmdb.id}`;
     if (c.namespace === "tmdb" && key !== c.nativeId) return blocked("stale_merge_evidence");
     fetched = await gateway.fetchMediaSnapshotAndExternalIds(tmdb.type, tmdb.id);
@@ -750,49 +757,70 @@ async function recheckConflict(
       doesCatalogTargetMatchMediaSnapshot({ ...snap, year: null, seasons: [] }, ownTitles, evidence)
     );
   };
+  const mergeInput: VerifyAndAutoMergeDuplicateInput = {
+    ...input,
+    catalogEntryPlacement: c.catalogEntryPlacement,
+    // The series the anchor's TMDB ID names: the target places the entry on its seasons when it
+    // holds that ID, though its own seasons don't list them yet (#262).
+    targetTmdbSeasons: { nativeId: fetched.externalIds.tmdb, seasons: fetched.snapshot.seasons },
+    // A title-matched claimant gets the entry's titles, as in exploration; the holder needs its own.
+    extraTitlesByMediaId: new Map([
+      [
+        c.namespace === "tmdb" && c.anchor !== "holder" ? c.other : c.mediaId,
+        [evidence.snapshot.title, evidence.snapshot.originalTitle],
+      ],
+    ]),
+  };
+  const guard: MergeGuard = async (trx, source, target, placedSeason) => {
+    const current = await loadConflictAnchor(trx, c);
+    if (
+      current?.native_id !== anchor.native_id ||
+      current.type !== anchor.type ||
+      !(await trx
+        .selectFrom("review_alerts")
+        .select("id")
+        .where(sameAlert(c.row))
+        .forUpdate()
+        .executeTakeFirst())
+    ) {
+      return "stale_merge_evidence";
+    }
+    if (
+      (c.anchor === "claimant_tmdb" && target.id !== c.mediaId) ||
+      // The entry's own title without the season number it was placed by: 「花样男子2」 (#262).
+      !corroborates(
+        source,
+        titlesWithoutPlacedSeasonNumber([source.title, source.originalTitle], placedSeason),
+      ) ||
+      !corroborates(target, [])
+    ) {
+      return "conflicting_catalog_evidence";
+    }
+    return null;
+  };
+  const outcome = await attemptAutoMerge(db, mergeInput, guard);
+
+  // A later season whose only gap is longer than it waits on TMDB's air dates for that season
+  // (#318): fetch them, as for a saved range, and check again.
+  const gapSeason =
+    !outcome.merged && outcome.blockReason === "episode_gap_unverified"
+      ? (outcome.details as Record<string, unknown>).season
+      : null;
+  if (typeof gapSeason !== "number") return outcome;
+  let episodes;
+  try {
+    episodes = await gateway.fetchSeasonEpisodes(tmdbId, gapSeason);
+  } catch {
+    return blocked("tmdb_lookup_failed");
+  }
+  if (!episodes) return blocked("incomplete_catalog_evidence");
   return attemptAutoMerge(
     db,
     {
-      ...input,
-      catalogEntryPlacement: c.catalogEntryPlacement,
-      // The series the anchor's TMDB ID names: the target places the entry on its seasons when it
-      // holds that ID, though its own seasons don't list them yet (#262).
-      targetTmdbSeasons: { nativeId: fetched.externalIds.tmdb, seasons: fetched.snapshot.seasons },
-      // A title-matched claimant gets the entry's titles, as in exploration; the holder needs its own.
-      extraTitlesByMediaId: new Map([
-        [
-          c.namespace === "tmdb" && c.anchor !== "holder" ? c.other : c.mediaId,
-          [evidence.snapshot.title, evidence.snapshot.originalTitle],
-        ],
-      ]),
+      ...mergeInput,
+      targetSeasonEpisodes: { nativeId: fetched.externalIds.tmdb, season: gapSeason, episodes },
     },
-    async (trx, source, target, placedSeason) => {
-      const current = await loadConflictAnchor(trx, c);
-      if (
-        current?.native_id !== anchor.native_id ||
-        current.type !== anchor.type ||
-        !(await trx
-          .selectFrom("review_alerts")
-          .select("id")
-          .where(sameAlert(c.row))
-          .forUpdate()
-          .executeTakeFirst())
-      ) {
-        return "stale_merge_evidence";
-      }
-      if (
-        (c.anchor === "claimant_tmdb" && target.id !== c.mediaId) ||
-        // The entry's own title without the season number it was placed by: 「花样男子2」 (#262).
-        !corroborates(
-          source,
-          titlesWithoutPlacedSeasonNumber([source.title, source.originalTitle], placedSeason),
-        ) ||
-        !corroborates(target, [])
-      ) {
-        return "conflicting_catalog_evidence";
-      }
-      return null;
-    },
+    guard,
   );
 }
 
