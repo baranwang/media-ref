@@ -34,7 +34,12 @@ import {
   type TmdbGateway,
   type TmdbGatewayConfig,
 } from "./tmdb.ts";
-import { mergeMediaInTx, REVIEW_ALERT_TYPES, type MergeMediaResult } from "./tmdb-sync.ts";
+import {
+  MediaSyncError,
+  mergeMediaInTx,
+  REVIEW_ALERT_TYPES,
+  type MergeMediaResult,
+} from "./tmdb-sync.ts";
 
 export interface VerifyAndAutoMergeDuplicateInput {
   mediaIdA: string;
@@ -152,21 +157,37 @@ export async function verifyAndAutoMergeDuplicateMediaInTx(
   );
   if (reason) return blocked(reason);
 
-  const mergeResult = await mergeMediaInTx(trx, {
-    sourceMediaId: eligibility.sourceMediaId,
-    targetMediaId: eligibility.targetMediaId,
-    actorUserId: input.actorUserId,
-    reason: input.reason,
-    ...(eligibility.catalogEntryRange
-      ? {
-          targetSeason: eligibility.catalogEntryRange.season,
-          targetEpisodeStart: eligibility.catalogEntryRange.firstEpisode,
-        }
-      : {}),
-    targetTmdbSeasons: input.targetTmdbSeasons ?? null,
-    displacedSeedAssociationIds: eligibility.displacedSeedAssociationIds,
-    now,
-  });
+  // A seed the check chose to delist was confirmed or changed before the merge locked it (#317):
+  // nothing was written yet. Report it like a block, which leaves an alert open for its retry
+  // to check again.
+  let mergeResult: MergeMediaResult;
+  try {
+    mergeResult = await mergeMediaInTx(trx, {
+      sourceMediaId: eligibility.sourceMediaId,
+      targetMediaId: eligibility.targetMediaId,
+      actorUserId: input.actorUserId,
+      reason: input.reason,
+      ...(eligibility.catalogEntryRange
+        ? {
+            targetSeason: eligibility.catalogEntryRange.season,
+            targetEpisodeStart: eligibility.catalogEntryRange.firstEpisode,
+          }
+        : {}),
+      targetTmdbSeasons: input.targetTmdbSeasons ?? null,
+      displacedSeedAssociationIds: eligibility.displacedSeedAssociationIds,
+      now,
+    });
+  } catch (error) {
+    if (error instanceof MediaSyncError && error.code === "DISPLACED_SEED_CHANGED")
+      return {
+        merged: false,
+        blockReason: "displaced_seed_changed",
+        sourceMediaId: eligibility.sourceMediaId,
+        targetMediaId: eligibility.targetMediaId,
+        details: { displacedSeedAssociationIds: eligibility.displacedSeedAssociationIds },
+      };
+    throw error;
+  }
 
   await fulfillCoveredCatalogDemandsInTx(trx, {
     mediaId: mergeResult.targetMediaId,

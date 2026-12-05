@@ -1,7 +1,9 @@
 import {
   convergeDuplicateMedia,
+  mergeMediaInTx,
   placeCatalogEntrySeason,
   verifyAndAutoMergeDuplicateMedia,
+  verifyAndAutoMergeDuplicateMediaInTx,
   type TmdbGateway,
 } from "@media-ref/core";
 import type { Db } from "@media-ref/db";
@@ -317,6 +319,69 @@ describe("an unconfirmed seed on the parent doesn't hold back its 年番 (#317)"
       .where("id", "=", ctx.seedId)
       .executeTakeFirstOrThrow();
     expect(row.status).toBe("seed_unconfirmed");
+    expect(await segmentsOf(ctx.db, ctx.seedId)).toEqual([seg(1, null)]);
+  });
+
+  test("a seed confirmed after the check aborts the merge instead of being skipped", async () => {
+    const ctx = await seed({});
+    const part = PARTS[1];
+    const orphan = ctx.orphans.get(part.douban)!;
+    const result = await ctx.db.transaction().execute((trx) =>
+      verifyAndAutoMergeDuplicateMediaInTx(
+        trx,
+        {
+          mediaIdA: orphan.mediaId,
+          mediaIdB: ctx.parentId,
+          actorUserId: null,
+          reason: "test_317",
+          catalogEntryPlacement: { mediaId: orphan.mediaId, season: 1, firstEpisode: 53 },
+          targetTmdbSeasons: { nativeId: TMDB, seasons: SEASONS },
+        },
+        // The seed check confirms the seed between the eligibility check and the merge.
+        async (trx) => {
+          await trx
+            .updateTable("associations")
+            .set({ status: "confirmed" })
+            .where("id", "=", ctx.seedId)
+            .execute();
+          return null;
+        },
+      ),
+    );
+    expect(result).toMatchObject({
+      merged: false,
+      blockReason: "displaced_seed_changed",
+      details: { displacedSeedAssociationIds: [ctx.seedId] },
+    });
+    expect(await mergedInto(ctx.db, orphan.mediaId)).toBeNull();
+    const row = await ctx.db
+      .selectFrom("associations")
+      .select("status")
+      .where("id", "=", ctx.seedId)
+      .executeTakeFirstOrThrow();
+    expect(row.status).toBe("confirmed");
+    expect(await segmentsOf(ctx.db, ctx.seedId)).toEqual([seg(1, null)]);
+    expect(await segmentsOf(ctx.db, orphan.associationId)).toMatchObject([
+      { season: 1, episode_start: 1, baseline: "douban" },
+    ]);
+  });
+
+  test("mergeMediaInTx refuses a seed to delist that is no longer one, before writing", async () => {
+    const ctx = await seed({ seedStatus: "confirmed" });
+    const orphan = ctx.orphans.get(PARTS[1].douban)!;
+    await expect(
+      ctx.db.transaction().execute((trx) =>
+        mergeMediaInTx(trx, {
+          sourceMediaId: orphan.mediaId,
+          targetMediaId: ctx.parentId,
+          actorUserId: null,
+          targetSeason: 1,
+          targetEpisodeStart: 53,
+          displacedSeedAssociationIds: [ctx.seedId],
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "DISPLACED_SEED_CHANGED", status: 409 });
+    expect(await mergedInto(ctx.db, orphan.mediaId)).toBeNull();
     expect(await segmentsOf(ctx.db, ctx.seedId)).toEqual([seg(1, null)]);
   });
 

@@ -173,7 +173,8 @@ export type MediaSyncErrorCode =
   | "INVALID_TARGET_SEASON"
   | "TARGET_SEASON_NOT_APPLICABLE"
   | "INVALID_TARGET_EPISODE_START"
-  | "TARGET_SEASON_REQUIRED";
+  | "TARGET_SEASON_REQUIRED"
+  | "DISPLACED_SEED_CHANGED";
 
 export class MediaSyncError extends Error {
   readonly code: MediaSyncErrorCode;
@@ -953,29 +954,38 @@ async function syncSingleMediaType(
                 ]),
                 acquireMergeLocks: true,
               });
+              let blockReason = eligibility.eligible ? null : eligibility.blockReason;
               if (eligibility.eligible && eligibility.targetMediaId === currentMedia.id) {
-                await mergeMediaInTx(trx, {
-                  sourceMediaId: eligibility.sourceMediaId,
-                  targetMediaId: eligibility.targetMediaId,
-                  actorUserId: null,
-                  reason: `tmdb_sync_external_id_duplicate:${ext.namespace}:${ext.nativeId}`,
-                  // The episode gap the eligibility check placed the entry in (#312).
-                  ...(eligibility.catalogEntryRange
-                    ? {
-                        targetSeason: eligibility.catalogEntryRange.season,
-                        targetEpisodeStart: eligibility.catalogEntryRange.firstEpisode,
-                      }
-                    : {}),
-                  displacedSeedAssociationIds: eligibility.displacedSeedAssociationIds,
-                  now,
-                });
-              } else if (!eligibility.eligible) {
+                try {
+                  await mergeMediaInTx(trx, {
+                    sourceMediaId: eligibility.sourceMediaId,
+                    targetMediaId: eligibility.targetMediaId,
+                    actorUserId: null,
+                    reason: `tmdb_sync_external_id_duplicate:${ext.namespace}:${ext.nativeId}`,
+                    // The episode gap the eligibility check placed the entry in (#312).
+                    ...(eligibility.catalogEntryRange
+                      ? {
+                          targetSeason: eligibility.catalogEntryRange.season,
+                          targetEpisodeStart: eligibility.catalogEntryRange.firstEpisode,
+                        }
+                      : {}),
+                    displacedSeedAssociationIds: eligibility.displacedSeedAssociationIds,
+                    now,
+                  });
+                } catch (error) {
+                  // A seed to delist changed after the check (#317); nothing was written yet.
+                  if (!(error instanceof MediaSyncError && error.code === "DISPLACED_SEED_CHANGED"))
+                    throw error;
+                  blockReason = "displaced_seed_changed";
+                }
+              }
+              if (blockReason !== null) {
                 await recordExternalIdConflictAlertInTx(trx, {
                   mediaId: currentMedia.id,
                   otherMediaId: canonicalOtherId,
                   namespace: ext.namespace,
                   nativeId: ext.nativeId,
-                  blockReason: eligibility.blockReason,
+                  blockReason,
                   now,
                 });
               }
@@ -2209,35 +2219,66 @@ async function boundTargetCatalogEntrySegmentsInTx(
   }
 }
 
+type DisplacedSeedRow = { id: string; variant_id: string | null };
+
+/**
+ * Locks the seeds the merge eligibility check chose to delist (#317) and checks each still is one:
+ * an unconfirmed, unlocked catalog entry on the target. The seed check confirms seeds without the
+ * merge locks, so one may have been confirmed since the eligibility check left it out; the merge
+ * must not then go on past a confirmed entry it never compared. Any change aborts the merge with
+ * `DISPLACED_SEED_CHANGED`, before it writes anything, for the caller to check again later. Call
+ * with the media rows already locked (media row, then its associations: #251).
+ */
+async function lockDisplacedSeedsInTx(
+  trx: Transaction<Database>,
+  mediaId: string,
+  associationIds: readonly string[],
+): Promise<DisplacedSeedRow[]> {
+  const ids = [...new Set(associationIds)];
+  if (ids.length === 0) return [];
+  const rows = await trx
+    .selectFrom("associations")
+    .select(["id", "media_id", "namespace", "variant_id", "status", "locked", "is_external_id"])
+    .where("id", "in", ids)
+    .orderBy("id")
+    .forUpdate()
+    .execute();
+  const changed = ids.filter((id) => {
+    const row = rows.find((r) => r.id === id);
+    return (
+      !row ||
+      row.media_id !== mediaId ||
+      row.is_external_id ||
+      row.status !== "seed_unconfirmed" ||
+      row.locked ||
+      !isCatalogNamespace(row.namespace)
+    );
+  });
+  if (changed.length > 0)
+    throw new MediaSyncError(
+      "DISPLACED_SEED_CHANGED",
+      409,
+      `Seed associations changed since the merge was checked: ${changed.join(", ")}`,
+    );
+  return rows;
+}
+
 /**
  * Delists the target's unconfirmed seed catalog entries that the entry merged in contradicts
- * (#317), as the merge eligibility check found them. Not a silent delete: the row stays, delisted,
- * and a new revision records the merge it gave way to; its earlier revisions keep its segments.
- * A seed confirmed, locked or moved since is left alone.
+ * (#317), as `lockDisplacedSeedsInTx` locked and checked them. Not a silent delete: the row stays,
+ * delisted, and a new revision records the merge it gave way to; its earlier revisions keep its
+ * segments.
  */
 async function delistDisplacedSeedsInTx(
   trx: Transaction<Database>,
   input: {
-    mediaId: string;
-    associationIds: readonly string[];
+    rows: readonly DisplacedSeedRow[];
     sourceMediaId: string;
     actorUserId: string | null;
     now: Date;
   },
 ): Promise<void> {
-  if (input.associationIds.length === 0) return;
-  const rows = await trx
-    .selectFrom("associations")
-    .select(["id", "namespace", "variant_id"])
-    .where("id", "in", [...input.associationIds])
-    .where("media_id", "=", input.mediaId)
-    .where("is_external_id", "=", false)
-    .where("status", "=", "seed_unconfirmed")
-    .where("locked", "=", false)
-    .forUpdate()
-    .execute();
-  for (const row of rows) {
-    if (!isCatalogNamespace(row.namespace)) continue;
+  for (const row of input.rows) {
     await trx.deleteFrom("segments").where("association_id", "=", row.id).execute();
     const maxRevRow = await trx
       .selectFrom("association_revisions")
@@ -2471,6 +2512,13 @@ export async function mergeMediaInTx(
     );
   }
 
+  // Before any write: the seeds to delist must still be what the eligibility check saw (#317).
+  const displacedSeeds = await lockDisplacedSeedsInTx(
+    trx,
+    canonicalTarget.id,
+    input.displacedSeedAssociationIds ?? [],
+  );
+
   // A single-season Douban/Bangumi media's own season 1 is one season of the target (#201, #211).
   const seasonRows = await trx
     .selectFrom("media")
@@ -2636,8 +2684,7 @@ export async function mergeMediaInTx(
   }
 
   await delistDisplacedSeedsInTx(trx, {
-    mediaId: canonicalTarget.id,
-    associationIds: input.displacedSeedAssociationIds ?? [],
+    rows: displacedSeeds,
     sourceMediaId: source.id,
     actorUserId: input.actorUserId,
     now,
