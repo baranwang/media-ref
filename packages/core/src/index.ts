@@ -429,7 +429,9 @@ export {
   type MergeCandidateAssociation,
   type MergeCandidateExternalId,
   type MergeCandidateMediaSnapshot,
+  type SeasonEpisodeAirDates,
   type TmdbCatalogEntryPlacement,
+  type TmdbSeasonEpisodes,
   type TmdbSeasonStructure,
   type VerifyAutoMergeEligibilityInput,
 } from "./duplicate-merge-policy.ts";
