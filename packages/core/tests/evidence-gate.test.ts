@@ -2238,6 +2238,183 @@ describe("Evidence Gate: a film in a genre channel (#227)", () => {
     });
   });
 
+  describe("one film in several dub versions (#316)", () => {
+    // 一人之下剧场版：锈铁重现 (2024): Tencent 动漫 mzc0020092vizln holds a 中日配音版 of 4222
+    // seconds and a 全中文配音版 of 4210 seconds; the catalog evidence carried no runtime.
+    const rustyIron = (runtimeMinutes: number | null): CatalogEvidence => ({
+      namespace: "tmdb",
+      canonicalId: "movie:1245103",
+      mediaType: "movie",
+      title: "一人之下·锈铁重现",
+      year: 2024,
+      seasons: [],
+      runtimeMinutes,
+      externalIds: { tmdb: "movie:1245103" },
+    });
+    const versions = (
+      entries: Array<[string, number | undefined, string?]>,
+      overrides: Partial<CollectionInfo> = {},
+    ): CollectionInfo =>
+      film({
+        namespace: "tencent",
+        canonicalId: "mzc0020092vizln",
+        title: "一人之下剧场版：锈铁重现",
+        year: 2024,
+        featureEpisodeCount: entries.length,
+        featureEpisodes: entries.map(([title, durationSeconds, longTitle], i) => ({
+          index: i + 1,
+          title,
+          ...(longTitle ? { longTitle } : {}),
+          durationSeconds,
+        })),
+        ...overrides,
+      });
+    const versionCodes = (collection: CollectionInfo, runtimeMinutes: number | null = null) =>
+      evaluateEvidenceGateStep1(rustyIron(runtimeMinutes), collection)
+        .conflicts.filter((c) => c.field === "mediaType")
+        .map((c) => c.code);
+
+    test.each([
+      {
+        name: "中日配音版 / 全中文配音版 without a catalog runtime",
+        collection: versions([
+          ["中日配音版", 4222],
+          ["全中文配音版", 4210],
+        ]),
+        runtimeMinutes: null,
+      },
+      {
+        name: "the same versions against a catalog runtime",
+        collection: versions([
+          ["中日配音版", 4222, "一人之下剧场版：锈铁重现 中日配音版"],
+          ["全中文配音版", 4210, "一人之下剧场版：锈铁重现 全中文配音版"],
+        ]),
+        runtimeMinutes: 70,
+      },
+      {
+        // Tencent 空中监狱: 普通话版 and 原声版, 111 minutes each.
+        name: "普通话版 / 原声版",
+        collection: versions([
+          ["普通话版", 6660],
+          ["原声版", 6655],
+        ]),
+        runtimeMinutes: 111,
+      },
+      {
+        name: "国语 / 粤语 / 原声, three versions",
+        collection: versions([
+          ["国语版", 5400],
+          ["粤语版", 5410],
+          ["原声版", 5395],
+        ]),
+        runtimeMinutes: null,
+      },
+    ])("$name: a conflict the review agent may weigh", ({ collection, runtimeMinutes }) => {
+      expect(versionCodes(collection, runtimeMinutes)).toEqual(["media_type_genre_channel"]);
+    });
+
+    test.each([
+      {
+        name: "a series of two 70-minute episodes",
+        collection: versions([
+          ["第1集", 4222],
+          ["第2集", 4210],
+        ]),
+        runtimeMinutes: null,
+      },
+      {
+        name: "dubbed episodes of a series",
+        collection: versions([
+          ["第1集 国语", 4222],
+          ["第2集 粤语", 4210],
+        ]),
+        runtimeMinutes: null,
+      },
+      {
+        name: "a film and its sequel",
+        collection: versions([
+          ["一人之下剧场版：锈铁重现", 4222],
+          ["一人之下剧场版2", 4210],
+        ]),
+        runtimeMinutes: null,
+      },
+      {
+        name: "versions that run far apart",
+        collection: versions([
+          ["中日配音版", 4222],
+          ["全中文配音版", 3600],
+        ]),
+        runtimeMinutes: null,
+      },
+      {
+        name: "versions far from a known runtime",
+        collection: versions([
+          ["中日配音版", 4222],
+          ["全中文配音版", 4210],
+        ]),
+        runtimeMinutes: 120,
+      },
+      {
+        name: "versions shorter than a film without a runtime",
+        collection: versions([
+          ["中日配音版", 1500],
+          ["全中文配音版", 1500],
+        ]),
+        runtimeMinutes: null,
+      },
+      {
+        name: "two entries of the same version",
+        collection: versions([
+          ["国语版", 4222],
+          ["国语版", 4210],
+        ]),
+        runtimeMinutes: null,
+      },
+      {
+        name: "a version of unknown length",
+        collection: versions([
+          ["中日配音版", 4222],
+          ["全中文配音版", undefined],
+        ]),
+        runtimeMinutes: null,
+      },
+      {
+        name: "four versions",
+        collection: versions([
+          ["国语版", 4222],
+          ["粤语版", 4210],
+          ["原声版", 4215],
+          ["英语版", 4220],
+        ]),
+        runtimeMinutes: null,
+      },
+      {
+        name: "a TV edit in two dubs",
+        collection: versions([
+          ["TV版 国语", 4222],
+          ["TV版 原声", 4210],
+        ]),
+        runtimeMinutes: null,
+      },
+      {
+        name: "a recap in two dubs",
+        collection: versions(
+          [
+            ["国语版", 4222],
+            ["原声版", 4210],
+          ],
+          { title: "一人之下 总集篇" },
+        ),
+        runtimeMinutes: null,
+      },
+    ])(
+      "$name keeps the media_type_mismatch no review overrides",
+      ({ collection, runtimeMinutes }) => {
+        expect(versionCodes(collection, runtimeMinutes)).toEqual(["media_type_mismatch"]);
+      },
+    );
+  });
+
   test("a tv catalog still matches a genre channel's series", () => {
     expect(
       evaluateEvidenceGateStep1(
