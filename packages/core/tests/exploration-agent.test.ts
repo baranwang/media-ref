@@ -1526,6 +1526,52 @@ describe("season coverage of installments split into numbered parts (#315)", () 
     const cut = infoOf("iqiyi:239388601", band, (title) => title !== "第12期(三)");
     expect(coverage(band, cut, segmentsOf(band, "tmdb"))).toBe("season_finale_unverified");
   });
+
+  test("numbered parts the catalog lists itself must each be covered", () => {
+    // The catalog lists 第2期(三); the platform's unbroken (一)(二) does not stand in for it.
+    const listed = ["第1期(一)", "第1期(二)", "第2期(一)", "第2期(二)", "第2期(三)"];
+    const check = (platform: readonly string[]) =>
+      seasonCoverageConflict(
+        {
+          namespace: "tmdb",
+          canonicalId: "tv:1",
+          title: "某综艺",
+          year: 2026,
+          mediaType: "tv",
+          externalIds: {},
+          seasons: [{ season: 1, episodeCount: listed.length, airYear: 2026 }],
+          seasonEpisodes: {
+            1: listed.map((title, i) => ({ episode: i + 1, title, airDate: "2026-07-04" })),
+          },
+          reviewedSeasons: [1],
+        },
+        {
+          namespace: "iqiyi",
+          canonicalId: "1",
+          title: "某综艺",
+          year: 2026,
+          mediaType: "tv",
+          featureEpisodeCount: platform.length,
+          featureEpisodes: platform.map((title, i) => ({
+            index: i + 1,
+            title,
+            airDate: "2026-07-04",
+          })),
+        },
+        [
+          {
+            season: 1,
+            episodeStart: 1,
+            episodeEnd: null,
+            targetEpisodeStart: 1,
+            baseline: "tmdb",
+            nonLinear: true,
+          },
+        ],
+      )?.code ?? null;
+    expect(check(listed.slice(0, 4))).toBe("season_finale_unverified");
+    expect(check(listed)).toBeNull();
+  });
 });
 
 describe("get_catalog_season stillAiring", () => {

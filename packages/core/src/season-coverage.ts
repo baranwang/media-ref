@@ -265,13 +265,17 @@ function numberedPartsComplete(
  * Whether a platform installment's parts cover the catalog's `part` of it ("" for the whole
  * installment, 上 / 中 / 下, or finer such as 上二). The whole installment covers any part: an
  * unsplit entry, or numbered parts (一)(二)… complete (#315). A half is covered by itself or by its
- * own numbered parts complete (上(一)(二)); the whole by its 上 and 下 halves.
+ * own numbered parts complete (上(一)(二)); the whole by its 上 and 下 halves. A numbered part the
+ * catalog lists itself ((三), 上二) is covered only by that part or an unsplit entry: the catalog
+ * says how many parts there are, so parts inferred complete from the platform cannot stand in.
  */
 function coversCatalogPart(parts: ReadonlySet<string>, part: string, atLeast: number): boolean {
+  const isHalf = part === "上" || part === "中" || part === "下";
+  if (part !== "" && !isHalf) return parts.has("") || parts.has(part);
   const half = (h: "上" | "中" | "下") => parts.has(h) || numberedPartsComplete(parts, h, atLeast);
   if (parts.has("") || numberedPartsComplete(parts, "", atLeast)) return true;
   if (part === "") return half("上") && half("下");
-  return part === "上" || part === "中" || part === "下" ? half(part) : parts.has(part);
+  return half(part as "上" | "中" | "下");
 }
 
 function matchesSeasonEpisodes(
