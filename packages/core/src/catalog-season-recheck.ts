@@ -410,7 +410,12 @@ export function createCatalogSeasonRecheckJobHandler(
           errorMessage: `catalog_season_recheck_blocked: ${error.message}`,
         };
       }
-      // Changed since it was read: a new revision, merge or lock is a check of its own.
+      // Locked while the entry was fetched: locking changes nothing in the dedupe key, so fail
+      // like the locked-row check above and let the sweep queue it again once it is unlocked.
+      if (error.code === "ASSOCIATION_LOCKED") {
+        return { status: "failed", errorMessage: "association_locked" };
+      }
+      // Changed since it was read: a new revision or merge is a check of its own.
       return done({ outcome: "kept", reason: error.code, placed, ...evidence });
     }
   };
