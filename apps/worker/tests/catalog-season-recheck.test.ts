@@ -631,4 +631,76 @@ describe("re-check of catalog entries recorded on the wrong season (#309)", () =
       .executeTakeFirstOrThrow();
     expect(job).toMatchObject({ status: "failed", error_message: "association_locked" });
   });
+
+  test("a TMDB sync that changes the seasons while the entry is read keeps it for a check of its own", async () => {
+    const testDb = await createTestDb();
+    handles.push(testDb);
+    const db = testDb.writeDb;
+    doubanDown = false;
+    const now = new Date("2026-12-05T00:11:00.000Z");
+
+    const stranger = await addMedia(db, {
+      title: "怪奇物语",
+      year: 2016,
+      baseline: "tmdb",
+      seasons: STRANGER_SEASONS,
+    });
+    await addTmdbId(db, stranger, "tv:66732");
+    const strangerFive = await addDouban(db, stranger, "35774681", {
+      season: 1,
+      episodeEnd: 8,
+      baseline: "douban",
+    });
+
+    // TMDB sync rewrites the series' seasons between the job reading them and moving the entry.
+    let lockOnRead = true;
+    const clock = now;
+    const emitted: JobQueueMessage[] = [];
+    const worker = createBackgroundWorker({
+      db,
+      outbound: createFakeOutboundClient({
+        async fetchExternal(request) {
+          if (lockOnRead && request.url.includes("/subject/35774681")) {
+            lockOnRead = false;
+            await db
+              .updateTable("media")
+              .set({
+                seasons: JSON.stringify(
+                  STRANGER_SEASONS.map((s) => (s.season === 5 ? { ...s, episodeCount: 9 } : s)),
+                ),
+              })
+              .where("id", "=", stranger)
+              .execute();
+          }
+          return httpStub(request);
+        },
+      }),
+      queue: {
+        async send(message) {
+          emitted.push(message);
+        },
+      },
+      config: {
+        enableDailyTmdbSync: false,
+        enableExplorationScheduling: false,
+        defaultRetryDelayMs: 0,
+      },
+      now: () => clock,
+    });
+    await worker.scheduled(scheduledAt(now));
+    const checks = emitted.splice(0).filter((m) => m.jobType === CATALOG_SEASON_RECHECK_JOB_TYPE);
+    expect(checks).toHaveLength(1);
+    await worker.queue(queueBatch(checks, now));
+
+    expect(await segmentsOf(db, strangerFive)).toMatchObject([{ season: 1, baseline: "douban" }]);
+    const job = await db
+      .selectFrom("background_jobs")
+      .select(["status", "result"])
+      .where("job_type", "=", CATALOG_SEASON_RECHECK_JOB_TYPE)
+      .executeTakeFirstOrThrow();
+    expect(job).toMatchObject({
+      status: "completed",
+      result: { outcome: "kept", reason: "MEDIA_CHANGED" },
+    });
+  });
 });

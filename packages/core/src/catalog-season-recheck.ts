@@ -391,6 +391,7 @@ export function createCatalogSeasonRecheckJobHandler(
         episodeRange: plan.episodeRange,
         expectedRevisionId: row.current_revision_id,
         refuseLocked: true,
+        expectedMedia: { baseline: row.baseline, seasons: row.seasons },
         now: ctx.now,
       });
       return done({
@@ -415,7 +416,8 @@ export function createCatalogSeasonRecheckJobHandler(
       if (error.code === "ASSOCIATION_LOCKED") {
         return { status: "failed", errorMessage: "association_locked" };
       }
-      // Changed since it was read: a new revision or merge is a check of its own.
+      // Changed since it was read: a new revision, merge or season structure (part of the dedupe
+      // key) is a check of its own.
       return done({ outcome: "kept", reason: error.code, placed, ...evidence });
     }
   };

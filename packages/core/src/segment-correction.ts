@@ -29,6 +29,7 @@ export type SegmentCorrectionErrorCode =
   | "ASSOCIATION_DELISTED"
   | "ASSOCIATION_CHANGED"
   | "ASSOCIATION_LOCKED"
+  | "MEDIA_CHANGED"
   | "MEDIA_MERGED"
   | "MEDIA_BASELINE_REQUIRED"
   | "SEASON_NOT_IN_MEDIA"
@@ -79,6 +80,12 @@ export interface MoveAssociationSegmentsInput {
   expectedRevisionId?: string | null;
   /** Refuse a locked association (`ASSOCIATION_LOCKED`): no automatic path changes one (ADR 0004 §3). */
   refuseLocked?: boolean;
+  /**
+   * For a background job that planned the move from the media's baseline and seasons as it read
+   * them: move only if they are still the same, otherwise `MEDIA_CHANGED`. A TMDB sync rewrites
+   * `media.seasons` without touching the association's revision.
+   */
+  expectedMedia?: { baseline: unknown; seasons: unknown };
   now?: Date;
 }
 
@@ -346,6 +353,17 @@ export async function moveAssociationSegmentsInTx(
   }
   if (input.refuseLocked && association.locked) {
     throw new SegmentCorrectionError("ASSOCIATION_LOCKED", 409, "The association is locked");
+  }
+  if (
+    input.expectedMedia !== undefined &&
+    (media.baseline !== input.expectedMedia.baseline ||
+      JSON.stringify(media.seasons) !== JSON.stringify(input.expectedMedia.seasons))
+  ) {
+    throw new SegmentCorrectionError(
+      "MEDIA_CHANGED",
+      409,
+      "The media's baseline or seasons changed since they were read; read them again",
+    );
   }
   if (association.status === "delisted") {
     throw new SegmentCorrectionError(
