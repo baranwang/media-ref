@@ -170,6 +170,30 @@ describe("checkSegmentsFitCollection", () => {
     expect(positionMisfit([open2(1)], collection(1), seasons, { 2: 0 })).toBeNull();
   });
 
+  test("positionMisfit reads a Douban season count of 0 as unknown, not as no episodes (#314)", () => {
+    // 崇祯皇帝 on iQIYI / Youku: Douban S1 records 0 episodes; the collection lists 8.
+    const seasons = [{ season: 1, episodeCount: 0, airYear: 2026 }];
+    const open = (targetEpisodeStart: number, episodeStart = 1) => ({
+      season: 1,
+      episodeStart,
+      episodeEnd: null,
+      targetEpisodeStart,
+      baseline: "douban" as const,
+      nonLinear: false,
+      needsReview: false,
+    });
+    expect(positionMisfit([open(1)], collection(8), seasons)).toBeNull();
+    expect(positionMisfit([open(1)], collection(16), seasons)).toBeNull();
+    // As with no count at all.
+    expect(positionMisfit([open(1)], collection(8), [])).toBeNull();
+    // Still refused: a range past the collection's end, overlapping segments, an empty collection.
+    expect(positionMisfit([{ ...open(1), episodeEnd: 10 }], collection(8), seasons)).not.toBeNull();
+    expect(
+      positionMisfit([{ ...open(1), episodeEnd: 5 }, open(3, 6)], collection(8), seasons),
+    ).toBe("segments overlap on platform positions");
+    expect(positionMisfit([open(1)], collection(0), seasons)).not.toBeNull();
+  });
+
   test("an open end with an unknown season length is refused", () => {
     expect(
       checkSegmentsFitCollection([{ ...seg(null), season: 2 }], collection(24), seasonOf24),

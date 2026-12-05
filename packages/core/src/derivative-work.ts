@@ -142,7 +142,8 @@ export function catalogRuntimeSeconds(
 /**
  * The 1-based collection positions `segments` map (platform position = `targetEpisodeStart`, one
  * per catalog episode), or null when a segment is non-linear and so names no positions. An open
- * end runs to the season's end, at most to the collection's end.
+ * end runs to the season's end (the collection's end when the count is unknown or 0), at most to
+ * the collection's end.
  */
 export function mappedPositions(
   segments: ReadonlyArray<{
@@ -158,7 +159,9 @@ export function mappedPositions(
   if (segments.length === 0 || segments.some((s) => s.nonLinear)) return null;
   const positions = new Set<number>();
   for (const s of segments) {
-    const end = s.episodeEnd ?? seasonEpisodeCount(s.season) ?? Number.POSITIVE_INFINITY;
+    // A season count of 0 is not yet known (#314): the open end runs to the collection's end.
+    const count = seasonEpisodeCount(s.season);
+    const end = s.episodeEnd ?? (count !== null && count > 0 ? count : Number.POSITIVE_INFINITY);
     const last = Math.min(available, s.targetEpisodeStart + end - s.episodeStart);
     for (let position = s.targetEpisodeStart; position <= last; position++) {
       positions.add(position);
