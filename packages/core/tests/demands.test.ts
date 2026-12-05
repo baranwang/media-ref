@@ -3,6 +3,8 @@ import { createTestDb } from "@media-ref/db/testing";
 import { sql } from "kysely";
 import {
   computeDemandTargetsForRead,
+  isMediaDemandCoveredInTx,
+  isNamespaceCoveredInTx,
   mergeExternalKeyDemandsIntoMedia,
   missingListedPlatforms,
   scheduleExplorationJobs,
@@ -372,5 +374,106 @@ describe("lockDemandWithExternalKeyDemandsInTx", () => {
     } finally {
       await handle.cleanup();
     }
+  });
+});
+
+describe("demand coverage reads seasons in the media's baseline (#309)", () => {
+  test("a later-season entry left on its own season 1 / douban covers no TMDB season", async () => {
+    const handle = await createTestDb();
+    try {
+      const db = handle.writeDb;
+      const media = await db
+        .insertInto("media")
+        .values({
+          type: "tv",
+          title: "怪奇物语",
+          baseline: "tmdb",
+          seasons: JSON.stringify([
+            { season: 1, episodeCount: 8, airYear: 2016 },
+            { season: 5, episodeCount: 8, airYear: 2025 },
+          ]),
+        })
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      await db
+        .insertInto("associations")
+        .values({
+          media_id: media.id,
+          namespace: "tmdb",
+          native_id: "tv:66732",
+          is_external_id: true,
+          status: "confirmed",
+        })
+        .execute();
+      const add = async (
+        namespace: "douban" | "tencent",
+        nativeId: string,
+        segment: { season: number; baseline: "tmdb" | "douban" },
+      ) => {
+        const variant =
+          namespace === "douban"
+            ? null
+            : await db
+                .insertInto("variants")
+                .values({ media_id: media.id, platform: namespace, description: nativeId })
+                .returning("id")
+                .executeTakeFirstOrThrow();
+        const row = await db
+          .insertInto("associations")
+          .values({
+            media_id: media.id,
+            namespace,
+            native_id: nativeId,
+            variant_id: variant?.id ?? null,
+            status: "confirmed",
+          })
+          .returning("id")
+          .executeTakeFirstOrThrow();
+        await db
+          .insertInto("segments")
+          .values({
+            association_id: row.id,
+            season: segment.season,
+            episode_start: 1,
+            episode_end: 8,
+            target_episode_start: 1,
+            baseline: segment.baseline,
+          })
+          .execute();
+      };
+      const covered = async (namespace: "douban" | "tencent", season: number | null) =>
+        db.transaction().execute(async (trx) => ({
+          namespace: await isNamespaceCoveredInTx(trx, { mediaId: media.id, namespace, season }),
+          group: await isMediaDemandCoveredInTx(trx, {
+            mediaId: media.id,
+            season,
+            namespaceGroup: namespace === "douban" ? "catalog" : "platform",
+          }),
+        }));
+
+      // 「怪奇物语 第五季」 as older code left it, and a platform page that followed it.
+      await add("douban", "35774681", { season: 1, baseline: "douban" });
+      await add("tencent", "mzc-s5", { season: 1, baseline: "douban" });
+      expect(await covered("douban", 1)).toEqual({ namespace: false, group: false });
+      expect(await covered("tencent", 1)).toEqual({ namespace: false, group: false });
+      // Nor the whole media: no other season either. A whole-media demand is met by any entry.
+      expect(await covered("douban", 5)).toEqual({ namespace: false, group: false });
+      expect(await covered("douban", null)).toEqual({ namespace: true, group: true });
+
+      // The season-1 entry in TMDB's numbering covers S1.
+      await add("douban", "26359270", { season: 1, baseline: "tmdb" });
+      await add("tencent", "mzc-s1", { season: 1, baseline: "tmdb" });
+      expect(await covered("douban", 1)).toEqual({ namespace: true, group: true });
+      expect(await covered("tencent", 1)).toEqual({ namespace: true, group: true });
+      expect(await covered("douban", 5)).toEqual({ namespace: false, group: false });
+    } finally {
+      await handle.cleanup();
+    }
+  });
+
+  test("a row with segments only in another baseline covers no season; one without any, all", () => {
+    const tencent = { namespace: "tencent", seasons: [], listedPlatforms: null };
+    expect(missingListedPlatforms([{ ...tencent, segmented: true }], 1)).toBeNull();
+    expect(missingListedPlatforms([tencent], 1)).toEqual([]);
   });
 });

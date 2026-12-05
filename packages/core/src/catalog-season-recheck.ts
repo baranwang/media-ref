@@ -1,0 +1,417 @@
+/**
+ * Puts Douban/Bangumi entries recorded on the wrong season of their media back on the season they
+ * are (#309).
+ *
+ * Before `ensureInitialCatalogAssociationInTx` used the media's own baseline, and before merges
+ * moved an entry's season (#211), a later season's entry reused onto its series was written as its
+ * own `season 1 / douban`: 「怪奇物语 第五季」 on TMDB-baseline 怪奇物语, 「鱿鱼游戏 第二季」 on
+ * Douban-baseline 鱿鱼游戏's S1 (#306). Readers now ignore segments in another baseline (#308), but
+ * the entry itself still sits on no season of the media, or on the wrong one, and a same-baseline
+ * one still blocks the series' real season-1 entry from merging in.
+ *
+ * This job re-reads each such entry once per `CATALOG_SEASON_RULES_VERSION` and places it by the
+ * rules merges already use: the season its title names, with the entry's air year and its episode
+ * count (or that count in parts, or one episode fewer); or, for an entry in another baseline whose
+ * title names no season, the media's only season of its year and count. One that places is moved
+ * through the segment correction path (`moveAssociationSegmentsInTx`), which writes a revision
+ * naming the rule and the evidence; anything short of one season is left where it is, the reason in
+ * the job's result. A different show by the same name (another year, another episode count) places
+ * nowhere and stays. The job calls no model: one catalog fetch per entry.
+ */
+import type { BaselineSource, SeasonSnapshot } from "@media-ref/client";
+import type { Db } from "@media-ref/db";
+import { sql } from "kysely";
+import {
+  resolveCatalogTargetSnapshot,
+  type CatalogGatewayConfig,
+  type ResolveCatalogTargetResult,
+} from "./catalog-gateway.ts";
+import {
+  coversWholeCatalogEntrySeason,
+  parseMediaSeasonsJson,
+  placeCatalogEntrySeason,
+  placeTargetCatalogEntryOnTmdb,
+  titleSeasonNumber,
+  type CatalogEntrySeasonPlacement,
+} from "./duplicate-merge-policy.ts";
+import { enqueueJob, type JobExecutionOutcome, type JobHandler } from "./jobs.ts";
+import { isUuid } from "./media-service.ts";
+import {
+  moveAssociationSegments,
+  SegmentCorrectionError,
+  type SegmentEpisodeRangeInput,
+} from "./segment-correction.ts";
+
+export const CATALOG_SEASON_RECHECK_JOB_TYPE = "catalog_season_recheck";
+
+/**
+ * The version of the placement rules recorded entries are checked against. Raise it when the rules
+ * below change, so every candidate entry is checked once more.
+ * - 1: an entry on another baseline's season, or on a season its title contradicts (#309).
+ */
+export const CATALOG_SEASON_RULES_VERSION = 1;
+
+/** Entries queued per sweep. */
+export const CATALOG_SEASON_RECHECK_BATCH_SIZE = 25;
+/** A check that gave up (fetches kept failing, or a sibling held the season) runs again after this. */
+export const CATALOG_SEASON_RECHECK_RETRY_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Revision reason of an entry this job moved; the rule and its evidence follow. */
+export const CATALOG_SEASON_RECHECK_REASON = "moved_by_catalog_season_recheck";
+
+const ENTRY_NAMESPACES = ["douban", "bangumi"] as const;
+type EntryNamespace = (typeof ENTRY_NAMESPACES)[number];
+
+/**
+ * Queues a check for confirmed, unlocked Douban/Bangumi entries on TV media with a baseline whose
+ * segments may name the wrong season: any segment in another baseline than the media's, or, on
+ * Douban/Bangumi-baseline media that lists more than one regular season, segments in its baseline
+ * (only the entry's title tells those apart, so the job reads it). The job rows are the record, as
+ * in the review-rules re-check: the key covers the association's revision, media and segments and
+ * the media's baseline and season list, so a change to any of them (a correction, a merge, TMDB
+ * sync adding the season the entry is) gets a check of its own; a failed check is retried a week
+ * later. Locked associations are left out (ADR 0004 §3).
+ */
+export async function enqueueCatalogSeasonRechecks(
+  db: Db,
+  {
+    now,
+    batchSize = CATALOG_SEASON_RECHECK_BATCH_SIZE,
+  }: {
+    now: Date;
+    batchSize?: number;
+  },
+): Promise<number> {
+  const retryBefore = new Date(now.getTime() - CATALOG_SEASON_RECHECK_RETRY_MS);
+  const keyPrefix = `${CATALOG_SEASON_RECHECK_JOB_TYPE}:v${CATALOG_SEASON_RULES_VERSION}:`;
+  const checkKey = sql<string>`${keyPrefix} || a.id::text
+    || ':' || coalesce(a.current_revision_id::text, 'none')
+    || ':' || a.media_id::text
+    || ':' || md5(coalesce((
+      select string_agg(
+        concat_ws(':', s.season, s.episode_start, s.episode_end, s.target_episode_start, s.baseline),
+        ',' order by s.season, s.episode_start, s.target_episode_start
+      )
+      from segments s where s.association_id = a.id
+    ), '') || '|' || m.baseline::text || '|' || m.seasons::text)`;
+  const rows = await db
+    .selectFrom("associations as a")
+    .innerJoin("media as m", "m.id", "a.media_id")
+    .select(["a.id", checkKey.as("check_key")])
+    .where("a.status", "=", "confirmed")
+    .where("a.is_external_id", "=", false)
+    .where("a.locked", "=", false)
+    .where("a.namespace", "in", [...ENTRY_NAMESPACES])
+    .where("m.merged_into_media_id", "is", null)
+    .where("m.type", "=", "tv")
+    .where("m.baseline", "is not", null)
+    .where((eb) =>
+      eb.or([
+        eb.exists(
+          eb
+            .selectFrom("segments as s")
+            .select("s.id")
+            .whereRef("s.association_id", "=", "a.id")
+            .whereRef("s.baseline", "!=", "m.baseline"),
+        ),
+        eb.and([
+          eb("m.baseline", "in", [...ENTRY_NAMESPACES]),
+          eb.exists(
+            eb.selectFrom("segments as s").select("s.id").whereRef("s.association_id", "=", "a.id"),
+          ),
+          sql<boolean>`(select count(*) from jsonb_array_elements(m.seasons) as e
+            where (e->>'season')::int > 0) > 1`,
+        ]),
+      ]),
+    )
+    .where((eb) =>
+      eb.not(
+        eb.exists(
+          eb
+            .selectFrom("background_jobs")
+            .select("id")
+            .where("dedupe_key", "=", checkKey)
+            .where((job) =>
+              job.or([job("status", "!=", "failed"), job("updated_at", ">", retryBefore)]),
+            ),
+        ),
+      ),
+    )
+    .orderBy("a.created_at", "asc")
+    .orderBy("a.id")
+    .limit(batchSize)
+    .execute();
+
+  for (const row of rows) {
+    await enqueueJob(db, {
+      jobType: CATALOG_SEASON_RECHECK_JOB_TYPE,
+      payload: { associationId: row.id, rulesVersion: CATALOG_SEASON_RULES_VERSION },
+      dedupeKey: row.check_key,
+      runAfter: now,
+      maxAttempts: 3,
+    });
+  }
+  return rows.length;
+}
+
+/** What the catalog says of the entry: its title and its own season 1 (air year, episodes). */
+export interface RecordedCatalogEntry {
+  namespace: EntryNamespace;
+  title: string | null;
+  season: SeasonSnapshot;
+}
+
+/**
+ * The season of the media a recorded catalog entry is, when exactly one fits; null when it stays.
+ *
+ * - An entry whose title names a season (「鱿鱼游戏 第二季」) is that season of the media when the
+ *   media's season has the entry's air year and its episode count, that count split into parts
+ *   (#225, #279), or one episode more (#291), as `placeTargetCatalogEntryOnTmdb` decides for a
+ *   merge target. Nothing else is tried: a named season that doesn't fit means another show or
+ *   other numbering, not a different season.
+ * - An entry naming no season (「大江大河2」) is placed only when its segments are in another
+ *   baseline, which say nothing in the media's numbering: on the media's only regular season of its
+ *   air year with its episode count, or that count in parts (`placeCatalogEntrySeason`).
+ * - Segments already in the media's baseline on the season the title names, or on any season when
+ *   it names none, stay.
+ */
+export function placeRecordedCatalogEntry(
+  entry: RecordedCatalogEntry,
+  media: { baseline: BaselineSource; seasons: readonly SeasonSnapshot[] },
+  current: { season: number; baseline: BaselineSource },
+): CatalogEntrySeasonPlacement | null {
+  const side = { baseline: entry.namespace, seasons: [entry.season], title: entry.title };
+  const named = titleSeasonNumber(entry.title);
+  const sameBaseline = current.baseline === media.baseline;
+  let placement: CatalogEntrySeasonPlacement | null;
+  if (named !== null) {
+    if (sameBaseline && named === current.season) return null;
+    placement = placeTargetCatalogEntryOnTmdb(side, media.seasons);
+  } else {
+    if (sameBaseline) return null;
+    placement = placeCatalogEntrySeason(side, { baseline: media.baseline, seasons: media.seasons });
+    if (placement?.rule !== "same_year_and_count" && placement?.rule !== "split_episodes")
+      return null;
+  }
+  if (!placement || placement.season <= 0) return null;
+  if (sameBaseline && placement.season === current.season) return null;
+  return placement;
+}
+
+type MovePlan =
+  | { ok: true; episodeRange: SegmentEpisodeRangeInput | null }
+  | { ok: false; reason: string };
+
+/**
+ * How the entry's segments land on the placed season. Split parts: one segment covering the whole
+ * entry becomes the whole season, non-linear; a part of it can't say which parts it covers, so it
+ * stays (#225). Otherwise positions stay, and a single open-ended segment stops at the entry's last
+ * episode: the season may count one more (#291), and a closed run within the season's count is not
+ * flagged for review.
+ */
+function planMove(
+  segments: readonly {
+    episodeStart: number;
+    episodeEnd: number | null;
+    targetEpisodeStart: number;
+  }[],
+  placement: CatalogEntrySeasonPlacement,
+  entryEpisodes: number,
+  seasonEpisodes: number,
+): MovePlan {
+  const only = segments.length === 1 ? segments[0]! : null;
+  if (placement.rule === "split_episodes") {
+    if (!only || !coversWholeCatalogEntrySeason(only, placement))
+      return { ok: false, reason: "split_entry_partly_mapped" };
+    return {
+      ok: true,
+      episodeRange: {
+        episodeStart: 1,
+        episodeEnd: seasonEpisodes > 0 ? seasonEpisodes : null,
+        targetEpisodeStart: 1,
+        nonLinear: true,
+      },
+    };
+  }
+  if (only && only.episodeEnd === null && entryEpisodes >= only.episodeStart) {
+    return {
+      ok: true,
+      episodeRange: {
+        episodeStart: only.episodeStart,
+        episodeEnd: entryEpisodes,
+        targetEpisodeStart: only.targetEpisodeStart,
+      },
+    };
+  }
+  return { ok: true, episodeRange: null };
+}
+
+export interface CatalogSeasonRecheckJobOptions {
+  catalogConfig?: CatalogGatewayConfig;
+  /** Tests: read the entry without the network. */
+  resolveCatalogEntry?: (key: string) => Promise<ResolveCatalogTargetResult>;
+}
+
+export function createCatalogSeasonRecheckJobHandler(
+  options: CatalogSeasonRecheckJobOptions = {},
+): JobHandler {
+  return async (ctx): Promise<JobExecutionOutcome> => {
+    const associationId = ctx.job.payload.associationId;
+    if (typeof associationId !== "string" || !isUuid(associationId)) {
+      return {
+        status: "failed",
+        errorMessage: "catalog_season_recheck job payload requires a valid associationId UUID",
+      };
+    }
+    const rulesVersion = CATALOG_SEASON_RULES_VERSION;
+    const done = (result: Record<string, unknown>): JobExecutionOutcome => ({
+      status: "completed",
+      result: { associationId, rulesVersion, ...result },
+    });
+    const skip = (reason: string) => done({ skipped: true, reason });
+
+    const row = await ctx.db
+      .selectFrom("associations as a")
+      .innerJoin("media as m", "m.id", "a.media_id")
+      .select([
+        "a.id",
+        "a.media_id",
+        "a.namespace",
+        "a.native_id",
+        "a.status",
+        "a.locked",
+        "a.current_revision_id",
+        "m.type",
+        "m.baseline",
+        "m.seasons",
+        "m.merged_into_media_id",
+      ])
+      .where("a.id", "=", associationId)
+      .where("a.is_external_id", "=", false)
+      .executeTakeFirst();
+    if (!row) return skip("association_not_found");
+    if (row.status !== "confirmed") return skip(`association_status_${row.status}`);
+    // Not a check: fail it, so the sweep queues it again a week after it is unlocked.
+    if (row.locked) return { status: "failed", errorMessage: "association_locked" };
+    const namespace = row.namespace;
+    if (namespace !== "douban" && namespace !== "bangumi") return skip("not_a_catalog_entry");
+    if (row.merged_into_media_id !== null) return skip("media_merged");
+    if (row.type !== "tv" || row.baseline === null) return skip("media_without_seasons");
+    const mediaBaseline: BaselineSource = row.baseline;
+
+    const segments = await ctx.db
+      .selectFrom("segments")
+      .select(["season", "episode_start", "episode_end", "target_episode_start", "baseline"])
+      .where("association_id", "=", row.id)
+      .orderBy("season", "asc")
+      .orderBy("episode_start", "asc")
+      .execute();
+    if (segments.length === 0) return skip("whole_media_entry");
+    // An entry is one season of its own: segments over several seasons are a placement already.
+    const first = segments[0]!;
+    if (segments.some((s) => s.season !== first.season || s.baseline !== first.baseline))
+      return skip("segments_span_seasons");
+    const current = { season: first.season, baseline: first.baseline };
+
+    const key = `${namespace}:${row.native_id}`;
+    let resolved: ResolveCatalogTargetResult;
+    try {
+      resolved = options.resolveCatalogEntry
+        ? await options.resolveCatalogEntry(key)
+        : await resolveCatalogTargetSnapshot(key, ctx.outbound, options.catalogConfig);
+    } catch (error) {
+      return {
+        status: "retry",
+        errorMessage:
+          error instanceof Error ? error.message : "catalog_season_recheck_fetch_failed",
+      };
+    }
+    if (resolved.status === "transient_error") {
+      return {
+        status: "retry",
+        ...(resolved.retryAfterMs !== undefined ? { delayMs: resolved.retryAfterMs } : {}),
+        errorMessage: resolved.reason,
+      };
+    }
+    if (resolved.status !== "found") return skip(`entry_${resolved.status}`);
+    const snapshot = resolved.target.snapshot;
+    const entrySeason = snapshot.seasons.find((s) => s.season === 1);
+    if (resolved.target.type !== "tv" || !entrySeason) return skip("entry_not_tv");
+
+    const entry: RecordedCatalogEntry = {
+      namespace,
+      title: snapshot.title,
+      season: entrySeason,
+    };
+    const mediaSeasons = parseMediaSeasonsJson(row.seasons);
+    const evidence = {
+      entry: {
+        title: entry.title,
+        airYear: entrySeason.airYear ?? null,
+        episodeCount: entrySeason.episodeCount,
+        titleSeason: titleSeasonNumber(entry.title),
+      },
+      was: current,
+      mediaBaseline,
+    };
+    const placement = placeRecordedCatalogEntry(
+      entry,
+      { baseline: mediaBaseline, seasons: mediaSeasons },
+      current,
+    );
+    if (!placement) return done({ outcome: "kept", reason: "no_single_season", ...evidence });
+
+    const target = mediaSeasons.find((s) => s.season === placement.season)!;
+    const plan = planMove(
+      segments.map((s) => ({
+        episodeStart: s.episode_start,
+        episodeEnd: s.episode_end,
+        targetEpisodeStart: s.target_episode_start,
+      })),
+      placement,
+      entrySeason.episodeCount,
+      target.episodeCount,
+    );
+    const placed = { season: placement.season, rule: placement.rule };
+    if (!plan.ok) return done({ outcome: "kept", reason: plan.reason, placed, ...evidence });
+
+    const reason =
+      `${CATALOG_SEASON_RECHECK_REASON}: ${placement.rule}: ` +
+      `「${entry.title ?? key}」 (${entrySeason.airYear ?? "?"}, ${entrySeason.episodeCount} episodes) ` +
+      `is season ${placement.season} of the media's ${mediaBaseline} seasons ` +
+      `(${target.airYear ?? "?"}, ${target.episodeCount} episodes), ` +
+      `not season ${current.season} / ${current.baseline}`;
+    try {
+      const moved = await moveAssociationSegments(ctx.db, {
+        associationId: row.id,
+        fromSeason: current.season,
+        toSeason: placement.season,
+        actorUserId: null,
+        reason,
+        episodeRange: plan.episodeRange,
+        expectedRevisionId: row.current_revision_id,
+        refuseLocked: true,
+        now: ctx.now,
+      });
+      return done({
+        outcome: "moved",
+        placed,
+        revisionId: moved.revisionId,
+        segments: moved.segments,
+        ...evidence,
+      });
+    } catch (error) {
+      if (!(error instanceof SegmentCorrectionError)) throw error;
+      // Another entry holds those episodes: maybe one this job moves later. Fail, so the sweep
+      // retries in a week; the reason stays on the job.
+      if (error.code === "SEGMENT_OVERLAP") {
+        return {
+          status: "failed",
+          errorMessage: `catalog_season_recheck_blocked: ${error.message}`,
+        };
+      }
+      // Changed since it was read: a new revision, merge or lock is a check of its own.
+      return done({ outcome: "kept", reason: error.code, placed, ...evidence });
+    }
+  };
+}

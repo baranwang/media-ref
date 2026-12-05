@@ -497,3 +497,127 @@ describe("moving or revoking a Douban subject rechecks platform coverage (#232, 
     expect((await demand(db, season7)).status).toBe("fulfilled");
   });
 });
+
+describe("moving an entry recorded in another baseline (#309)", () => {
+  /** Douban 1001 on its own S1 E1–10 / douban, as older code left later seasons' entries. */
+  async function legacy() {
+    const ctx = await setup();
+    await ctx.db
+      .insertInto("segments")
+      .values({
+        association_id: ctx.associationId,
+        season: 1,
+        episode_start: 1,
+        episode_end: 10,
+        target_episode_start: 1,
+        baseline: "douban",
+      })
+      .execute();
+    const revision = await ctx.db
+      .insertInto("association_revisions")
+      .values({
+        association_id: ctx.associationId,
+        revision_number: 1,
+        status: "confirmed",
+        segments: JSON.stringify([
+          { ...stored({ season: 1, episodeStart: 1, episodeEnd: 10 }), baseline: "douban" },
+        ]),
+        reason: "initial_catalog_target",
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await ctx.db
+      .updateTable("associations")
+      .set({ current_revision_id: revision.id })
+      .where("id", "=", ctx.associationId)
+      .execute();
+    const addSibling = async (nativeId: string, baseline: "tmdb" | "douban") => {
+      const row = await ctx.db
+        .insertInto("associations")
+        .values({
+          media_id: ctx.mediaId,
+          namespace: "douban",
+          native_id: nativeId,
+          status: "confirmed",
+        })
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      await ctx.db
+        .insertInto("segments")
+        .values({
+          association_id: row.id,
+          season: 1,
+          episode_start: 1,
+          episode_end: 10,
+          target_episode_start: 1,
+          baseline,
+        })
+        .execute();
+    };
+    return { ...ctx, revisionId: revision.id, addSibling };
+  }
+
+  const toTmdbS1 = (associationId: string, extra: Record<string, unknown> = {}) => ({
+    associationId,
+    fromSeason: 1,
+    toSeason: 1,
+    actorUserId: null,
+    reason: "its own season 1 is TMDB's season 1",
+    ...extra,
+  });
+
+  test("another entry left on its own season 1 / douban does not block a move onto TMDB S1", async () => {
+    const { db, associationId, addSibling } = await legacy();
+    await addSibling("2002", "douban");
+
+    const moved = await moveAssociationSegments(db, toTmdbS1(associationId));
+    expect(moved.segments).toMatchObject([{ season: 1, baseline: "tmdb", needsReview: false }]);
+  });
+
+  test("an entry on TMDB S1 still does", async () => {
+    const { db, associationId, addSibling } = await legacy();
+    await addSibling("2002", "tmdb");
+
+    await expect(moveAssociationSegments(db, toTmdbS1(associationId))).rejects.toMatchObject({
+      code: "SEGMENT_OVERLAP",
+    });
+  });
+
+  test("a job's move checks the revision it read and leaves a locked association alone", async () => {
+    const { db, associationId, revisionId } = await legacy();
+    await expect(
+      moveAssociationSegments(db, toTmdbS1(associationId, { expectedRevisionId: null })),
+    ).rejects.toMatchObject({ code: "ASSOCIATION_CHANGED" });
+    await db
+      .updateTable("associations")
+      .set({ locked: true })
+      .where("id", "=", associationId)
+      .execute();
+    await expect(
+      moveAssociationSegments(
+        db,
+        toTmdbS1(associationId, { expectedRevisionId: revisionId, refuseLocked: true }),
+      ),
+    ).rejects.toMatchObject({ code: "ASSOCIATION_LOCKED" });
+    // A move with no account behind it still writes a revision.
+    await db
+      .updateTable("associations")
+      .set({ locked: false })
+      .where("id", "=", associationId)
+      .execute();
+    const moved = await moveAssociationSegments(
+      db,
+      toTmdbS1(associationId, { expectedRevisionId: revisionId, refuseLocked: true }),
+    );
+    const revision = await db
+      .selectFrom("association_revisions")
+      .select(["actor_user_id", "reason", "restored_from_revision_id"])
+      .where("id", "=", moved.revisionId)
+      .executeTakeFirstOrThrow();
+    expect(revision).toEqual({
+      actor_user_id: null,
+      reason: "its own season 1 is TMDB's season 1",
+      restored_from_revision_id: null,
+    });
+  });
+});

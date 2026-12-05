@@ -16,6 +16,7 @@ import {
   createExplorationJobHandler,
   createInvalidationRecheckJobHandler,
   createReviewAgentJobHandler,
+  createCatalogSeasonRecheckJobHandler,
   createReviewRulesRecheckJobHandler,
   DEFAULT_REVIEW_AGENT_MAX_DURATION_MS,
   createSeedEvidenceCheckJobHandler,
@@ -39,12 +40,14 @@ import {
   releaseLeaseOnDispatchFailure,
   rescheduleJobWithFencing,
   enqueueAvailabilityRefreshes,
+  enqueueCatalogSeasonRechecks,
   enqueueReviewRulesRechecks,
   enqueuePendingEvidenceChecks,
   enqueuePendingReviews,
   enqueueTmdbLookupDemands,
   REVIEW_AGENT_JOB_TYPE,
   REVIEW_RULES_RECHECK_JOB_TYPE,
+  CATALOG_SEASON_RECHECK_JOB_TYPE,
   scheduleExplorationJobs,
   retryFailedSeedEvidenceChecks,
   SEED_EVIDENCE_CHECK_JOB_TYPE,
@@ -452,6 +455,9 @@ export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWo
       tmdbConfig: deps.config?.catalog?.tmdb ?? deps.config?.tmdb,
       tmdbGateway: deps.config?.catalog?.tmdbGateway ?? deps.tmdbGateway,
     }),
+    [CATALOG_SEASON_RECHECK_JOB_TYPE]: createCatalogSeasonRecheckJobHandler({
+      catalogConfig: deps.config?.catalog,
+    }),
     [TMDB_SYNC_JOB_TYPE]: createTmdbSyncJobHandler({
       tmdbConfig: deps.config?.tmdb,
       tmdbGateway: deps.tmdbGateway,
@@ -569,6 +575,20 @@ export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWo
           "review_rules_recheck_sweep_failed",
           REVIEW_RULES_RECHECK_JOB_TYPE,
           () => enqueueReviewRulesRechecks(deps.db, { now }),
+        );
+      }
+
+      // Douban/Bangumi entries older code left on the wrong season (their own season 1 on a series,
+      // #306): check each once per rules version and move those that fit one season (#309). Off
+      // the other sweeps' minutes; the set is small, so it drains within hours.
+      if (
+        now.getUTCMinutes() % 15 === 11 &&
+        (!deps.config?.jobTypes || deps.config.jobTypes.includes(CATALOG_SEASON_RECHECK_JOB_TYPE))
+      ) {
+        await runScheduledStep(
+          "catalog_season_recheck_sweep_failed",
+          CATALOG_SEASON_RECHECK_JOB_TYPE,
+          () => enqueueCatalogSeasonRechecks(deps.db, { now }),
         );
       }
 

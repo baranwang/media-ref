@@ -146,10 +146,11 @@ function isSeasonCoveredInGroup(
   ) {
     return false;
   }
+  const baseline = document.media.baseline;
   if (namespaceGroup === "platform") {
     const rows = document.associations.filter(isConfirmedAssociation).map((assoc) => ({
       namespace: assoc.namespace,
-      seasons: assoc.segments.map((seg) => seg.season),
+      ...coverageSeasons(assoc.segments, baseline),
       listedPlatforms: assoc.listedPlatforms ?? null,
     }));
     return missingListedPlatforms(rows, targetSeason)?.length === 0;
@@ -170,9 +171,8 @@ function isSeasonCoveredInGroup(
     return true;
   }
 
-  return confirmedInGroup.some(
-    (assoc) =>
-      assoc.segments.length === 0 || assoc.segments.some((seg) => seg.season === targetSeason),
+  return confirmedInGroup.some((assoc) =>
+    coversSeason(coverageSeasons(assoc.segments, baseline), targetSeason),
   );
 }
 
@@ -1335,13 +1335,36 @@ export async function missingListedPlatformsInTx(
 
 interface CoverageRow {
   namespace: string;
-  /** Seasons of the association's segments; none = the whole media. */
+  /** Seasons of the association's segments in the media's baseline; none = the whole media. */
   seasons: readonly number[];
+  /**
+   * The association has segments, though maybe none in the media's baseline: then it covers no
+   * season of the media's numbering, rather than the whole media.
+   */
+  segmented?: boolean;
   listedPlatforms: readonly string[] | null;
 }
 
-const coversSeason = (row: CoverageRow, season: number | null) =>
-  season === null || row.seasons.length === 0 || row.seasons.includes(season);
+/**
+ * The seasons an association's segments cover in the media's own numbering. A segment in another
+ * baseline names a season of that catalog, not of the media: older data left later-season Douban
+ * entries on a TMDB-baseline series as their own `season 1 / douban` (#306), which is not TMDB's
+ * S1, so it covers no season a demand asks for (#309), as `loadMappedSeasons` reads it.
+ */
+function coverageSeasons(
+  segments: readonly { season: number; baseline: string }[],
+  baseline: string | null,
+): Pick<CoverageRow, "seasons" | "segmented"> {
+  return {
+    seasons: segments
+      .filter((seg) => baseline === null || seg.baseline === baseline)
+      .map((seg) => seg.season),
+    segmented: segments.length > 0,
+  };
+}
+
+const coversSeason = (row: Pick<CoverageRow, "seasons" | "segmented">, season: number | null) =>
+  season === null || (row.seasons.length === 0 && !row.segmented) || row.seasons.includes(season);
 
 /**
  * Platforms still wanted for a season that some confirmed platform already covers: those its
@@ -1372,18 +1395,24 @@ async function loadConfirmedCoverageRows(
 ): Promise<CoverageRow[]> {
   const rows = await executor
     .selectFrom("associations")
-    .select(["id", "namespace", "listed_platforms"])
-    .where("is_external_id", "=", false)
-    .where("media_id", "=", mediaId)
-    .where("status", "=", "confirmed")
-    .where("namespace", "in", [...namespaces])
+    .innerJoin("media", "media.id", "associations.media_id")
+    .select([
+      "associations.id",
+      "associations.namespace",
+      "associations.listed_platforms",
+      "media.baseline",
+    ])
+    .where("associations.is_external_id", "=", false)
+    .where("associations.media_id", "=", mediaId)
+    .where("associations.status", "=", "confirmed")
+    .where("associations.namespace", "in", [...namespaces])
     .execute();
   if (rows.length === 0) {
     return [];
   }
   const segments = await executor
     .selectFrom("segments")
-    .select(["association_id", "season"])
+    .select(["association_id", "season", "baseline"])
     .where(
       "association_id",
       "in",
@@ -1392,7 +1421,10 @@ async function loadConfirmedCoverageRows(
     .execute();
   return rows.map((row) => ({
     namespace: row.namespace,
-    seasons: segments.filter((seg) => seg.association_id === row.id).map((seg) => seg.season),
+    ...coverageSeasons(
+      segments.filter((seg) => seg.association_id === row.id),
+      row.baseline,
+    ),
     listedPlatforms: row.listed_platforms,
   }));
 }
