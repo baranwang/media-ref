@@ -16,6 +16,7 @@ import { youkuAdapter } from "../src/adapters/youku.ts";
 import { createFakeOutboundClient } from "../src/outbound.ts";
 import doubanWholeSeasons from "./fixtures/variety/douban-whole-seasons.json" with { type: "json" };
 import doubanBaselineTmdbSeasons from "./fixtures/variety/douban-baseline-tmdb-seasons.json" with { type: "json" };
+import splitPartTmdbSeasons from "./fixtures/variety/split-part-tmdb-seasons.json" with { type: "json" };
 
 const collection = (episodes: number): CollectionInfo => ({
   namespace: "bilibili",
@@ -1380,6 +1381,150 @@ describe("season coverage of a Douban-counted whole season on a TMDB catalog (#2
         ),
       ).toBeNull();
     }
+  });
+});
+
+// #315: iQIYI splits an installment into numbered parts, 第N期(一)(二)(三) or 第N期上(一)(二), finer
+// than TMDB's 第N期 or 第N期上 / 下. The four collections and TMDB seasons are the issue's samples as
+// iQIYI and TMDB list them; each covers its season through the finale.
+describe("season coverage of installments split into numbered parts (#315)", () => {
+  type Sample = (typeof splitPartTmdbSeasons)[keyof typeof splitPartTmdbSeasons];
+  const samples = Object.entries(splitPartTmdbSeasons);
+  const infoOf = (key: string, sample: Sample, keep = (_title: string) => true): CollectionInfo => {
+    const episodes = sample.episodes
+      .filter(([title]) => keep(title))
+      .map(([title, longTitle, airDate], i) => ({ index: i + 1, title, longTitle, airDate }));
+    return {
+      namespace: "iqiyi",
+      canonicalId: key.slice("iqiyi:".length),
+      title: sample.title,
+      year: sample.year,
+      mediaType: "tv",
+      featureEpisodeCount: episodes.length,
+      featureEpisodes: episodes,
+    };
+  };
+  const segmentsOf = (
+    sample: Sample,
+    baseline: "douban" | "tmdb",
+    end: number | null = null,
+  ): SegmentInput[] => [
+    {
+      season: sample.season,
+      episodeStart: 1,
+      episodeEnd: end,
+      targetEpisodeStart: 1,
+      baseline,
+      nonLinear: true,
+    },
+  ];
+  const coverage = (
+    sample: Sample,
+    info: CollectionInfo,
+    segments: SegmentInput[],
+    { reviewed = true } = {},
+  ) =>
+    seasonCoverageConflict(
+      {
+        namespace: "tmdb",
+        canonicalId: sample.tmdb.slice("tmdb:".length),
+        title: sample.media,
+        year: sample.airYear,
+        mediaType: "tv",
+        externalIds: {},
+        seasons: [
+          {
+            season: sample.season,
+            episodeCount: sample.catalogEpisodes.length,
+            airYear: sample.airYear,
+          },
+        ],
+        seasonEpisodes: {
+          [sample.season]: sample.catalogEpisodes.map(([episode, title, airDate]) => ({
+            episode: episode as number,
+            title: title as string,
+            airDate: airDate as string,
+          })),
+        },
+        ...(reviewed ? { reviewedSeasons: [sample.season] } : {}),
+      },
+      info,
+      segments,
+    )?.code ?? null;
+  const installment = (title: string) => Number(title.match(/^第(\d+)期/u)?.[1]);
+  const lastOf = (sample: Sample) => Math.max(...sample.episodes.map(([t]) => installment(t)));
+
+  test.each(samples)("%s whole season reaches the TMDB finale", (key, sample) => {
+    const info = infoOf(key, sample);
+    for (const baseline of ["douban", "tmdb"] as const) {
+      expect(coverage(sample, info, segmentsOf(sample, baseline))).toBeNull();
+    }
+    // The review's correction may also name the season's end in TMDB's own numbering.
+    expect(
+      coverage(sample, info, segmentsOf(sample, "tmdb", sample.catalogEpisodes.length)),
+    ).toBeNull();
+  });
+
+  // 你好，种地少年 S1's TMDB titles (第一回 …) name no installment: only the count, which the review
+  // checks, says where the season ends. The others name their final installment.
+  test.each(samples)("%s before review needs the list to name its finale", (key, sample) => {
+    const byInstallments = key === "iqiyi:3582171863747401";
+    expect(
+      coverage(sample, infoOf(key, sample), segmentsOf(sample, "douban"), { reviewed: false }),
+    ).toBe(byInstallments ? "season_finale_unverified" : null);
+  });
+
+  test.each(samples)("%s missing an installment is not the whole season", (key, sample) => {
+    const info = infoOf(key, sample, (title) => installment(title) !== 7);
+    expect(coverage(sample, info, segmentsOf(sample, "douban"))).toBe("season_finale_unverified");
+  });
+
+  test.each(samples)(
+    "%s stopping before the last installment is not the whole season",
+    (key, sample) => {
+      const last = lastOf(sample);
+      const info = infoOf(key, sample, (title) => installment(title) !== last);
+      expect(coverage(sample, info, segmentsOf(sample, "douban"))).toBe("season_finale_unverified");
+    },
+  );
+
+  test.each(samples)(
+    "%s with only part (一) of the last installment is not the whole season",
+    (key, sample) => {
+      const last = lastOf(sample);
+      const first = sample.episodes.find(([title]) => installment(title) === last)![0];
+      expect(first).toMatch(/[(（]一[)）]$/u);
+      const info = infoOf(key, sample, (title) => installment(title) !== last || title === first);
+      for (const baseline of ["douban", "tmdb"] as const) {
+        expect(coverage(sample, info, segmentsOf(sample, baseline))).toBe(
+          "season_finale_unverified",
+        );
+      }
+    },
+  );
+
+  test.each(samples)("%s premiering in another year is not this season", (key, sample) => {
+    const info = infoOf(key, sample);
+    const shifted = {
+      ...info,
+      featureEpisodes: info.featureEpisodes.map((ep) => ({
+        ...ep,
+        airDate: ep.airDate?.replace(/^\d{4}/u, (year) => String(Number(year) - 1)),
+      })),
+    };
+    expect(coverage(sample, shifted, segmentsOf(sample, "douban"))).toBe(
+      "season_finale_unverified",
+    );
+  });
+
+  test("a final installment with a part missing or still to come is not covered", () => {
+    const band = splitPartTmdbSeasons["iqiyi:239388601"];
+    // 第12期(一)(三): part (二) is missing.
+    const skipped = infoOf("iqiyi:239388601", band, (title) => title !== "第12期(二)");
+    expect(coverage(band, skipped, segmentsOf(band, "tmdb"))).toBe("season_finale_unverified");
+    // 第12期(一)(二) where earlier installments ran to (三): (三) may not be up yet.
+    const cut = infoOf("iqiyi:239388601", band, (title) => title !== "第12期(三)");
+    expect(coverage(band, cut, segmentsOf(band, "tmdb"))).toBe("season_finale_unverified");
   });
 });
 
