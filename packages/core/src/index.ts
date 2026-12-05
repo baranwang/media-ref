@@ -318,6 +318,18 @@ export {
   type ReviewRulesRecheckJobOptions,
 } from "./review-rules-recheck.ts";
 export {
+  CATALOG_SEASON_RECHECK_BATCH_SIZE,
+  CATALOG_SEASON_RECHECK_JOB_TYPE,
+  CATALOG_SEASON_RECHECK_REASON,
+  CATALOG_SEASON_RULES_VERSION,
+  createCatalogSeasonRecheckJobHandler,
+  enqueueCatalogSeasonRechecks,
+  placeRecordedCatalogEntry,
+  planCatalogSeasonMove,
+  type CatalogSeasonRecheckJobOptions,
+  type RecordedCatalogEntry,
+} from "./catalog-season-recheck.ts";
+export {
   approveChangeRequest,
   approveChangeRequestInTransaction,
   collectionAvailability,
@@ -434,6 +446,7 @@ export {
 } from "./duplicate-merge.ts";
 export {
   moveAssociationSegments,
+  moveAssociationSegmentsInTx,
   SegmentCorrectionError,
   type MoveAssociationSegmentsInput,
   type MoveAssociationSegmentsResult,

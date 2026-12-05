@@ -28,6 +28,8 @@ export type SegmentCorrectionErrorCode =
   | "ASSOCIATION_NOT_FOUND"
   | "ASSOCIATION_DELISTED"
   | "ASSOCIATION_CHANGED"
+  | "ASSOCIATION_LOCKED"
+  | "MEDIA_CHANGED"
   | "MEDIA_MERGED"
   | "MEDIA_BASELINE_REQUIRED"
   | "SEASON_NOT_IN_MEDIA"
@@ -61,7 +63,8 @@ export interface MoveAssociationSegmentsInput {
   fromSeason: number;
   /** A season of the media's own season structure (its baseline's numbering). */
   toSeason: number;
-  actorUserId: string;
+  /** null: no account, a background job's correction (#309). */
+  actorUserId: string | null;
   /** Why the coordinates were wrong and which rule fix goes with it; stored on the revision. */
   reason: string;
   /**
@@ -70,6 +73,19 @@ export interface MoveAssociationSegmentsInput {
    * association with exactly one segment on `fromSeason`. Absent: episode positions stay.
    */
   episodeRange?: SegmentEpisodeRangeInput | null;
+  /**
+   * For a background job that read the association earlier: move only if its current revision is
+   * still this one, otherwise `ASSOCIATION_CHANGED`.
+   */
+  expectedRevisionId?: string | null;
+  /** Refuse a locked association (`ASSOCIATION_LOCKED`): no automatic path changes one (ADR 0004 §3). */
+  refuseLocked?: boolean;
+  /**
+   * For a background job that planned the move from the media's baseline and seasons as it read
+   * them: move only if they are still the same, otherwise `MEDIA_CHANGED`. A TMDB sync rewrites
+   * `media.seasons` without touching the association's revision.
+   */
+  expectedMedia?: { baseline: unknown; seasons: unknown };
   now?: Date;
 }
 
@@ -79,6 +95,11 @@ export interface SegmentEpisodeRangeInput {
   episodeEnd: number | null;
   /** Position of `episodeStart` in the association's own list; null keeps the current one. */
   targetEpisodeStart?: number | null;
+  /**
+   * The entry's episodes are the season's in parts, without one-to-one positions: a Douban entry
+   * of 20 集 that TMDB lists as 39 short episodes (#225, #309). Absent: linear.
+   */
+  nonLinear?: boolean;
 }
 
 /** Why an episode range is malformed, or null. */
@@ -115,7 +136,17 @@ async function loadAssociation(
 ) {
   const query = trx
     .selectFrom("associations")
-    .select(["id", "media_id", "namespace", "native_id", "variant_id", "status", "is_external_id"])
+    .select([
+      "id",
+      "media_id",
+      "namespace",
+      "native_id",
+      "variant_id",
+      "status",
+      "is_external_id",
+      "locked",
+      "current_revision_id",
+    ])
     .where("id", "=", associationId);
   return (forUpdate ? query.forUpdate() : query).executeTakeFirst();
 }
@@ -178,10 +209,15 @@ function episodeRange(seg: NormalizedSegment): string {
     : `${seg.episodeStart}..${seg.episodeEnd}`;
 }
 
-/** Same season and intersecting episode runs; an open end runs to infinity. */
+/**
+ * Same season in the same baseline and intersecting episode runs; an open end runs to infinity. A
+ * season number means nothing across baselines: an older entry left on its own `season 1 / douban`
+ * on a TMDB-baseline series is not TMDB's S1 (#306, #309).
+ */
 function segmentsOverlap(a: NormalizedSegment, b: NormalizedSegment): boolean {
   return (
     a.season === b.season &&
+    a.baseline === b.baseline &&
     a.episodeStart <= (b.episodeEnd ?? Number.POSITIVE_INFINITY) &&
     b.episodeStart <= (a.episodeEnd ?? Number.POSITIVE_INFINITY)
   );
@@ -211,6 +247,14 @@ function segmentsWithin(inner: NormalizedSegment, outer: NormalizedSegment): boo
  */
 export async function moveAssociationSegments(
   db: Db,
+  input: MoveAssociationSegmentsInput,
+): Promise<MoveAssociationSegmentsResult> {
+  return db.transaction().execute((trx) => moveAssociationSegmentsInTx(trx, input));
+}
+
+/** `moveAssociationSegments` in the caller's transaction; it throws before writing anything. */
+export async function moveAssociationSegmentsInTx(
+  trx: Transaction<Database>,
   input: MoveAssociationSegmentsInput,
 ): Promise<MoveAssociationSegmentsResult> {
   const associationId = input.associationId.trim();
@@ -248,329 +292,351 @@ export async function moveAssociationSegments(
   }
   const now = input.now ?? new Date();
 
-  return db.transaction().execute(async (trx) => {
-    // Take the same advisory locks as approval, in the same order, before any row lock.
-    const peek = await loadAssociation(trx, associationId, false);
-    if (!peek || peek.is_external_id) {
-      throw new SegmentCorrectionError(
-        "ASSOCIATION_NOT_FOUND",
-        404,
-        `Association not found: ${associationId}`,
-      );
-    }
-    await acquireAdvisoryLock(
-      trx,
-      ADVISORY_LOCK_CLASSES.MEDIA_NAMESPACE,
-      `${peek.media_id}:${peek.namespace}`,
+  // Take the same advisory locks as approval, in the same order, before any row lock.
+  const peek = await loadAssociation(trx, associationId, false);
+  if (!peek || peek.is_external_id) {
+    throw new SegmentCorrectionError(
+      "ASSOCIATION_NOT_FOUND",
+      404,
+      `Association not found: ${associationId}`,
     );
-    if (peek.variant_id) {
-      await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.VARIANT, peek.variant_id);
-    }
-    await acquireAdvisoryLock(
-      trx,
-      ADVISORY_LOCK_CLASSES.COLLECTION,
-      `${peek.namespace}:${peek.native_id}`,
+  }
+  await acquireAdvisoryLock(
+    trx,
+    ADVISORY_LOCK_CLASSES.MEDIA_NAMESPACE,
+    `${peek.media_id}:${peek.namespace}`,
+  );
+  if (peek.variant_id) {
+    await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.VARIANT, peek.variant_id);
+  }
+  await acquireAdvisoryLock(
+    trx,
+    ADVISORY_LOCK_CLASSES.COLLECTION,
+    `${peek.namespace}:${peek.native_id}`,
+  );
+
+  // Media before association, as mergeMedia does, so a concurrent merge waits instead of deadlocking.
+  const media = await trx
+    .selectFrom("media")
+    .select(["id", "baseline", "seasons", "merged_into_media_id"])
+    .where("id", "=", peek.media_id)
+    .forShare()
+    .executeTakeFirstOrThrow();
+  const association = await loadAssociation(trx, associationId, true);
+  if (!association || association.is_external_id) {
+    throw new SegmentCorrectionError(
+      "ASSOCIATION_NOT_FOUND",
+      404,
+      `Association not found: ${associationId}`,
     );
+  }
+  if (
+    association.media_id !== peek.media_id ||
+    association.variant_id !== peek.variant_id ||
+    association.namespace !== peek.namespace
+  ) {
+    throw new SegmentCorrectionError(
+      "ASSOCIATION_CHANGED",
+      409,
+      "The association moved while it was being edited; retry",
+    );
+  }
+  if (
+    input.expectedRevisionId !== undefined &&
+    association.current_revision_id !== input.expectedRevisionId
+  ) {
+    throw new SegmentCorrectionError(
+      "ASSOCIATION_CHANGED",
+      409,
+      "The association has a newer revision than the one read; read it again",
+    );
+  }
+  if (input.refuseLocked && association.locked) {
+    throw new SegmentCorrectionError("ASSOCIATION_LOCKED", 409, "The association is locked");
+  }
+  if (
+    input.expectedMedia !== undefined &&
+    (media.baseline !== input.expectedMedia.baseline ||
+      JSON.stringify(media.seasons) !== JSON.stringify(input.expectedMedia.seasons))
+  ) {
+    throw new SegmentCorrectionError(
+      "MEDIA_CHANGED",
+      409,
+      "The media's baseline or seasons changed since they were read; read them again",
+    );
+  }
+  if (association.status === "delisted") {
+    throw new SegmentCorrectionError(
+      "ASSOCIATION_DELISTED",
+      409,
+      "A delisted association has no segments to move",
+    );
+  }
 
-    // Media before association, as mergeMedia does, so a concurrent merge waits instead of deadlocking.
-    const media = await trx
-      .selectFrom("media")
-      .select(["id", "baseline", "seasons", "merged_into_media_id"])
-      .where("id", "=", peek.media_id)
-      .forShare()
-      .executeTakeFirstOrThrow();
-    const association = await loadAssociation(trx, associationId, true);
-    if (!association || association.is_external_id) {
+  if (media.merged_into_media_id !== null) {
+    throw new SegmentCorrectionError(
+      "MEDIA_MERGED",
+      409,
+      `The association's media ${media.id} is merged into ${media.merged_into_media_id}`,
+    );
+  }
+  if (media.baseline === null) {
+    throw new SegmentCorrectionError(
+      "MEDIA_BASELINE_REQUIRED",
+      409,
+      "Media without a baseline cannot have segmented associations",
+    );
+  }
+  const baseline: BaselineSource = media.baseline;
+  const seasons = parseMediaSeasonsJson(media.seasons);
+  const target = seasons.find((s) => s.season === input.toSeason);
+  if (!target) {
+    const known = seasons.map((s) => s.season).join(", ") || "none";
+    throw new SegmentCorrectionError(
+      "SEASON_NOT_IN_MEDIA",
+      400,
+      `Season ${input.toSeason} is not in the media's ${baseline} season structure (seasons: ${known})`,
+    );
+  }
+
+  const previousSegments = await loadSegmentsInTx(trx, association.id);
+  const toMove = previousSegments.filter((seg) => seg.season === input.fromSeason);
+  if (toMove.length === 0) {
+    throw new SegmentCorrectionError(
+      "NO_SEGMENTS_ON_SEASON",
+      404,
+      `Association ${association.id} has no segments on season ${input.fromSeason}`,
+    );
+  }
+  if (range && toMove.length !== 1) {
+    throw new SegmentCorrectionError(
+      "EPISODE_RANGE_NEEDS_ONE_SEGMENT",
+      409,
+      `An episode range rewrites one segment; association ${association.id} has ${toMove.length} on season ${input.fromSeason}`,
+    );
+  }
+
+  const knownCount = target.episodeCount > 0 ? target.episodeCount : null;
+  const moved = toMove.map((current): NormalizedSegment => {
+    const seg: NormalizedSegment = range
+      ? {
+          ...current,
+          episodeStart: range.episodeStart,
+          episodeEnd: range.episodeEnd,
+          targetEpisodeStart: range.targetEpisodeStart ?? current.targetEpisodeStart,
+          nonLinear: range.nonLinear ?? false,
+        }
+      : current;
+    if (knownCount !== null && seg.episodeStart > knownCount) {
       throw new SegmentCorrectionError(
-        "ASSOCIATION_NOT_FOUND",
-        404,
-        `Association not found: ${associationId}`,
-      );
-    }
-    if (
-      association.media_id !== peek.media_id ||
-      association.variant_id !== peek.variant_id ||
-      association.namespace !== peek.namespace
-    ) {
-      throw new SegmentCorrectionError(
-        "ASSOCIATION_CHANGED",
+        "SEGMENT_OUTSIDE_SEASON",
         409,
-        "The association moved while it was being edited; retry",
+        `Episode ${seg.episodeStart} is past the end of season ${input.toSeason} (${knownCount} episodes)`,
       );
     }
-    if (association.status === "delisted") {
-      throw new SegmentCorrectionError(
-        "ASSOCIATION_DELISTED",
-        409,
-        "A delisted association has no segments to move",
-      );
-    }
+    // Confident only when the whole run lies inside the episodes the catalog lists; an airing
+    // season that hasn't listed them all yet keeps the flag, so clients trust only the page.
+    // An open end (`episodeEnd === null`) runs past any known count, so it is never verified
+    // here and keeps the flag; otherwise episodes after the count would resolve as mapped.
+    const fits = knownCount !== null && seg.episodeEnd !== null && seg.episodeEnd <= knownCount;
+    return { ...seg, season: input.toSeason, baseline, needsReview: !fits };
+  });
+  const kept = previousSegments.filter((seg) => seg.season !== input.fromSeason);
+  const nextSegments = sortSegments([...kept, ...moved]);
+  if (
+    nextSegments.length === previousSegments.length &&
+    nextSegments.every((seg, i) => sameSegment(seg, previousSegments[i]!))
+  ) {
+    throw new SegmentCorrectionError(
+      "SEGMENTS_UNCHANGED",
+      400,
+      `The segments are already on season ${input.toSeason} in ${baseline}`,
+    );
+  }
 
-    if (media.merged_into_media_id !== null) {
-      throw new SegmentCorrectionError(
-        "MEDIA_MERGED",
-        409,
-        `The association's media ${media.id} is merged into ${media.merged_into_media_id}`,
-      );
-    }
-    if (media.baseline === null) {
-      throw new SegmentCorrectionError(
-        "MEDIA_BASELINE_REQUIRED",
-        409,
-        "Media without a baseline cannot have segmented associations",
-      );
-    }
-    const baseline: BaselineSource = media.baseline;
-    const seasons = parseMediaSeasonsJson(media.seasons);
-    const target = seasons.find((s) => s.season === input.toSeason);
-    if (!target) {
-      const known = seasons.map((s) => s.season).join(", ") || "none";
-      throw new SegmentCorrectionError(
-        "SEASON_NOT_IN_MEDIA",
-        400,
-        `Season ${input.toSeason} is not in the media's ${baseline} season structure (seasons: ${known})`,
-      );
-    }
-
-    const previousSegments = await loadSegmentsInTx(trx, association.id);
-    const toMove = previousSegments.filter((seg) => seg.season === input.fromSeason);
-    if (toMove.length === 0) {
-      throw new SegmentCorrectionError(
-        "NO_SEGMENTS_ON_SEASON",
-        404,
-        `Association ${association.id} has no segments on season ${input.fromSeason}`,
-      );
-    }
-    if (range && toMove.length !== 1) {
-      throw new SegmentCorrectionError(
-        "EPISODE_RANGE_NEEDS_ONE_SEGMENT",
-        409,
-        `An episode range rewrites one segment; association ${association.id} has ${toMove.length} on season ${input.fromSeason}`,
-      );
-    }
-
-    const knownCount = target.episodeCount > 0 ? target.episodeCount : null;
-    const moved = toMove.map((current): NormalizedSegment => {
-      const seg: NormalizedSegment = range
-        ? {
-            ...current,
-            episodeStart: range.episodeStart,
-            episodeEnd: range.episodeEnd,
-            targetEpisodeStart: range.targetEpisodeStart ?? current.targetEpisodeStart,
-            nonLinear: false,
-          }
-        : current;
-      if (knownCount !== null && seg.episodeStart > knownCount) {
-        throw new SegmentCorrectionError(
-          "SEGMENT_OUTSIDE_SEASON",
-          409,
-          `Episode ${seg.episodeStart} is past the end of season ${input.toSeason} (${knownCount} episodes)`,
-        );
-      }
-      // Confident only when the whole run lies inside the episodes the catalog lists; an airing
-      // season that hasn't listed them all yet keeps the flag, so clients trust only the page.
-      // An open end (`episodeEnd === null`) runs past any known count, so it is never verified
-      // here and keeps the flag; otherwise episodes after the count would resolve as mapped.
-      const fits = knownCount !== null && seg.episodeEnd !== null && seg.episodeEnd <= knownCount;
-      return { ...seg, season: input.toSeason, baseline, needsReview: !fits };
-    });
-    const kept = previousSegments.filter((seg) => seg.season !== input.fromSeason);
-    const nextSegments = sortSegments([...kept, ...moved]);
-    if (
-      nextSegments.length === previousSegments.length &&
-      nextSegments.every((seg, i) => sameSegment(seg, previousSegments[i]!))
-    ) {
-      throw new SegmentCorrectionError(
-        "SEGMENTS_UNCHANGED",
-        400,
-        `The segments are already on season ${input.toSeason} in ${baseline}`,
-      );
-    }
-
-    // Exclusive scopes: a platform variant, or the catalog namespace on this media. Only overlaps
-    // the move introduces count: a merge can leave several entries on the same season, and each
-    // has to be movable on its own while the others still overlap there.
-    const siblings = association.variant_id
-      ? await loadActiveAssociationsWithSegments(trx, {
-          variantId: association.variant_id,
-          excludeAssociationId: association.id,
-        })
-      : await loadActiveAssociationsWithSegments(trx, {
-          mediaId: association.media_id,
-          catalogNamespace: association.namespace,
-          excludeAssociationId: association.id,
-        });
-    const hierarchical = getNamespaceCapabilities(association.namespace).allowHierarchicalScopes;
-    const others = [
-      { associationId: association.id, segments: kept },
-      ...(hierarchical ? [] : siblings.map((a) => ({ associationId: a.id, segments: a.segments }))),
-    ];
-    const overlaps: SegmentValidationError[] = [];
-    for (const [segmentIndex, seg] of moved.entries()) {
-      // Narrowing a segment in place adds no overlap: 年番1's open S1 E1.. bounded to E1–52 while a
-      // merged 年番2 still sits on E1–52 (#241) must stay possible, or neither could be fixed.
-      const before = toMove[segmentIndex]!;
-      const narrowed = segmentsWithin(seg, before);
-      for (const other of others) {
-        const hit = other.segments.find(
-          (o) => segmentsOverlap(seg, o) && !(narrowed && segmentsOverlap(before, o)),
-        );
-        if (!hit) continue;
-        overlaps.push({
-          code: "OVERLAPPING_VARIANT_SEGMENTS",
-          message: `Overlapping segments in season ${seg.season}: [${episodeRange(hit)}] of association ${other.associationId} overlaps [${episodeRange(seg)}]`,
-          associationId: association.id,
-          segmentIndex,
-        });
-      }
-    }
-    if (overlaps.length > 0) {
-      throw new SegmentCorrectionError("SEGMENT_OVERLAP", 409, overlaps[0]!.message, overlaps);
-    }
-    // Shared collections compare page ranges, which a move keeps; still refuse to make them invalid.
-    const sameCollection = await loadActiveAssociationsWithSegments(trx, {
-      collection: { namespace: association.namespace, nativeId: association.native_id },
-      excludeAssociationId: association.id,
-    });
-    const collectionCheck = (segments: NormalizedSegment[]) =>
-      validateSharedCollectionSegments([
-        ...sameCollection.map((a) => ({
-          mediaId: a.mediaId,
-          associationId: a.id,
-          segments: a.segments,
-        })),
-        { mediaId: association.media_id, associationId: association.id, segments },
-      ]);
-    const collectionAfter = collectionCheck(nextSegments);
-    if (!collectionAfter.valid && collectionCheck(previousSegments).valid) {
-      throw new SegmentCorrectionError(
-        "SEGMENT_OVERLAP",
-        409,
-        collectionAfter.errors[0]!.message,
-        collectionAfter.errors,
-      );
-    }
-
-    await trx.deleteFrom("segments").where("association_id", "=", association.id).execute();
-    await trx
-      .insertInto("segments")
-      .values(
-        nextSegments.map((seg) => ({
-          association_id: association.id,
-          season: seg.season,
-          episode_start: seg.episodeStart,
-          episode_end: seg.episodeEnd,
-          target_episode_start: seg.targetEpisodeStart,
-          baseline: seg.baseline,
-          non_linear: seg.nonLinear,
-          needs_review: seg.needsReview,
-          updated_at: now,
-        })),
-      )
-      .execute();
-
-    const latest = await trx
-      .selectFrom("association_revisions")
-      .select(["id", "revision_number", "status", "change_request_id", "restored_from_revision_id"])
-      .where("association_id", "=", association.id)
-      .orderBy("revision_number", "desc")
-      .limit(1)
-      .executeTakeFirst();
-    const revisionNumber = (latest?.revision_number ?? 0) + 1;
-    // A correction changes coordinates, not who approved the association: point at the approval
-    // revision that stands now, as a restore does, so revoking that change request still finds it.
-    const approvalRevisionId =
-      association.status === "confirmed" && latest?.status === "confirmed"
-        ? (latest.restored_from_revision_id ?? (latest.change_request_id ? latest.id : null))
-        : null;
-    const revision = await trx
-      .insertInto("association_revisions")
-      .values({
-        association_id: association.id,
-        revision_number: revisionNumber,
-        change_request_id: null,
-        restored_from_revision_id: approvalRevisionId,
-        variant_id: association.variant_id,
-        status: association.status,
-        segments: JSON.stringify(nextSegments),
-        actor_user_id: input.actorUserId,
-        reason,
+  // Exclusive scopes: a platform variant, or the catalog namespace on this media. Only overlaps
+  // the move introduces count: a merge can leave several entries on the same season, and each
+  // has to be movable on its own while the others still overlap there.
+  const siblings = association.variant_id
+    ? await loadActiveAssociationsWithSegments(trx, {
+        variantId: association.variant_id,
+        excludeAssociationId: association.id,
       })
-      .returning("id")
-      .executeTakeFirstOrThrow();
-    await trx
-      .updateTable("associations")
-      .set({ current_revision_id: revision.id, updated_at: now })
-      .where("id", "=", association.id)
-      .execute();
-
-    // The segments_needs_review alert asks for exactly this; close it once nothing is flagged.
-    let resolvedAlertCount = 0;
-    const stillFlagged = await trx
-      .selectFrom("segments")
-      .innerJoin("associations", "associations.id", "segments.association_id")
-      .select("segments.id")
-      .where("associations.media_id", "=", association.media_id)
-      .where("associations.status", "!=", "delisted")
-      .where("segments.needs_review", "=", true)
-      .limit(1)
-      .executeTakeFirst();
-    if (!stillFlagged) {
-      const resolved = await trx
-        .updateTable("review_alerts")
-        .set({ status: "resolved", resolved_at: now, resolved_by_user_id: input.actorUserId })
-        .where("media_id", "=", association.media_id)
-        .where("alert_type", "=", REVIEW_ALERT_TYPES.SEGMENTS_NEEDS_REVIEW)
-        .where("status", "=", "open")
-        .returning("id")
-        .execute();
-      resolvedAlertCount = resolved.length;
-    }
-
-    // The target season may be covered now; the season the segments left may not be (#228).
-    const namespaceGroup = getNamespaceGroup(association.namespace);
-    if (namespaceGroup === "catalog") {
-      await fulfillCoveredCatalogDemandsInTx(trx, { mediaId: association.media_id, now });
-    } else if (association.status === "confirmed") {
-      await fulfillCoveredDemandsForAssociationInTx(trx, {
+    : await loadActiveAssociationsWithSegments(trx, {
         mediaId: association.media_id,
-        namespace: association.namespace,
-        segments: moved,
-        now,
+        catalogNamespace: association.namespace,
+        excludeAssociationId: association.id,
+      });
+  const hierarchical = getNamespaceCapabilities(association.namespace).allowHierarchicalScopes;
+  const others = [
+    { associationId: association.id, segments: kept },
+    ...(hierarchical ? [] : siblings.map((a) => ({ associationId: a.id, segments: a.segments }))),
+  ];
+  const overlaps: SegmentValidationError[] = [];
+  for (const [segmentIndex, seg] of moved.entries()) {
+    // Narrowing a segment in place adds no overlap: 年番1's open S1 E1.. bounded to E1–52 while a
+    // merged 年番2 still sits on E1–52 (#241) must stay possible, or neither could be fixed.
+    const before = toMove[segmentIndex]!;
+    const narrowed = segmentsWithin(seg, before);
+    for (const other of others) {
+      const hit = other.segments.find(
+        (o) => segmentsOverlap(seg, o) && !(narrowed && segmentsOverlap(before, o)),
+      );
+      if (!hit) continue;
+      overlaps.push({
+        code: "OVERLAPPING_VARIANT_SEGMENTS",
+        message: `Overlapping segments in season ${seg.season}: [${episodeRange(hit)}] of association ${other.associationId} overlaps [${episodeRange(seg)}]`,
+        associationId: association.id,
+        segmentIndex,
       });
     }
-    await reopenDemandsAfterSegmentMoveInTx(trx, {
+  }
+  if (overlaps.length > 0) {
+    throw new SegmentCorrectionError("SEGMENT_OVERLAP", 409, overlaps[0]!.message, overlaps);
+  }
+  // Shared collections compare page ranges, which a move keeps; still refuse to make them invalid.
+  const sameCollection = await loadActiveAssociationsWithSegments(trx, {
+    collection: { namespace: association.namespace, nativeId: association.native_id },
+    excludeAssociationId: association.id,
+  });
+  const collectionCheck = (segments: NormalizedSegment[]) =>
+    validateSharedCollectionSegments([
+      ...sameCollection.map((a) => ({
+        mediaId: a.mediaId,
+        associationId: a.id,
+        segments: a.segments,
+      })),
+      { mediaId: association.media_id, associationId: association.id, segments },
+    ]);
+  const collectionAfter = collectionCheck(nextSegments);
+  if (!collectionAfter.valid && collectionCheck(previousSegments).valid) {
+    throw new SegmentCorrectionError(
+      "SEGMENT_OVERLAP",
+      409,
+      collectionAfter.errors[0]!.message,
+      collectionAfter.errors,
+    );
+  }
+
+  await trx.deleteFrom("segments").where("association_id", "=", association.id).execute();
+  await trx
+    .insertInto("segments")
+    .values(
+      nextSegments.map((seg) => ({
+        association_id: association.id,
+        season: seg.season,
+        episode_start: seg.episodeStart,
+        episode_end: seg.episodeEnd,
+        target_episode_start: seg.targetEpisodeStart,
+        baseline: seg.baseline,
+        non_linear: seg.nonLinear,
+        needs_review: seg.needsReview,
+        updated_at: now,
+      })),
+    )
+    .execute();
+
+  const latest = await trx
+    .selectFrom("association_revisions")
+    .select(["id", "revision_number", "status", "change_request_id", "restored_from_revision_id"])
+    .where("association_id", "=", association.id)
+    .orderBy("revision_number", "desc")
+    .limit(1)
+    .executeTakeFirst();
+  const revisionNumber = (latest?.revision_number ?? 0) + 1;
+  // A correction changes coordinates, not who approved the association: point at the approval
+  // revision that stands now, as a restore does, so revoking that change request still finds it.
+  const approvalRevisionId =
+    association.status === "confirmed" && latest?.status === "confirmed"
+      ? (latest.restored_from_revision_id ?? (latest.change_request_id ? latest.id : null))
+      : null;
+  const revision = await trx
+    .insertInto("association_revisions")
+    .values({
+      association_id: association.id,
+      revision_number: revisionNumber,
+      change_request_id: null,
+      restored_from_revision_id: approvalRevisionId,
+      variant_id: association.variant_id,
+      status: association.status,
+      segments: JSON.stringify(nextSegments),
+      actor_user_id: input.actorUserId,
+      reason,
+    })
+    .returning("id")
+    .executeTakeFirstOrThrow();
+  await trx
+    .updateTable("associations")
+    .set({ current_revision_id: revision.id, updated_at: now })
+    .where("id", "=", association.id)
+    .execute();
+
+  // The segments_needs_review alert asks for exactly this; close it once nothing is flagged.
+  let resolvedAlertCount = 0;
+  const stillFlagged = await trx
+    .selectFrom("segments")
+    .innerJoin("associations", "associations.id", "segments.association_id")
+    .select("segments.id")
+    .where("associations.media_id", "=", association.media_id)
+    .where("associations.status", "!=", "delisted")
+    .where("segments.needs_review", "=", true)
+    .limit(1)
+    .executeTakeFirst();
+  if (!stillFlagged) {
+    const resolved = await trx
+      .updateTable("review_alerts")
+      .set({ status: "resolved", resolved_at: now, resolved_by_user_id: input.actorUserId })
+      .where("media_id", "=", association.media_id)
+      .where("alert_type", "=", REVIEW_ALERT_TYPES.SEGMENTS_NEEDS_REVIEW)
+      .where("status", "=", "open")
+      .returning("id")
+      .execute();
+    resolvedAlertCount = resolved.length;
+  }
+
+  // The target season may be covered now; the season the segments left may not be (#228).
+  const namespaceGroup = getNamespaceGroup(association.namespace);
+  if (namespaceGroup === "catalog") {
+    await fulfillCoveredCatalogDemandsInTx(trx, { mediaId: association.media_id, now });
+  } else if (association.status === "confirmed") {
+    await fulfillCoveredDemandsForAssociationInTx(trx, {
       mediaId: association.media_id,
-      seasons: [input.fromSeason],
-      namespaceGroup,
+      namespace: association.namespace,
+      segments: moved,
       now,
     });
-    // A confirmed Douban subject's platform list also counts toward platform coverage (#130): the
-    // season it moved to now wants those platforms too, and the season it left no longer does (#232).
-    if (association.namespace === "douban" && association.status === "confirmed") {
-      await reopenDemandsAfterSegmentMoveInTx(trx, {
-        mediaId: association.media_id,
-        seasons: [input.fromSeason, input.toSeason],
-        namespaceGroup: "platform",
-        now,
-      });
-      await fulfillCoveredGroupDemandsInTx(trx, {
-        mediaId: association.media_id,
-        namespaceGroup: "platform",
-        now,
-      });
-    }
-
-    return {
-      associationId: association.id,
-      mediaId: association.media_id,
-      revisionId: revision.id,
-      revisionNumber,
-      baseline,
-      movedSegmentCount: moved.length,
-      previousSegments,
-      segments: nextSegments,
-      resolvedAlertCount,
-    };
+  }
+  await reopenDemandsAfterSegmentMoveInTx(trx, {
+    mediaId: association.media_id,
+    seasons: [input.fromSeason],
+    namespaceGroup,
+    now,
   });
+  // A confirmed Douban subject's platform list also counts toward platform coverage (#130): the
+  // season it moved to now wants those platforms too, and the season it left no longer does (#232).
+  if (association.namespace === "douban" && association.status === "confirmed") {
+    await reopenDemandsAfterSegmentMoveInTx(trx, {
+      mediaId: association.media_id,
+      seasons: [input.fromSeason, input.toSeason],
+      namespaceGroup: "platform",
+      now,
+    });
+    await fulfillCoveredGroupDemandsInTx(trx, {
+      mediaId: association.media_id,
+      namespaceGroup: "platform",
+      now,
+    });
+  }
+
+  return {
+    associationId: association.id,
+    mediaId: association.media_id,
+    revisionId: revision.id,
+    revisionNumber,
+    baseline,
+    movedSegmentCount: moved.length,
+    previousSegments,
+    segments: nextSegments,
+    resolvedAlertCount,
+  };
 }
