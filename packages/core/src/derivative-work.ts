@@ -5,6 +5,7 @@
  * enough to call them the feature (#241).
  */
 import type { CollectionInfo, FeatureEpisode } from "./adapters/types.ts";
+import { isBroadcastLabel } from "./adapters/variety.ts";
 
 /**
  * Words that name a derivative work in a collection or episode title. A marker the catalog's own
@@ -27,6 +28,21 @@ const DERIVATIVE_MARKERS: readonly string[] = [
   "reaction",
 ];
 
+/**
+ * Words that name an extra cut of a variety show (纯享版: the acts alone, 加更, 精编 …) in a catalog
+ * title. Such a cut has a catalog entry of its own, numbered by act or by cut rather than by
+ * broadcast, so the show's regular broadcast is not its feature (#327).
+ */
+const EXTRA_CUT_MARKERS: readonly string[] = [
+  "纯享",
+  "純享",
+  "加更",
+  "精编",
+  "精編",
+  "加长版",
+  "加長版",
+];
+
 /** Below this share of a catalog episode's runtime, a collection's episodes are not the feature. */
 const SHORT_DURATION_RATIO = 0.4;
 /** Catalog runtimes under this are short-form shows already: durations say nothing then. */
@@ -38,7 +54,11 @@ function markersIn(text: string): string[] {
 }
 
 export interface DerivativeWorkSignal {
-  code: "derivative_work_title" | "derivative_work_episodes" | "episode_duration_too_short";
+  code:
+    | "derivative_work_title"
+    | "derivative_work_episodes"
+    | "catalog_extra_cut"
+    | "episode_duration_too_short";
   detail: string;
 }
 
@@ -47,6 +67,12 @@ export interface DerivativeWorkSignal {
  * or null. Checked in this order:
  * - its title, original title or an alias carries a derivative marker the catalog titles don't;
  * - most of its feature episodes' titles carry one (a plain collection title over 解说 entries);
+ * - the other way round, a catalog title names an extra cut (「一年一度喜剧大赛·纯享版」) that
+ *   neither the collection's titles nor most of its episode titles name, while most of its
+ *   episodes are broadcast parts (第N期上, 第N期下): the show's regular broadcast, not the cut
+ *   (#327). A collection of the cut itself (纯享 in its title, or entries that are single acts)
+ *   passes. With `positions`, only the entries mapped count, as below: a plain-titled collection
+ *   may file 纯享版 entries after its broadcasts;
  * - `catalogRuntimeSeconds` is known and its feature episodes' median duration is well under it.
  *   With `positions` (the 1-based collection positions a submission maps), only the entries
  *   at those positions count: a Youku variety collection files 「入坑必刷版」「会员版」 cuts between
@@ -93,6 +119,10 @@ export function derivativeWorkSignal(
     const ep = collection.featureEpisodes[position - 1];
     return ep ? [ep] : [];
   });
+
+  const extraCut = extraCutSignal(catalogTitles, collection, mapped);
+  if (extraCut) return extraCut;
+
   // The mapped entries are the submission itself: one is enough to judge, as a single 速看版
   // mapped to a full episode is as wrong as twelve.
   const median =
@@ -112,6 +142,45 @@ export function derivativeWorkSignal(
     };
   }
   return null;
+}
+
+function extraCutMarkersIn(text: string): string[] {
+  return EXTRA_CUT_MARKERS.filter((marker) => text.includes(marker));
+}
+
+/**
+ * A regular broadcast collection mapped onto a catalog entry for an extra cut of the show (#327).
+ * The entries judged are `mapped` (those at the positions a linear mapping names) when there are
+ * any, as a plain-titled collection may file the cut after its broadcasts; otherwise every entry.
+ */
+function extraCutSignal(
+  catalogTitles: ReadonlyArray<string | null | undefined>,
+  collection: Pick<CollectionInfo, "title" | "originalTitle" | "aliases" | "featureEpisodes">,
+  mapped: readonly FeatureEpisode[],
+): DerivativeWorkSignal | null {
+  const catalogTitle = catalogTitles.find(
+    (title): title is string => typeof title === "string" && extraCutMarkersIn(title).length > 0,
+  );
+  if (catalogTitle === undefined) return null;
+  const collectionTitles = [
+    collection.title,
+    collection.originalTitle ?? null,
+    ...(collection.aliases ?? []),
+  ];
+  if (collectionTitles.some((t) => typeof t === "string" && extraCutMarkersIn(t).length > 0)) {
+    return null;
+  }
+  const episodes = mapped.length > 0 ? mapped : collection.featureEpisodes;
+  const scope = mapped.length > 0 ? "mapped episode titles" : "episode titles";
+  const labels = (ep: FeatureEpisode) =>
+    [ep.title, ep.longTitle].filter((l): l is string => typeof l === "string" && l.length > 0);
+  const marked = episodes.filter((ep) => labels(ep).some((l) => extraCutMarkersIn(l).length > 0));
+  const broadcast = episodes.filter((ep) => labels(ep).some(isBroadcastLabel));
+  if (marked.length * 2 >= episodes.length || broadcast.length * 2 <= episodes.length) return null;
+  return {
+    code: "catalog_extra_cut",
+    detail: `「${catalogTitle}」 has ${extraCutMarkersIn(catalogTitle).join("、")}; 「${collection.title}」 does not, and ${broadcast.length} of ${episodes.length} ${scope} are broadcast parts`,
+  };
 }
 
 /** Median of the known durations, or null when fewer than `minKnown` (three) are known. */

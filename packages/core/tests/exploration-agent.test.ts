@@ -1040,6 +1040,71 @@ describe("season coverage of halves on a catalog without an episode list (#305)"
     expect(coverage(12, 2020, thirds)).toBeNull();
     expect(coverage(24, 2020, thirds)).toBe("season_finale_unverified");
   });
+
+  // #330: Mango TV 559304 森林进化论 (Douban 36406437, 12 集) as the platform lists it: some rounds
+  // in halves, the others whole, then 森林收官茶话会. 11 rounds and the finale make 12.
+  const forest = indexed(
+    (
+      [
+        ["森林之战 第一场（上）", 3831, "2023-07-14"],
+        ["森林之战 第一场（下）", 4115, "2023-07-14"],
+        ["猫鼠大战 第一场", 7814, "2023-07-24"],
+        ["领地之争 第一场", 7735, "2023-08-01"],
+        ["决战农场 第一场", 5287, "2023-08-07"],
+        ["森林之战 第二场", 8019, "2023-08-14"],
+        ["猫鼠游戏 第二场", 7816, "2023-08-21"],
+        ["领地之争 第二场", 7280, "2023-08-28"],
+        ["森林之战 第三场", 8959, "2023-09-05"],
+        ["决战农场 第二场", 5346, "2023-09-11"],
+        ["森林之战 第四场（上）", 4933, "2023-09-18"],
+        ["森林之战 第四场（下）", 6775, "2023-09-18"],
+        ["森林之战 第五场（上）", 5375, "2023-09-26"],
+        ["森林之战 第五场（下）", 6400, "2023-09-26"],
+        ["森林收官茶话会", 5813, "2023-10-01"],
+      ] as const
+    ).map(([longTitle, durationSeconds, airDate], i) => ({
+      title: String(i + 1),
+      longTitle,
+      durationSeconds,
+      airDate,
+    })),
+  );
+
+  test("森林进化论, whole rounds among split ones, reaches the finale (#330)", () => {
+    expect(coverage(12, 2023, forest, "森林进化论")).toBeNull();
+  });
+
+  test("whole rounds still need every installment, the count, the year and a broadcast cut", () => {
+    // Stopping after the eighth round, with no 收官 entry.
+    expect(coverage(12, 2023, indexed(forest.slice(0, 9)), "森林进化论")).toBe(
+      "season_finale_unverified",
+    );
+    // Cut inside the last split round.
+    expect(coverage(12, 2023, indexed(forest.slice(0, 13)), "森林进化论")).toBe(
+      "season_finale_unverified",
+    );
+    for (const count of [11, 13, 24]) {
+      expect(coverage(count, 2023, forest, "森林进化论")).toBe("season_finale_unverified");
+    }
+    expect(coverage(12, 2024, forest, "森林进化论")).toBe("season_finale_unverified");
+    expect(coverage(12, 2023, forest, "森林进化论 纯享版")).toBe("season_finale_unverified");
+    const extras = indexed(forest.map((ep) => ({ ...ep, longTitle: `加更：${ep.longTitle}` })));
+    expect(coverage(12, 2023, extras, "森林进化论")).toBe("season_finale_unverified");
+  });
+
+  test("a whole entry is no installment when its length is unknown or under a half, or inside one", () => {
+    const at = (index: number, change: Partial<(typeof forest)[number]>) =>
+      indexed(forest.map((ep) => (ep.index === index ? { ...ep, ...change } : ep)));
+    expect(coverage(12, 2023, at(3, { durationSeconds: undefined }), "森林进化论")).toBe(
+      "season_finale_unverified",
+    );
+    expect(coverage(12, 2023, at(3, { durationSeconds: 3000 }), "森林进化论")).toBe(
+      "season_finale_unverified",
+    );
+    // A whole entry between an 上 and its 下.
+    const inside = indexed([forest[0]!, forest[2]!, forest[1]!, ...forest.slice(3)]);
+    expect(coverage(12, 2023, inside, "森林进化论")).toBe("season_finale_unverified");
+  });
 });
 
 // #269: media counted in Douban's numbering that later confirmed a TMDB ID. The review sees the

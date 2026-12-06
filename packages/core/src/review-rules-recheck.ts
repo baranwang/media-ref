@@ -41,8 +41,10 @@ export const REVIEW_RULES_RECHECK_JOB_TYPE = "review_rules_recheck";
  * review agent's code-enforced rules tighten in a way `recheckSignal` can judge, so every confirmed
  * platform association is checked once more.
  * - 1: derivative works, by title, episode titles or episode runtime against TMDB's (#241, #290).
+ * - 2: a show's regular broadcast (第N期上/下) on the catalog entry of an extra cut such as its
+ *   纯享版 (#327).
  */
-export const REVIEW_RULES_VERSION = 1;
+export const REVIEW_RULES_VERSION = 2;
 
 /** Associations queued per sweep. */
 export const REVIEW_RULES_RECHECK_BATCH_SIZE = 25;

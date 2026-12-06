@@ -170,3 +170,88 @@ describe("derivativeWorkSignal (#241)", () => {
     expect(catalogRuntimeSeconds([{ runtimeMinutes: 20 }])).toBeNull();
   });
 });
+
+// #327: iQIYI 6398576155021701 「一年一度喜剧大赛第1季」, the regular broadcast in 27 parts, approved
+// onto TMDB tv:214796 「一年一度喜剧大赛·纯享版」, whose first season is 73 single acts.
+describe("a regular broadcast on an extra cut's catalog entry (#327)", () => {
+  const parts = [
+    "第1期上(一)",
+    "第1期上(二)",
+    "第1期下",
+    ...Array.from({ length: 10 }, (_, i) => [`第${i + 2}期上`, `第${i + 2}期下`]).flat(),
+    "第12期上(一)",
+    "第12期上(二)",
+    "第12期上(三)",
+    "第12期下",
+  ];
+  const broadcast = {
+    title: "一年一度喜剧大赛第1季",
+    featureEpisodes: parts.map((title, i) => ({
+      index: i + 1,
+      title,
+      longTitle: `${title} 黄渤于和伟爆笑互坑`,
+    })),
+  };
+  const pure = ["一年一度喜剧大赛·纯享版"];
+  const regular = ["一年一度喜剧大赛"];
+
+  test("the regular broadcast is not the 纯享版", () => {
+    expect(parts).toHaveLength(27);
+    expect(derivativeWorkSignal(pure, broadcast)).toMatchObject({
+      code: "catalog_extra_cut",
+      detail:
+        "「一年一度喜剧大赛·纯享版」 has 纯享; 「一年一度喜剧大赛第1季」 does not, and 27 of 27 episode titles are broadcast parts",
+    });
+    // Linear or not, and whatever the runtimes.
+    expect(derivativeWorkSignal(pure, broadcast, 45 * 60, [1, 2, 3])).toMatchObject({
+      code: "catalog_extra_cut",
+    });
+    // A marker in a catalog alias counts too.
+    expect(
+      derivativeWorkSignal(["一年一度喜剧大赛", "一年一度喜剧大赛 加更版"], broadcast),
+    ).toMatchObject({ code: "catalog_extra_cut" });
+  });
+
+  test("the regular broadcast on the regular show passes", () => {
+    expect(derivativeWorkSignal(regular, broadcast)).toBeNull();
+  });
+
+  test("the 纯享 cut itself on the 纯享版 passes", () => {
+    // Its title names the cut, even over broadcast-labelled entries.
+    expect(
+      derivativeWorkSignal(pure, { ...broadcast, title: "一年一度喜剧大赛 纯享版" }),
+    ).toBeNull();
+    // Single acts under a plain title.
+    const acts = ["《父亲的葬礼》", "《时间都去哪儿了》", "《偷感情的人》", "《一路向北》"];
+    expect(
+      derivativeWorkSignal(pure, {
+        title: "一年一度喜剧大赛",
+        featureEpisodes: acts.map((title, i) => ({ index: i + 1, title })),
+      }),
+    ).toBeNull();
+    // Six broadcasts then two 纯享版 entries under a plain title: a linear mapping of the two is the
+    // cut; the broadcasts mapped, or the whole collection, are not.
+    const mixed = {
+      title: "一年一度喜剧大赛",
+      featureEpisodes: [
+        ...Array.from({ length: 6 }, (_, i) => `第${i + 1}期`),
+        "第1期 纯享版",
+        "第2期 纯享版",
+      ].map((title, i) => ({ index: i + 1, title })),
+    };
+    expect(derivativeWorkSignal(pure, mixed, null, [7, 8])).toBeNull();
+    expect(derivativeWorkSignal(pure, mixed, null, [1, 2])).toMatchObject({
+      code: "catalog_extra_cut",
+      detail:
+        "「一年一度喜剧大赛·纯享版」 has 纯享; 「一年一度喜剧大赛」 does not, and 2 of 2 mapped episode titles are broadcast parts",
+    });
+    expect(derivativeWorkSignal(pure, mixed)).toMatchObject({ code: "catalog_extra_cut" });
+    // Broadcast parts that are 纯享 cuts themselves.
+    expect(
+      derivativeWorkSignal(pure, {
+        title: "一年一度喜剧大赛第1季",
+        featureEpisodes: parts.map((title, i) => ({ index: i + 1, title: `${title} 纯享版` })),
+      }),
+    ).toBeNull();
+  });
+});
