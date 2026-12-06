@@ -344,8 +344,13 @@ async function invokeOpenAiCompatible(
   /** Names the transport in errors. */
   label: string,
 ): Promise<ModelInvocationResponse> {
+  // magpie echoes the requested group in each chunk's `model`; the routed model is only in this header.
+  let routedModel: string | undefined;
   const message = await streamOpenAiCompletions(model, toPiContext(request, model), {
     ...streamOptions,
+    onResponse: (response) => {
+      routedModel = response.headers["x-magpie-model"]?.trim() || undefined;
+    },
     ...(request.webSearch
       ? {
           onPayload: (payload: unknown) => ({
@@ -377,7 +382,7 @@ async function invokeOpenAiCompatible(
     content: text || null,
     text: text || null,
     toolCalls,
-    model: message.responseModel ?? model.id,
+    model: routedModel ?? message.responseModel ?? model.id,
     provider,
     finishReason: FINISH_REASONS[message.stopReason] ?? "unknown",
     usage: {
