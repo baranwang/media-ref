@@ -100,10 +100,57 @@ function bilibiliSeason(url: string, id: number, title: string, count: number, m
   });
 }
 
+/** A variety season whose episodes carry `label(i)` as their long title (#327). */
+function bilibiliVariety(url: string, id: number, title: string, labels: readonly string[]) {
+  return jsonResponse(url, {
+    code: 0,
+    message: "success",
+    result: {
+      season_id: id,
+      title,
+      type: 4,
+      ...premieredOn("2021-10-15 20:00:00"),
+      episodes: labels.map((label, i) => ({
+        id: id * 1000 + i,
+        title: String(i + 1),
+        long_title: label,
+        badge: "",
+        badge_type: 0,
+        section_type: 0,
+        duration: 2_700_000,
+      })),
+    },
+  });
+}
+
+/** 一年一度喜剧大赛第1季 as iQIYI files it: 27 broadcast parts, 第1期上(一) … 第12期下. */
+const COMEDY_BROADCAST = [
+  "第1期上(一)",
+  "第1期上(二)",
+  "第1期下",
+  ...Array.from({ length: 10 }, (_, i) => [`第${i + 2}期上`, `第${i + 2}期下`]).flat(),
+  "第12期上(一)",
+  "第12期上(二)",
+  "第12期上(三)",
+  "第12期下",
+];
+
 let transient = true;
 
 function httpStub(request: ExternalHttpRequest): ExternalHttpResponse {
   const url = request.url;
+  if (url.includes("season_id=45972") || url.includes("season_id=45974")) {
+    const id = url.includes("season_id=45972") ? 45972 : 45974;
+    return bilibiliVariety(url, id, "一年一度喜剧大赛第1季", COMEDY_BROADCAST);
+  }
+  if (url.includes("season_id=45973")) {
+    return bilibiliVariety(url, 45973, "一年一度喜剧大赛 纯享版", [
+      "《父亲的葬礼》",
+      "《时间都去哪儿了》",
+      "《偷感情的人》",
+      "《一路向北》",
+    ]);
+  }
   if (request.namespace === "youku" && url.startsWith("https://openapi.youku.com/v2/")) {
     return youkuOpenApi(url);
   }
@@ -620,5 +667,130 @@ describe("review rules re-check of confirmed associations (#296)", () => {
       .where("job_type", "=", REVIEW_RULES_RECHECK_JOB_TYPE)
       .executeTakeFirstOrThrow();
     expect(job.result).toMatchObject({ outcome: "still_valid" });
+  });
+
+  test("takes down a regular broadcast confirmed on the show's 纯享版 (#327)", async () => {
+    const testDb: TestDbHandle = await createTestDb();
+    handles.push(testDb);
+    const db = testDb.writeDb;
+    transient = false;
+    const now = new Date("2026-12-07T00:07:00.000Z");
+
+    const addPage = async (mediaTitle: string, nativeId: string, episodeCount: number) => {
+      const mediaId = (
+        await db
+          .insertInto("media")
+          .values({
+            type: "tv",
+            title: mediaTitle,
+            year: 2021,
+            baseline: "douban",
+            seasons: JSON.stringify([{ season: 1, episodeCount }]),
+          })
+          .returning("id")
+          .executeTakeFirstOrThrow()
+      ).id;
+      const variant = await db
+        .insertInto("variants")
+        .values({ media_id: mediaId, platform: "bilibili", description: nativeId })
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      const association = await db
+        .insertInto("associations")
+        .values({
+          media_id: mediaId,
+          namespace: "bilibili",
+          native_id: nativeId,
+          variant_id: variant.id,
+          status: "confirmed",
+        })
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      const segment = {
+        season: 1,
+        episodeStart: 1,
+        episodeEnd: null,
+        targetEpisodeStart: 1,
+        baseline: "douban" as const,
+        nonLinear: false,
+        needsReview: false,
+      };
+      await db
+        .insertInto("segments")
+        .values({
+          association_id: association.id,
+          season: 1,
+          episode_start: 1,
+          episode_end: null,
+          target_episode_start: 1,
+          baseline: "douban",
+        })
+        .execute();
+      const revision = await db
+        .insertInto("association_revisions")
+        .values({
+          association_id: association.id,
+          revision_number: 1,
+          variant_id: variant.id,
+          status: "confirmed",
+          segments: JSON.stringify([segment]),
+        })
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      await db
+        .updateTable("associations")
+        .set({ current_revision_id: revision.id })
+        .where("id", "=", association.id)
+        .execute();
+      return association.id;
+    };
+    // The regular broadcast on the 纯享版's media, the 纯享 cut itself there, and the regular
+    // broadcast on the regular show.
+    const wrong = await addPage("一年一度喜剧大赛·纯享版", "ss45972", 73);
+    const pure = await addPage("一年一度喜剧大赛·纯享版", "ss45973", 73);
+    const regular = await addPage("一年一度喜剧大赛", "ss45974", 12);
+
+    const emitted: JobQueueMessage[] = [];
+    const worker = createBackgroundWorker({
+      db,
+      outbound: createFakeOutboundClient({ fetchExternal: httpStub }),
+      queue: {
+        async send(message) {
+          emitted.push(message);
+        },
+      },
+      config: {
+        enableDailyTmdbSync: false,
+        enableExplorationScheduling: false,
+        defaultRetryDelayMs: 0,
+        tmdb: { accessToken: "test-tmdb-token" },
+      },
+      now: () => now,
+    });
+    await worker.scheduled(scheduledAt(now));
+    const rechecks = emitted.filter((m) => m.jobType === REVIEW_RULES_RECHECK_JOB_TYPE);
+    expect(rechecks).toHaveLength(3);
+    await worker.queue(queueBatch(rechecks, now));
+
+    const statuses = new Map(
+      (await db.selectFrom("associations").select(["id", "status"]).execute()).map((r) => [
+        r.id,
+        r.status,
+      ]),
+    );
+    expect(statuses.get(wrong)).toBe("delisted");
+    expect(statuses.get(pure)).toBe("confirmed");
+    expect(statuses.get(regular)).toBe("confirmed");
+    const revision = await db
+      .selectFrom("association_revisions")
+      .select("reason")
+      .where("association_id", "=", wrong)
+      .where("status", "=", "delisted")
+      .executeTakeFirstOrThrow();
+    expect(revision.reason).toMatch(
+      new RegExp(
+        `^${DELISTED_BY_REVIEW_RULES_REASON}: catalog_extra_cut: 「一年一度喜剧大赛·纯享版」`,
+      ),
+    );
   });
 });

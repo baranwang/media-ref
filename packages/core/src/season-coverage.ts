@@ -415,9 +415,14 @@ type InstallmentEntry = { episode: FeatureEpisode; installment: EpisodeInstallme
  * The installments of a collection whose episodes are split into halves without installment
  * numbers ("第1集：标题（上）", "标题 下", Tencent's 第1集…第12集 numbering the halves on; #305):
  * an 上 opens the next installment and the 中 and 下 right after it, named alike, belong to it.
- * Null when the halves do not pair up (a 下 with no 上, an 上 whose 下 is missing before the next
- * one) or an unsplit episode sits among them: only a clip well under half a split episode's length
- * (Tencent's 人物志) is left out, so an extra unsplit episode is never ignored.
+ * An unsplit episode between installments at least as long as the shortest half is an installment
+ * of its own: Mango TV splits only some of 森林进化论's rounds, so 「猫鼠大战 第一场」 airs whole
+ * between 「森林之战 第一场（上）（下）」 and the next (#330). Installments are counted by order, as
+ * such labels number each format's rounds apart (森林之战 第一~五场, 猫鼠 第一~二场). A clip well
+ * under half a split episode's length (Tencent's 人物志) is left out. Null when the halves do not
+ * pair up (a 下 with no 上, an 上 whose 下 is missing before the next one, an unsplit episode
+ * between them), or an unsplit episode is of unknown length or shorter than a half yet not a clip,
+ * so an episode that may be an extra is never ignored or counted.
  */
 function splitInstallments(episodes: readonly FeatureEpisode[]): InstallmentEntry[] | null {
   const halves = episodes.map((episode) => ({ episode, half: episodeHalf(episode) }));
@@ -432,8 +437,12 @@ function splitInstallments(episodes: readonly FeatureEpisode[]): InstallmentEntr
     if (half === null) {
       if (isVarietyExtraEpisode(episode)) continue;
       const { durationSeconds } = episode;
-      if (shortest !== null && durationSeconds && durationSeconds * 2 < shortest) continue;
-      return null;
+      if (shortest === null || !durationSeconds) return null;
+      if (durationSeconds * 2 < shortest) continue;
+      if (open !== null || durationSeconds < shortest) return null;
+      number++;
+      entries.push({ episode, installment: { number, half: "", part: null, arc: null } });
+      continue;
     }
     if (half.half === "上") {
       if (open !== null) return null;
@@ -452,7 +461,8 @@ function splitInstallments(episodes: readonly FeatureEpisode[]): InstallmentEntr
  * Whether a collection reaches the finale of a season whose catalog lists no episodes (Douban,
  * Bangumi), where the episode count is all that says where the season ends (#259), or whose listed
  * episode titles do not name the installments (TMDB's 第一回 …, a closing 特辑; #269). Its broadcast
- * installments (第N期, N案 on detective shows, or halves 上/下 paired up; #305) must be exactly
+ * installments (第N期, N案 on detective shows, or halves 上/下 paired up among whole episodes;
+ * #305, #330) must be exactly
  * 1..K, so a collection that stops partway or runs past the count does not reach it, and the first
  * one must have aired in the season's year, so another season of the same length does not either.
  * The count is K, with the last installment whole by its part labels or followed by an entry
