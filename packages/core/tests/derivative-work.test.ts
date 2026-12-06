@@ -229,6 +229,23 @@ describe("a regular broadcast on an extra cut's catalog entry (#327)", () => {
         featureEpisodes: acts.map((title, i) => ({ index: i + 1, title })),
       }),
     ).toBeNull();
+    // Six broadcasts then two 纯享版 entries under a plain title: a linear mapping of the two is the
+    // cut; the broadcasts mapped, or the whole collection, are not.
+    const mixed = {
+      title: "一年一度喜剧大赛",
+      featureEpisodes: [
+        ...Array.from({ length: 6 }, (_, i) => `第${i + 1}期`),
+        "第1期 纯享版",
+        "第2期 纯享版",
+      ].map((title, i) => ({ index: i + 1, title })),
+    };
+    expect(derivativeWorkSignal(pure, mixed, null, [7, 8])).toBeNull();
+    expect(derivativeWorkSignal(pure, mixed, null, [1, 2])).toMatchObject({
+      code: "catalog_extra_cut",
+      detail:
+        "「一年一度喜剧大赛·纯享版」 has 纯享; 「一年一度喜剧大赛」 does not, and 2 of 2 mapped episode titles are broadcast parts",
+    });
+    expect(derivativeWorkSignal(pure, mixed)).toMatchObject({ code: "catalog_extra_cut" });
     // Broadcast parts that are 纯享 cuts themselves.
     expect(
       derivativeWorkSignal(pure, {
