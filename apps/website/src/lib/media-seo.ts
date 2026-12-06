@@ -46,8 +46,15 @@ export function mediaSeo(media: MediaItem) {
     ...(!isMovie && media.seasons.length ? { numberOfSeasons: media.seasons.length } : {}),
   };
 
+  // A landscape backdrop fills the large share card; a poster only suits the small one.
+  const absolute = (src: string | null) => (src?.startsWith("/") ? `${SITE_URL}${src}` : src);
+  const backdrop = absolute(media.backdropUrl);
+  const image = backdrop ?? absolute(media.posterUrl);
+
   return {
     url,
+    image,
+    twitterCard: backdrop ? "summary_large_image" : "summary",
     description,
     ogType: isMovie ? "video.movie" : "video.tv_show",
     // `<` escaped so a title can never close the script tag.
