@@ -343,16 +343,25 @@ const REVIEWED_CONFLICT_FIELDS: Readonly<Record<string, readonly string[]>> = {
 };
 
 /**
- * The movie catalog with the film's TMDB runtime, which the media snapshot does not keep: the gate
- * reads a tv collection against it as the film in a genre or series channel (#289, #304). A failed
- * fetch adds nothing, and the gate keeps the plain media_type_mismatch where it needs the runtime.
+ * The movie catalog with the film's runtime, which the media snapshot does not keep: the gate reads
+ * a tv collection against it as the film in a genre or series channel (#289, #304). A TMDB catalog
+ * fetches it; another takes the runtime the approving evidence recorded from the media's 豆瓣 or
+ * Bangumi entry (#328), even when the media's baseline is another catalog (豆瓣 listing an IMDb ID
+ * makes IMDb the baseline). A failed fetch or no record adds nothing, and the gate keeps the plain
+ * media_type_mismatch where it needs the runtime.
  */
 async function withMovieRuntime(
+  db: Db,
   gateway: TmdbGateway,
   catalog: CatalogEvidence,
+  association: { media_id: string; current_revision_id: string | null },
 ): Promise<CatalogEvidence> {
+  if (typeof catalog.runtimeMinutes === "number") return catalog;
   const tmdbId = catalog.namespace === "tmdb" && catalog.canonicalId.match(/^movie:(\d+)$/)?.[1];
-  if (!tmdbId || typeof catalog.runtimeMinutes === "number") return catalog;
+  if (!tmdbId) {
+    const recorded = await recordedCatalogRuntime(db, catalog, association);
+    return recorded !== null ? { ...catalog, runtimeMinutes: recorded } : catalog;
+  }
   try {
     const runtimeMinutes = (await gateway.fetchMediaSnapshotAndExternalIds("movie", tmdbId))
       ?.runtimeMinutes;
@@ -365,9 +374,43 @@ async function withMovieRuntime(
 }
 
 /**
- * The Step 1 conflict codes the review agent approved the association's current revision over,
- * whose collection fields still read as they did then; empty when the revision came another way.
+ * The film runtime the association's current revision recorded from its catalog, when that catalog
+ * entry is this media's: the catalog the media is checked against, or one of its confirmed 豆瓣 or
+ * Bangumi entries. The baseline is chosen apart from the catalog the evidence came from.
  */
+async function recordedCatalogRuntime(
+  db: Db,
+  catalog: CatalogEvidence,
+  association: { media_id: string; current_revision_id: string | null },
+): Promise<number | null> {
+  if (!association.current_revision_id) return null;
+  const row = await db
+    .selectFrom("association_revisions")
+    .innerJoin("change_requests", "change_requests.id", "association_revisions.change_request_id")
+    .select("change_requests.evidence")
+    .where("association_revisions.id", "=", association.current_revision_id)
+    .executeTakeFirst();
+  if (!row) return null;
+  const recorded = parseJsonObject(row.evidence).catalog as
+    | { namespace?: unknown; canonicalId?: unknown; runtimeMinutes?: unknown }
+    | undefined;
+  const minutes = recorded?.runtimeMinutes;
+  if (typeof minutes !== "number" || minutes <= 0) return null;
+  const { namespace, canonicalId } = recorded ?? {};
+  if (typeof namespace !== "string" || typeof canonicalId !== "string") return null;
+  if (namespace === catalog.namespace && canonicalId === catalog.canonicalId) return minutes;
+  if (namespace !== "douban" && namespace !== "bangumi") return null;
+  const entry = await db
+    .selectFrom("associations")
+    .select("id")
+    .where("media_id", "=", association.media_id)
+    .where("namespace", "=", namespace)
+    .where("native_id", "=", canonicalId)
+    .where("status", "=", "confirmed")
+    .executeTakeFirst();
+  return entry ? minutes : null;
+}
+
 async function reviewedConflictCodes(
   db: Db,
   revisionId: string | null,
@@ -1091,8 +1134,10 @@ export function createInvalidationRecheckJobHandler(
           )
         : collectionResult.info.mediaType === "tv" && catalogEvidence.mediaType === "movie"
           ? await withMovieRuntime(
+              ctx.db,
               options.tmdbGateway ?? createTmdbGateway(ctx.outbound, options.tmdbConfig),
               catalogEvidence,
+              association,
             )
           : catalogEvidence;
     const rerun = evaluateEvidenceGateStep1(gateCatalog, collectionResult.info, { segments });

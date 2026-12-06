@@ -2280,9 +2280,13 @@ async function correctionBlocker(
     step1,
   });
   const misfit = positionMisfit(segments, collection, catalog.seasons, fetched.lastAired);
+  // A season whose count the catalog has not recorded (豆瓣 0) cannot bound an open end, but a
+  // correction that ends every linear segment on the platform's own entries needs no count (#329).
+  const bounded = misfit === null && segments.every((s) => !s.nonLinear && s.episodeEnd !== null);
   const blocking = step2.conflicts.filter(
     (c) =>
       !(misfit === null && POSITION_GAP_CONFLICT_CODES.has(c.code)) &&
+      !(bounded && c.code === "segment_season_episode_count_missing") &&
       !(
         yearUninformative &&
         (c.code === "segment_year_mismatch" ||
