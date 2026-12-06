@@ -51,6 +51,9 @@ describe("mediaSeo", () => {
     expect(seo.description).toContain("漫长的季节（2023）剧集，可在腾讯视频观看");
     expect(seo.description).not.toContain("哔哩哔哩");
     expect(seo.ogType).toBe("video.tv_show");
+    // No backdrop: the proxied poster, made absolute, on the small card.
+    expect(seo.image).toBe("https://mediaref.org/img/douban?u=x");
+    expect(seo.twitterCard).toBe("summary");
   });
 
   test("JSON-LD cannot break out of its script tag and skips proxied images", () => {
@@ -75,5 +78,11 @@ describe("mediaSeo", () => {
     expect(seo.description).toContain("暂未收录播放平台");
     expect(seo.description.length).toBe(160);
     expect(JSON.parse(seo.jsonLd)["@type"]).toBe("Movie");
+  });
+
+  test("a backdrop wins as the share image, on the large card", () => {
+    const seo = mediaSeo({ ...base, backdropUrl: "https://image.tmdb.org/t/p/w1280/b.jpg" });
+    expect(seo.image).toBe("https://image.tmdb.org/t/p/w1280/b.jpg");
+    expect(seo.twitterCard).toBe("summary_large_image");
   });
 });

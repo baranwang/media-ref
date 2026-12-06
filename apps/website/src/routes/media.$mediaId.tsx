@@ -106,6 +106,12 @@ export const Route = createFileRoute("/media/$mediaId")({
         { property: "og:description", content: seo.description },
         { property: "og:url", content: seo.url },
         { property: "og:type", content: seo.ogType },
+        ...(seo.image
+          ? [
+              { property: "og:image", content: seo.image },
+              { name: "twitter:card", content: seo.twitterCard },
+            ]
+          : []),
       ],
       scripts: [{ type: "application/ld+json", children: seo.jsonLd }],
     };

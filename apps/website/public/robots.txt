@@ -6,4 +6,9 @@ Disallow: /signup
 Disallow: /verify-email
 Disallow: /img/
 
+# Link-preview bots fetch the media image on shared detail pages, Douban posters via /img/.
+User-agent: Twitterbot
+User-agent: facebookexternalhit
+Allow: /
+
 Sitemap: https://mediaref.org/sitemap.xml
