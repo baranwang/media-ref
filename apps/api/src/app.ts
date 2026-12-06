@@ -377,7 +377,7 @@ export function createApiApp(deps: ApiDeps): ApiApp {
           eb.fn<Date>("greatest", ["m.updated_at", eb.fn.max("a.updated_at")]).as("updatedAt"),
         ])
         .orderBy("m.id")
-        // One sitemap file holds at most 50,000 URLs.
+        // One sitemap file holds at most 50,000 URLs; the website caps the full list with its static pages.
         .limit(50_000)
         .execute();
       return Response.json(
