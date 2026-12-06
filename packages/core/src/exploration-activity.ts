@@ -163,6 +163,41 @@ function crStatus(status: string | undefined): ExplorationResultStatus {
   return status === "approved" ? "approved" : status === "rejected" ? "rejected" : "in_review";
 }
 
+/** Counts for the last 24 hours, shown beside the first page. */
+async function loadSummary(db: Db, now: Date): Promise<ExplorationActivitySummary> {
+  const since = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+  const [jobs, crs] = await Promise.all([
+    db
+      .selectFrom("background_jobs")
+      .select([
+        sql<string>`count(*)`.as("explored"),
+        sql<string>`count(*) filter (where ${FOUND_FILTER})`.as("found"),
+      ])
+      .where("job_type", "=", EXPLORATION_JOB_TYPE)
+      .where("status", "=", "completed")
+      .where("completed_at", ">=", since)
+      .where(sql<boolean>`result ? 'platformOutcomes'`)
+      .executeTakeFirstOrThrow(),
+    db
+      .selectFrom("change_requests")
+      .select([
+        sql<string>`count(*) filter (where status = 'approved')`.as("approved"),
+        sql<string>`count(*) filter (where status in ('pending_evidence', 'needs_review'))`.as(
+          "in_review",
+        ),
+      ])
+      .where("submitter_type", "=", "agent")
+      .where("created_at", ">=", since)
+      .executeTakeFirstOrThrow(),
+  ]);
+  return {
+    explored: Number(jobs.explored),
+    found: Number(jobs.found),
+    approved: Number(crs.approved),
+    inReview: Number(crs.in_review),
+  };
+}
+
 export async function listExplorationActivity(
   db: Db,
   options: {
@@ -200,20 +235,23 @@ export async function listExplorationActivity(
   } else if (filter === "not_found") {
     recentQuery = recentQuery.where(sql<boolean>`not (${FOUND_FILTER})`);
   }
-  const recentRows = await recentQuery.execute();
+  // Independent reads run together: each is a round trip to the database.
+  const [recentRows, runningRows, summary] = await Promise.all([
+    recentQuery.execute(),
+    options.includeLive
+      ? db
+          .selectFrom("background_jobs")
+          .select(["id", "payload", "result", "leased_at", "created_at", "completed_at"])
+          .where("job_type", "=", EXPLORATION_JOB_TYPE)
+          .where("status", "=", "leased")
+          .where("lease_expires_at", ">", options.now)
+          .orderBy("leased_at", "desc")
+          .limit(5)
+          .execute()
+      : [],
+    options.includeLive ? loadSummary(db, options.now) : null,
+  ]);
   const page = recentRows.slice(0, options.limit);
-
-  const runningRows = options.includeLive
-    ? await db
-        .selectFrom("background_jobs")
-        .select(["id", "payload", "result", "leased_at", "created_at", "completed_at"])
-        .where("job_type", "=", EXPLORATION_JOB_TYPE)
-        .where("status", "=", "leased")
-        .where("lease_expires_at", ">", options.now)
-        .orderBy("leased_at", "desc")
-        .limit(5)
-        .execute()
-    : [];
 
   const crIds = page.flatMap((row) =>
     ((row.result?.platformOutcomes ?? []) as RawOutcome[]).flatMap((o) =>
@@ -528,39 +566,6 @@ export async function listExplorationActivity(
       platforms,
     };
   };
-
-  let summary: ExplorationActivitySummary | null = null;
-  if (options.includeLive) {
-    const since = new Date(options.now.getTime() - 24 * 60 * 60 * 1000);
-    const jobs = await db
-      .selectFrom("background_jobs")
-      .select([
-        sql<string>`count(*)`.as("explored"),
-        sql<string>`count(*) filter (where ${FOUND_FILTER})`.as("found"),
-      ])
-      .where("job_type", "=", EXPLORATION_JOB_TYPE)
-      .where("status", "=", "completed")
-      .where("completed_at", ">=", since)
-      .where(sql<boolean>`result ? 'platformOutcomes'`)
-      .executeTakeFirstOrThrow();
-    const crs = await db
-      .selectFrom("change_requests")
-      .select([
-        sql<string>`count(*) filter (where status = 'approved')`.as("approved"),
-        sql<string>`count(*) filter (where status in ('pending_evidence', 'needs_review'))`.as(
-          "in_review",
-        ),
-      ])
-      .where("submitter_type", "=", "agent")
-      .where("created_at", ">=", since)
-      .executeTakeFirstOrThrow();
-    summary = {
-      explored: Number(jobs.explored),
-      found: Number(jobs.found),
-      approved: Number(crs.approved),
-      inReview: Number(crs.in_review),
-    };
-  }
 
   return {
     running: runningRows.flatMap((r) => toEntry(r, true) ?? []),

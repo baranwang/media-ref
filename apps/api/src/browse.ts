@@ -33,6 +33,7 @@ const DEFAULT_DEMANDS_LIMIT = 20;
 const DEFAULT_ACTIVITY_LIMIT = 20;
 const MAX_ACTIVITY_LIMIT = 50;
 const MAX_PAGE = 100;
+const ACTIVITY_DETAIL_WAIT_MS = 500;
 
 interface InLibrary {
   mediaId: string;
@@ -116,6 +117,8 @@ function toProtoCard(card: CatalogCard, library?: InLibrary): proto.CatalogCard 
 async function cardForDocument(
   runtime: ApiRequestRuntime,
   document: MediaDocument,
+  /** Answer without artwork after this long; the lookup still finishes and fills the cache. */
+  detailWaitMs?: number,
 ): Promise<proto.CatalogCard> {
   const tmdb = document.externalIds.find((id) => id.namespace === "tmdb");
   const baseline = document.associations.find(
@@ -126,9 +129,20 @@ async function cardForDocument(
     : baseline
       ? `${baseline.namespace}:${baseline.nativeId}`
       : `media:${document.media.id}`;
-  const detail = key.startsWith("media:")
-    ? null
-    : await getCatalogDetail(key, browseOptions(runtime));
+  const loading = key.startsWith("media:")
+    ? Promise.resolve(null)
+    : getCatalogDetail(key, browseOptions(runtime));
+  let detail: Awaited<typeof loading>;
+  if (detailWaitMs === undefined) {
+    detail = await loading;
+  } else {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), detailWaitMs);
+    });
+    detail = await Promise.race([loading, timedOut]).finally(() => clearTimeout(timer));
+    scheduleBackgroundTask(runtime, () => loading);
+  }
   const snapshot = document.media.snapshot;
   return toProtoCard(
     {
@@ -360,7 +374,9 @@ export const browseServiceImpl: ServiceImpl<typeof proto.BrowseService> = {
     const cards = new Map<string, proto.CatalogCard>();
     await Promise.all(
       [...library].map(async ([mediaId, hit]) => {
-        cards.set(mediaId, await cardForDocument(runtime, hit.document));
+        // A title new to the feed has no cached artwork yet, and one slow catalog site would
+        // hold the whole feed; it gets its poster on the next refresh.
+        cards.set(mediaId, await cardForDocument(runtime, hit.document, ACTIVITY_DETAIL_WAIT_MS));
       }),
     );
     const toProto = (a: (typeof all)[number]) => {
