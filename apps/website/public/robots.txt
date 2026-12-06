@@ -5,3 +5,5 @@ Disallow: /login
 Disallow: /signup
 Disallow: /verify-email
 Disallow: /img/
+
+Sitemap: https://mediaref.org/sitemap.xml

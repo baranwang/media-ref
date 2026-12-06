@@ -35,7 +35,7 @@ import {
   RiGitMergeLine,
 } from "@remixicon/react";
 import { useQueries, useSuspenseQuery } from "@tanstack/react-query";
-import { createFileRoute, Link, redirect } from "@tanstack/react-router";
+import { createFileRoute, Link, notFound, redirect } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { NAMESPACE_LABELS, NamespaceLogo } from "@media-ref/ui/components/brand-logos";
 import { ContributeDrawer } from "#/components/contribute-drawer";
@@ -49,6 +49,7 @@ import { useAppStore } from "#/lib/app-store";
 import { PLATFORM_COUNT } from "#/lib/catalogs";
 import { formatDate, formatMovieCoverageLabel, formatSegmentEpisodeLabel } from "#/lib/format";
 import { LONG_SERIES_SEASONS } from "#/lib/mappers";
+import { mediaSeo } from "#/lib/media-seo";
 import { mergedMediaRedirectTarget, parseMergedFromParam } from "#/lib/merged-media";
 import { associationRevisionsQuery, mediaDetailQuery } from "#/lib/queries";
 import type { CoverageSegment, PlatformVariantRow } from "#/lib/types";
@@ -76,6 +77,8 @@ export const Route = createFileRoute("/media/$mediaId")({
   }),
   loader: async ({ context, params }) => {
     const media = await context.queryClient.ensureQueryData(mediaDetailQuery(params.mediaId));
+    // An unknown id answers 404, so search engines drop it instead of indexing an empty page.
+    if (!media) throw notFound();
     // A media merged into another lives on at the canonical id: send old links there for good.
     const target = mergedMediaRedirectTarget(params.mediaId, media);
     if (target) {
@@ -89,24 +92,44 @@ export const Route = createFileRoute("/media/$mediaId")({
     }
     return media;
   },
-  head: ({ loaderData: media, params, match }) =>
-    media
-      ? {
-          // The `mergedFrom` notice is a one-off; the page itself is the plain media URL.
-          ...(match.search.mergedFrom
-            ? { links: [{ rel: "canonical", href: `/media/${params.mediaId}` }] }
-            : {}),
-          meta: [
-            { title: `${media.title}${media.year ? ` (${media.year})` : ""} 在哪儿看 · MediaRef` },
-            {
-              name: "description",
-              content: `${media.title} 在各视频平台的播放链接与分集覆盖情况。`,
-            },
-          ],
-        }
-      : {},
+  head: ({ loaderData: media }) => {
+    if (!media) return {};
+    const seo = mediaSeo(media);
+    const title = `${media.title}${media.year ? ` (${media.year})` : ""} 在哪儿看 · MediaRef`;
+    return {
+      // One canonical URL: `season`, `view`, `contribute` and `mergedFrom` are views of it.
+      links: [{ rel: "canonical", href: seo.url }],
+      meta: [
+        { title },
+        { name: "description", content: seo.description },
+        { property: "og:title", content: title },
+        { property: "og:description", content: seo.description },
+        { property: "og:url", content: seo.url },
+        { property: "og:type", content: seo.ogType },
+      ],
+      scripts: [{ type: "application/ld+json", children: seo.jsonLd }],
+    };
+  },
   component: MediaDetailPage,
+  notFoundComponent: MediaNotFound,
 });
+
+function MediaNotFound() {
+  return (
+    <div className="flex-1 bg-background text-foreground">
+      <TopNav />
+      <main className="container flex flex-col items-center justify-center py-28 text-center">
+        <h1 className="text-xl font-semibold">找不到这部媒体</h1>
+        <p className="mt-2 text-sm text-muted-foreground">
+          可以返回发现页搜索片名，或粘贴视频平台网址查找
+        </p>
+        <Button className="mt-6" nativeButton={false} render={<Link to="/" />}>
+          返回发现页
+        </Button>
+      </main>
+    </div>
+  );
+}
 
 function MediaDetailPage() {
   const { mediaId } = Route.useParams();
@@ -155,22 +178,7 @@ function MediaDetailPage() {
     [media, selectedSeason],
   );
 
-  if (!media) {
-    return (
-      <div className="flex-1 bg-background text-foreground">
-        <TopNav />
-        <main className="container flex flex-col items-center justify-center py-28 text-center">
-          <h1 className="text-xl font-semibold">找不到这部媒体</h1>
-          <p className="mt-2 text-sm text-muted-foreground">
-            可以返回发现页搜索片名，或粘贴视频平台网址查找
-          </p>
-          <Button className="mt-6" nativeButton={false} render={<Link to="/" />}>
-            返回发现页
-          </Button>
-        </main>
-      </div>
-    );
-  }
+  if (!media) return <MediaNotFound />;
 
   const isMovie = media.type === "movie" || media.seasons.length === 0;
   const isLongSeries = media.seasons.length > LONG_SERIES_SEASONS;

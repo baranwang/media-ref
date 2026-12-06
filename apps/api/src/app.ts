@@ -1,5 +1,5 @@
 import type { ExecutionContext } from "@cloudflare/workers-types";
-import { proto } from "@media-ref/client";
+import { PLATFORM_NAMESPACES, proto } from "@media-ref/client";
 import * as internalProto from "@media-ref/client/internal";
 import {
   createDefaultAdapterRegistry,
@@ -105,6 +105,8 @@ export interface ApiApp {
 }
 
 export const INTERNAL_VISITOR_IP_HEADER = "x-media-ref-visitor-ip";
+/** Must match the path the website's /sitemap.xml route fetches over the service binding. */
+export const INTERNAL_SITEMAP_MEDIA_PATH = "/internal/sitemap-media";
 
 const CORS_ALLOW_HEADERS =
   "Content-Type, Authorization, X-API-Key, Connect-Protocol-Version, Connect-Timeout-Ms, X-Grpc-Web, X-User-Agent, MCP-Protocol-Version";
@@ -358,6 +360,29 @@ export function createApiApp(deps: ApiDeps): ApiApp {
           deps.config,
         );
       }
+    }
+
+    // Internal only: the website's /sitemap.xml. Lists media with a confirmed platform page,
+    // the ones whose detail page answers "where to watch".
+    if (internal && pathname === INTERNAL_SITEMAP_MEDIA_PATH && request.method === "GET") {
+      const rows = await deps.dbRead
+        .selectFrom("media as m")
+        .innerJoin("associations as a", "a.media_id", "m.id")
+        .where("m.merged_into_media_id", "is", null)
+        .where("a.status", "=", "confirmed")
+        .where("a.namespace", "in", PLATFORM_NAMESPACES)
+        .groupBy("m.id")
+        .select((eb) => [
+          "m.id",
+          eb.fn<Date>("greatest", ["m.updated_at", eb.fn.max("a.updated_at")]).as("updatedAt"),
+        ])
+        .orderBy("m.id")
+        // One sitemap file holds at most 50,000 URLs.
+        .limit(50_000)
+        .execute();
+      return Response.json(
+        rows.map((r) => ({ id: r.id, updatedAt: new Date(r.updatedAt).toISOString() })),
+      );
     }
 
     if (
