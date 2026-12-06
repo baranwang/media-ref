@@ -419,7 +419,7 @@ describe("OutboundClient live HTTP routing", () => {
           usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
         };
         return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
-          headers: { "content-type": "text/event-stream" },
+          headers: { "content-type": "text/event-stream", "x-magpie-model": "codearts/glm-5.3" },
         });
       },
     };
@@ -433,7 +433,12 @@ describe("OutboundClient live HTTP routing", () => {
       webSearch: true,
       sessionId: "task-1",
     });
-    expect(response).toMatchObject({ text: "hi", usage: { inputTokens: 10, outputTokens: 2 } });
+    // The routed model from magpie's header, not the group the chunks echo.
+    expect(response).toMatchObject({
+      text: "hi",
+      model: "codearts/glm-5.3",
+      usage: { inputTokens: 10, outputTokens: 2 },
+    });
     expect(sent[0]!.url).toBe("http://magpie/v1/chat/completions");
     expect(sent[0]!.headers.get("x-hk-service")).toBe("magpie");
     expect(sent[0]!.headers.get("authorization")).toBe("Bearer test-key");
