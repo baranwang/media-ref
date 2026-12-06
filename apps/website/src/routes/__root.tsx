@@ -14,7 +14,7 @@ import { AppStoreProvider } from "#/lib/app-store";
 import type { RouterContext } from "#/router";
 import appCss from "../styles.css?url";
 
-const SITE_URL = "https://mediaref.org";
+import { SITE_URL } from "#/lib/site";
 const SITE_TITLE = "MediaRef · 这部剧，在哪儿能看？";
 const SITE_DESCRIPTION =
   "MediaRef 汇总 TMDB、豆瓣、Bangumi 等影视条目在哔哩哔哩、腾讯视频、爱奇艺、优酷、芒果 TV 上的播放链接与分集覆盖，一眼看到这部剧在哪儿能看。";

@@ -3,7 +3,7 @@ import { createFakeOutboundClient, listDemands } from "@media-ref/core";
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
 import { afterEach, describe, expect, test } from "vite-plus/test";
 import { createApiApp } from "../src/lib.ts";
-import { INTERNAL_VISITOR_IP_HEADER } from "../src/app.ts";
+import { INTERNAL_SITEMAP_MEDIA_PATH, INTERNAL_VISITOR_IP_HEADER } from "../src/app.ts";
 import {
   createRpcClients,
   expectRpcError,
@@ -121,5 +121,67 @@ describe("internal (service-binding) public reads", () => {
     await Promise.all(bgTasks);
 
     expect(await listDemands(app.testDb.readDb, { mediaId: media.id })).toEqual([]);
+  });
+  test("sitemap media lists only unmerged media with a confirmed platform page, internal only", async () => {
+    const app = await setup();
+    const db = app.testDb.writeDb;
+    const insertMedia = (title: string, mergedInto: string | null = null) =>
+      db
+        .insertInto("media")
+        .values({
+          type: "movie",
+          baseline: "tmdb",
+          title,
+          seasons: "[]",
+          merged_into_media_id: mergedInto,
+        })
+        .returning("id")
+        .executeTakeFirstOrThrow();
+    const listed = await insertMedia("有平台");
+    const catalogOnly = await insertMedia("只有目录");
+    const merged = await insertMedia("已合并", listed.id);
+    // Platform associations hang off a variant.
+    const platformPage = async (
+      mediaId: string,
+      platform: "bilibili" | "tencent" | "iqiyi",
+      nativeId: string,
+    ) => {
+      const variant = await db
+        .insertInto("variants")
+        .values({ media_id: mediaId, platform, description: "原声" })
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      await db
+        .insertInto("associations")
+        .values({
+          status: "confirmed",
+          media_id: mediaId,
+          namespace: platform,
+          native_id: nativeId,
+          variant_id: variant.id,
+        })
+        .execute();
+    };
+    await platformPage(listed.id, "bilibili", "ss1");
+    await platformPage(listed.id, "tencent", "c1");
+    await platformPage(merged.id, "iqiyi", "a_1");
+    await db
+      .insertInto("associations")
+      .values({
+        status: "confirmed",
+        media_id: catalogOnly.id,
+        namespace: "douban",
+        native_id: "1",
+      })
+      .execute();
+
+    const url = `${TEST_BASE_URL}${INTERNAL_SITEMAP_MEDIA_PATH}`;
+    const res = await app.fetchInternal(new Request(url));
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Array<{ id: string; updatedAt: string }>;
+    expect(body.map((r) => r.id)).toEqual([listed.id]);
+    expect(Number.isNaN(Date.parse(body[0]!.updatedAt))).toBe(false);
+
+    expect((await app.fetch(new Request(url))).status).toBe(404);
   });
 });
