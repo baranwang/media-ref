@@ -14,6 +14,7 @@ function memoryCache() {
     put: vi.fn(async (key: Request, response: Response) => {
       entries.set(key.url, new Response(await response.arrayBuffer(), response));
     }),
+    delete: vi.fn(async (key: Request) => entries.delete(key.url)),
   } as unknown as Cache & { entries: Map<string, Response> };
 }
 
@@ -68,6 +69,22 @@ test("serves a stale copy and re-renders it in the background", async () => {
   const fresh = await edgeCached(visit(), render, cache, "v1");
   expect(fresh.headers.get("x-edge-cache")).toBe("HIT");
   expect(await fresh.text()).toBe("new");
+});
+
+test.each([
+  ["drops", "a merged media's 301", 301, 0],
+  ["drops", "a page that is now gone", 404, 0],
+  ["keeps", "a transient 5xx", 503, 1],
+])("%s the stale copy when revalidation returns %s", async (_, __, status, left) => {
+  vi.useFakeTimers();
+  const cache = memoryCache();
+  await edgeCached(visit("/media/old"), async () => page("old"), cache, "v1");
+  await settle();
+
+  vi.advanceTimersByTime(61_000);
+  await edgeCached(visit("/media/old"), async () => new Response(null, { status }), cache, "v1");
+  await settle();
+  expect(cache.entries.size).toBe(left);
 });
 
 test("a new deploy never serves HTML cached by the previous one", async () => {

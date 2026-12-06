@@ -46,9 +46,12 @@ async function renderAndStore(cache: Cache, key: Request, request: Request, rend
   const response = await render(request);
   if (isCacheable(response)) {
     await store(cache, key, response);
-  } else {
-    await response.body?.cancel();
+    return;
   }
+  await response.body?.cancel();
+  // The page moved (merged media's 301), is gone (404) or opted out: drop the copy. A 5xx is
+  // transient, so the stale copy stays the better answer.
+  if (response.status < 500) await cache.delete(key);
 }
 
 export async function edgeCached(
