@@ -268,7 +268,69 @@ export function titleSeasonNumber(title: string | null | undefined): number | nu
   const cn = /第\s*([0-9一二三四五六七八九十]{1,3})\s*季/u.exec(title);
   if (cn) return parseSmallNumeral(cn[1]!);
   const en = /\bseason\s*(\d{1,2})\b/iu.exec(title);
-  return en ? Number(en[1]) : null;
+  if (en) return Number(en[1]);
+  const suffix = titleSeasonSuffix(title);
+  return suffix?.explicit ? suffix.season : null;
+}
+
+/**
+ * A season number at the end of a title, and the title without it. `explicit` when the suffix
+ * says 「season」 itself: 「第三季」, 「Season 3」, 「3rd season」 (古畑任三郎 3rd season). A bare
+ * number (「深夜食堂3」, 「半妖倾城2」), 「S2」 or a roman numeral (「Ⅱ」) only may be one: 「1917」
+ * and 「2046」 are titles, and a non-sequel may end in a digit too. Such a suffix is trusted only
+ * where the catalog season of that number has the entry's air year and episode count (#325, #326).
+ */
+export interface TitleSeasonSuffix {
+  base: string;
+  season: number;
+  explicit: boolean;
+}
+
+const ROMAN_SEASONS: Readonly<Record<string, number>> = {
+  Ⅱ: 2,
+  Ⅲ: 3,
+  Ⅳ: 4,
+  Ⅴ: 5,
+  Ⅵ: 6,
+  Ⅶ: 7,
+  Ⅷ: 8,
+  Ⅸ: 9,
+  Ⅹ: 10,
+  II: 2,
+  III: 3,
+  IV: 4,
+};
+const romanSeason = (raw: string): number | null => ROMAN_SEASONS[raw] ?? null;
+
+const TITLE_SEASON_SUFFIXES: ReadonlyArray<{
+  regex: RegExp;
+  explicit: boolean;
+  season: (raw: string) => number | null;
+}> = [
+  {
+    regex: /^(.+?)\s*第\s*([0-9一二三四五六七八九十]{1,3})\s*季$/u,
+    explicit: true,
+    season: parseSmallNumeral,
+  },
+  { regex: /^(.+?)\s*\bseason\s*(\d{1,2})$/iu, explicit: true, season: Number },
+  { regex: /^(.+?)\s*\b(\d{1,2})(?:st|nd|rd|th)\s+season$/iu, explicit: true, season: Number },
+  { regex: /^(.*[^\d\s])\s*\bS0?(\d{1,2})$/u, explicit: false, season: Number },
+  { regex: /^(.*\S)\s*([ⅡⅢⅣⅤⅥⅦⅧⅨⅩ])$/u, explicit: false, season: romanSeason },
+  { regex: /^(.*\S)\s+(II|III|IV)$/u, explicit: false, season: romanSeason },
+  { regex: /^(.*[^\d\s])\s*(\d{1,2})$/u, explicit: false, season: Number },
+];
+
+export function titleSeasonSuffix(title: string | null | undefined): TitleSeasonSuffix | null {
+  const trimmed = title?.trim();
+  if (!trimmed) return null;
+  for (const { regex, explicit, season: parse } of TITLE_SEASON_SUFFIXES) {
+    const m = regex.exec(trimmed);
+    if (!m) continue;
+    const season = parse(m[2]!);
+    const base = m[1]!.trim();
+    if (base && season !== null && season > 0) return { base, season, explicit };
+  }
+  return null;
 }
 
 /**
@@ -469,18 +531,27 @@ function tmdbSeasonsExtend(
  * (#279): 「地球超新鲜 第二季」 lists 10 期 of 2026, TMDB's season 2 has 20 上/下 of 2026. So does
  * one episode more on TMDB (#291): 「猜猜我有多爱你 第二季」 lists 26 集 of 2015, TMDB's season 2 has
  * 27. Anything less places nothing.
+ *
+ * A title ending in a bare number or a roman numeral (「半妖倾城2」, `titleSeasonSuffix`) names
+ * that season only when TMDB's season of that number has the entry's air year and exactly its
+ * episode count, at least four (#325): 「1917」 or 「2046」 is a title, not a season.
  */
 export function placeTargetCatalogEntryOnTmdb(
   target: SeasonPlacementSide,
   tmdbSeasons: readonly SeasonSnapshot[],
 ): CatalogEntrySeasonPlacement | null {
   const only = catalogEntryOwnSeason(target, { baseline: "tmdb", seasons: tmdbSeasons });
-  const named = titleSeasonNumber(target.title);
-  if (!only || only.airYear == null || only.episodeCount <= 0 || !named) return null;
+  if (!only || only.airYear == null || only.episodeCount <= 0) return null;
+  const explicit = titleSeasonNumber(target.title);
+  const named = explicit ?? titleSeasonSuffix(target.title)?.season ?? null;
+  if (!named) return null;
   const tmdb = tmdbSeasons.find((s) => s.season === named);
   if (!tmdb || tmdb.airYear !== only.airYear) return null;
   if (tmdb.episodeCount === only.episodeCount)
-    return { season: named, rule: "same_year_and_count" };
+    return explicit !== null || only.episodeCount >= MIN_SPLIT_ENTRY_EPISODES
+      ? { season: named, rule: "same_year_and_count" }
+      : null;
+  if (explicit === null) return null;
   if (isSplitEpisodeCount(only.episodeCount, tmdb.episodeCount))
     return { season: named, rule: "split_episodes", entryEpisodes: only.episodeCount };
   return isTrailingExtraEpisodeCount(only.episodeCount, tmdb.episodeCount)
@@ -516,6 +587,10 @@ export interface TmdbCatalogEntryPlacement {
  * its title names has its year and count (or that count in parts, #279) on TMDB
  * (`placeTargetCatalogEntryOnTmdb`), its own season
  * 1 moves there (`targetPlacement`), and the source is then placed on TMDB's seasons as above.
+ * That comes before the target's own seasons even when TMDB's S1 agrees with them (#325):
+ * 「翘胡子猫爸 第二季」 lists 30 集 of 2023 as season 1, as TMDB's S1 and S2 both do, so
+ * 「翘胡子猫爸 第一季」 would land on the target's own entry. The source then takes TMDB's other
+ * season of that year and count (`placeBesideTargetEntry`).
  *
  * When the target's own seasons contradict TMDB and its entry places nowhere either, the source
  * still places on TMDB's seasons when it fits one by year and count alone, or that count in parts
@@ -531,15 +606,43 @@ export function placeCatalogEntrySeasonWithTmdb(
 ): TmdbCatalogEntryPlacement {
   const none = { placement: null, seasons: null, targetPlacement: null };
   const own = placeCatalogEntrySeason(source, target);
-  if (own || !tmdbSeasons) return { ...none, placement: own };
+  if (!tmdbSeasons) return { ...none, placement: own };
   const extended = tmdbSeasonsExtend(target.seasons, tmdbSeasons);
-  const targetPlacement = extended ? null : placeTargetCatalogEntryOnTmdb(target, tmdbSeasons);
-  const placement = placeCatalogEntrySeason(source, { ...target, seasons: tmdbSeasons });
+  const onTmdb = placeTargetCatalogEntryOnTmdb(target, tmdbSeasons);
+  // A later season's entry whose own season 1 TMDB's S1 happens to match in year and count (#325):
+  // its own season 1 is not where the source goes.
+  const later = onTmdb && onTmdb.season > 1 ? onTmdb : null;
+  if (own && !later) return { ...none, placement: own };
+  const targetPlacement = extended ? later : onTmdb;
+  const placement =
+    placeCatalogEntrySeason(source, { ...target, seasons: tmdbSeasons }) ??
+    (targetPlacement ? placeBesideTargetEntry(source, target, tmdbSeasons, targetPlacement) : null);
   if (!placement) return none;
   if (extended || targetPlacement) return { placement, seasons: tmdbSeasons, targetPlacement };
   return placement.rule === "same_year_and_count" || placement.rule === "split_episodes"
     ? besideTargetOwnSeasons(placement, target, tmdbSeasons)
     : none;
+}
+
+/**
+ * The source's season on TMDB once the target's own entry holds `targetPlacement`'s season, when
+ * TMDB's seasons alone can't tell the two apart: 「半妖倾城」 and 「半妖倾城2」 both list 20 集 of
+ * 2016, as TMDB's S1 and S2 do (#325). The source is then the other same-year season, by the same
+ * rules. A source whose title names a season must land on that one, never on the target's.
+ */
+function placeBesideTargetEntry(
+  source: SeasonPlacementSide,
+  target: SeasonPlacementSide,
+  tmdbSeasons: readonly SeasonSnapshot[],
+  targetPlacement: CatalogEntrySeasonPlacement,
+): CatalogEntrySeasonPlacement | null {
+  const named = titleSeasonNumber(source.title) ?? titleSeasonSuffix(source.title)?.season ?? null;
+  if (named === targetPlacement.season) return null;
+  const placement = placeCatalogEntrySeason(source, {
+    ...target,
+    seasons: tmdbSeasons.filter((s) => s.season !== targetPlacement.season),
+  });
+  return placement && (named === null || placement.season === named) ? placement : null;
 }
 
 /**
@@ -595,8 +698,8 @@ export function titlesWithoutPlacedSeasonNumber(
 ): string[] {
   if (season === null || season < 2) return [];
   return titles.flatMap((raw) => {
-    const m = raw ? /^(.*[^\d\s])\s*(\d{1,2})$/u.exec(raw.trim()) : null;
-    return m && Number(m[2]) === season ? [m[1]!.trim()] : [];
+    const suffix = titleSeasonSuffix(raw);
+    return suffix && !suffix.explicit && suffix.season === season ? [suffix.base] : [];
   });
 }
 
@@ -1443,6 +1546,8 @@ export async function verifyAutoMergeEligibilityInTx(
   // Why the source's own entry placed on no season, when a rule says so: the catalog conflict
   // that follows reports it.
   let unplaced: { reason: string; details: Record<string, unknown> } | null = null;
+  // The TMDB season the target's own entry moves to first, when it is a later season (#272).
+  let targetEntrySeason: number | null = null;
   if (range) {
     const requested =
       picked.source.id === range.mediaId
@@ -1469,6 +1574,7 @@ export async function verifyAutoMergeEligibilityInTx(
     // The merge gives the target TMDB's seasons too: check against them (#262), with the target's
     // own entry already moved onto the TMDB season it is (#272).
     const { targetPlacement } = placed;
+    targetEntrySeason = targetPlacement?.season ?? null;
     if (placed.seasons)
       target = {
         ...target,
@@ -1798,7 +1904,11 @@ export async function verifyAutoMergeEligibilityInTx(
       placement?.season ?? null,
     ),
   ];
-  const extraTitlesTarget = input.extraTitlesByMediaId?.get(target.id) ?? [];
+  // 「半妖倾城2」 is 「半妖倾城」 once its own entry is placed on TMDB's S2 (#325).
+  const extraTitlesTarget = [
+    ...(input.extraTitlesByMediaId?.get(target.id) ?? []),
+    ...titlesWithoutPlacedSeasonNumber([target.title, target.originalTitle], targetEntrySeason),
+  ];
   // A verified range already matched the entry's year to its first episode's air year: a later
   // 年番 (2026) of a show that started in 2024 is not another show for its year (#241).
   const compatibility = areMediaSnapshotsCompatibleForAutoMerge(

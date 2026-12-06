@@ -80,8 +80,10 @@ import {
 } from "./duplicate-merge.ts";
 import {
   placeCatalogEntrySeason,
+  placeTargetCatalogEntryOnTmdb,
   resolveCanonicalMediaIdInTx,
   titleSeasonNumber,
+  titleSeasonSuffix,
 } from "./duplicate-merge-policy.ts";
 import { ANNUAL_PART_SUFFIX } from "./annual-part.ts";
 import { parseCatalogTargetKey } from "./catalog-gateway.ts";
@@ -1826,6 +1828,28 @@ async function loadTmdbLookupSourceContext(
   };
 }
 
+/**
+ * A per-season entry's title without the season number it ends in, when the candidate series
+ * lists that season with the entry's air year and episode count (#326): 「深夜食堂3」 (2014, 10 集)
+ * is 「深夜食堂」 on tv:47008, whose S3 is 2014's 10 episodes; 「古畑任三郎 3rd season」 is
+ * 「古畑任三郎」 on tv:9573 S3. TMDB rarely lists 「X3」 as a title of its own. A series without that
+ * season, or with it in another year or count, keeps the whole title: 「2046」 is no season of
+ * anything, and a same-name remake from another year is another work.
+ */
+function titleWithoutPlacedSeasonSuffix(
+  media: ExplorationTargetMedia,
+  title: string | null,
+  candidate: TmdbIdentityDetails,
+): string | null {
+  const suffix = titleSeasonSuffix(title);
+  if (media.type !== "tv" || !suffix) return null;
+  const placed = placeTargetCatalogEntryOnTmdb(
+    { baseline: media.baseline, seasons: media.snapshot.seasons, title },
+    candidate.snapshot.seasons,
+  );
+  return placed?.season === suffix.season ? suffix.base : null;
+}
+
 function countMatchedIndependentTitles(
   media: ExplorationTargetMedia,
   source: TmdbLookupSourceContext,
@@ -1834,10 +1858,18 @@ function countMatchedIndependentTitles(
   annualPart = false,
 ): number {
   const groupByForm = new Map<string, Set<string>>();
-  const collect = (titles: readonly (string | null)[], year: number | null) => {
+  const collect = (
+    titles: readonly (string | null)[],
+    year: number | null,
+    alsoAs: (title: string | null) => string | null = () => null,
+  ) => {
     const catalogForms = new Set<string>();
     for (const title of titles) {
       const forms = collectNormalizedTitleCandidates(title, null, undefined, year);
+      const also = alsoAs(title);
+      if (also)
+        for (const form of collectNormalizedTitleCandidates(also, null, undefined, year))
+          forms.add(form);
       const group = new Set(forms);
       // An alias can repeat either the full title or its qualifier-stripped form.
       for (const form of forms) {
@@ -1856,6 +1888,7 @@ function countMatchedIndependentTitles(
       ? targetTitles.map((t) => (t ? t.replace(ANNUAL_PART_SUFFIX, "").trim() || t : t))
       : targetTitles,
     source.year,
+    (title) => titleWithoutPlacedSeasonSuffix(media, title, candidate),
   );
   const candidateForms = collect(
     [candidate.snapshot.title, candidate.snapshot.originalTitle, ...candidate.aliases],
@@ -2431,9 +2464,13 @@ function createTmdbLookup(
   const isPlacedSeasonOfConfirmedParent = async (candidate: TmdbIdentityDetails) => {
     const tmdbId = candidate.externalIds.tmdb;
     if (ctx.media.type !== "tv" || !tmdbId || !countPlacesEntry(candidate)) return false;
+    // A bare 「深夜食堂3」 names season 3 here too: the placement below checks its year and count (#326).
     const named =
       titleSeasonNumber(ctx.media.snapshot.title) ??
-      titleSeasonNumber(ctx.media.snapshot.originalTitle);
+      titleSeasonNumber(ctx.media.snapshot.originalTitle) ??
+      titleSeasonSuffix(ctx.media.snapshot.title)?.season ??
+      titleSeasonSuffix(ctx.media.snapshot.originalTitle)?.season ??
+      null;
     if (named === null || placeEntrySeason(candidate)?.season !== named) return false;
     const parent = await ctx.db
       .selectFrom("associations")

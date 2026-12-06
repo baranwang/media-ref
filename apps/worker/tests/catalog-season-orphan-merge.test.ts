@@ -2549,6 +2549,92 @@ describe("Douban per-season entries of a parent that is itself a later season (#
     }
   });
 
+  // #325: the later season holds the series' TMDB ID, and both seasons share one year and count,
+  // as TMDB's S1 and S2 do: the first season used to land on the parent's own S1 and conflict.
+  test.each([
+    {
+      parent: {
+        title: "翘胡子猫爸 第二季",
+        year: 2023,
+        seasons: own(30, 2023),
+        tmdb: "tv:259616",
+        douban: [{ id: "37070669", season: 1, episodeEnd: 30 }],
+      },
+      orphan: { title: "翘胡子猫爸 第一季", year: 2023, douban: "37070668", episodes: 30 },
+    },
+    {
+      parent: {
+        title: "半妖倾城2",
+        year: 2016,
+        seasons: own(20, 2016),
+        tmdb: "tv:80116",
+        douban: [{ id: "26899028", season: 1, episodeEnd: 20 }],
+      },
+      orphan: { title: "半妖倾城", year: 2016, douban: "26680434", episodes: 20 },
+    },
+  ])(
+    "$orphan.title merges onto TMDB S1, the parent's own entry onto S2 (#325)",
+    async ({ parent, orphan }) => {
+      const db = await freshDb();
+      const tmdbSeasons = [1, 2].map((season) => ({ ...parent.seasons[0]!, season }));
+      const { parentId, orphanId, orphanDouban } = await seedDoubanParent(db, parent, orphan);
+      const parentDouban = await doubanOf(db, parentId, parent.douban[0]!.id);
+
+      expect(await merge(db, orphanId, parentId, parent.tmdb, tmdbSeasons)).toMatchObject({
+        merged: true,
+        sourceMediaId: orphanId,
+        targetMediaId: parentId,
+      });
+      expect(await seasonsOf(db, parentId)).toEqual(tmdbSeasons);
+      const whole = (season: number) => ({
+        season,
+        episode_start: 1,
+        episode_end: orphan.episodes,
+        target_episode_start: 1,
+        baseline: "douban",
+        non_linear: false,
+        needs_review: false,
+      });
+      expect(await segmentsOf(db, parentDouban)).toEqual([whole(2)]);
+      expect(await segmentsOf(db, orphanDouban)).toEqual([whole(1)]);
+    },
+  );
+
+  test("both entries of one TMDB season, or a season TMDB doesn't confirm, still conflict (#325)", async () => {
+    const sameYear = [1, 2].map((season) => ({ season, episodeCount: 20, airYear: 2016 }));
+    for (const [parentTitle, orphanTitle, tmdbSeasons, blockReason] of [
+      // The orphan is the same season as the parent's own entry.
+      ["半妖倾城 第二季", "半妖倾城 第二季", sameYear, "conflicting_catalog_association:douban"],
+      // The parent's title names no season: its own S1 stays where the orphan lands too.
+      ["半妖倾城", "半妖倾城", sameYear, "conflicting_catalog_association:douban"],
+      // The season the parent's title names aired in another year on TMDB.
+      [
+        "半妖倾城 第二季",
+        "半妖倾城",
+        [sameYear[0]!, { season: 2, episodeCount: 20, airYear: 2017 }],
+        "conflicting_catalog_association:douban",
+      ],
+    ] as const) {
+      const db = await freshDb();
+      const { parentId, orphanId } = await seedDoubanParent(
+        db,
+        {
+          title: parentTitle,
+          year: 2016,
+          seasons: own(20, 2016),
+          tmdb: "tv:80116",
+          douban: [{ id: "26899028", season: 1, episodeEnd: 20 }],
+        },
+        { title: orphanTitle, year: 2016, douban: "26680434", episodes: 20 },
+      );
+      expect(await merge(db, orphanId, parentId, "tv:80116", [...tmdbSeasons])).toMatchObject({
+        merged: false,
+        blockReason,
+      });
+      expect(await mergedInto(db, orphanId)).toBeNull();
+    }
+  });
+
   test("convergence merges 奇葩说 第四季 onto TMDB S4, not the parent's own S1 of 2018", async () => {
     const db = await freshDb();
     const { parentId, orphanId, orphanDouban } = await seedDoubanParent(db, QIPA, QIPA_S4);

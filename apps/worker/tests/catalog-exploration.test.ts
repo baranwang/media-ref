@@ -2908,6 +2908,228 @@ describe("catalog-group exploration", () => {
     expect(await mergedInto()).toBeNull();
   });
 
+  // #326: a later season Douban titles with a bare trailing number or 「3rd season」. TMDB lists the
+  // series under its plain title; the season of that number has the entry's year and count.
+  type SeriesSeason = [season: number, episodes: number, year: number];
+  const SHINYA_SEASONS: SeriesSeason[] = [
+    [1, 10, 2009],
+    [2, 10, 2011],
+    [3, 10, 2014],
+  ];
+  const FURUHATA_SEASONS: SeriesSeason[] = [
+    [1, 12, 1994],
+    [2, 10, 1996],
+    [3, 11, 1999],
+  ];
+  async function setupNumberedSeason(options: {
+    title: string;
+    originalTitle: string;
+    douban: string;
+    entry: { year: number; episodes: number };
+    series: { id: number; name: string; originalName: string; seasons: SeriesSeason[] };
+    /** Other TMDB series the search returns, such as a remake from another country. */
+    others?: Array<{ id: number; name: string; originalName: string; seasons: SeriesSeason[] }>;
+    submit: { nativeId: string; season?: number };
+    /** A media already holds the series' TMDB ID, confirmed, in TMDB's baseline. */
+    parent?: boolean;
+  }) {
+    const toolReplies: unknown[] = [];
+    const tmdbSeries = (s: NonNullable<typeof options.others>[number]) => ({
+      id: s.id,
+      name: s.name,
+      original_name: s.originalName,
+      first_air_date: `${s.seasons[0]![2]}-04-01`,
+      seasons: s.seasons.map(([season, count, year]) => ({
+        season_number: season,
+        episode_count: count,
+        air_date: `${year}-04-01`,
+      })),
+      external_ids: {},
+    });
+    const hits = [options.series, ...(options.others ?? [])].map(tmdbSeries);
+    const ctx = await setup({
+      baseline: "douban",
+      type: "tv",
+      title: options.title,
+      originalTitle: options.originalTitle,
+      year: options.entry.year,
+      seasons: [{ season: 1, episodeCount: options.entry.episodes, airYear: options.entry.year }],
+      externalIds: [],
+      doubanAssociation: options.douban,
+      explorationAgent: { maxDurationMs: 10 * 60_000, clockMs: () => T0.getTime() },
+      extraHttpStub(request) {
+        const url = new URL(request.url);
+        if (url.hostname === "frodo.douban.com" && url.pathname.endsWith(`/${options.douban}`)) {
+          return json(request.url, {
+            title: options.title,
+            original_title: options.originalTitle,
+            year: String(options.entry.year),
+            episodes_count: options.entry.episodes,
+            is_tv: true,
+            subtype: "tv",
+          });
+        }
+        if (request.namespace === "tmdb" && url.pathname.endsWith("/search/tv")) {
+          return json(request.url, {
+            results: hits.map(({ id, name, original_name, first_air_date }) => ({
+              id,
+              name,
+              original_name,
+              first_air_date,
+            })),
+            total_pages: 1,
+            total_results: hits.length,
+          });
+        }
+        const hit = hits.find((h) => url.pathname.endsWith(`/tv/${h.id}`));
+        return hit ? json(request.url, hit) : null;
+      },
+      invokeModel(request) {
+        const last = request.messages.at(-1);
+        if (last?.role === "tool") {
+          toolReplies.push(JSON.parse(last.content));
+          return callTool("mark_not_found", { reason: "rejected" });
+        }
+        return callTool("submit_tmdb_id", options.submit);
+      },
+    });
+    let parentId: string | null = null;
+    if (options.parent) {
+      const parent = await ctx.testDb.writeDb
+        .insertInto("media")
+        .values({
+          type: "tv",
+          baseline: "tmdb",
+          title: options.series.name,
+          original_title: options.series.originalName,
+          year: options.series.seasons[0]![2],
+          seasons: JSON.stringify(
+            options.series.seasons.map(([season, episodeCount, airYear]) => ({
+              season,
+              episodeCount,
+              airYear,
+            })),
+          ),
+        })
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      await ctx.testDb.writeDb
+        .insertInto("associations")
+        .values({
+          media_id: parent.id,
+          namespace: "tmdb",
+          native_id: `tv:${options.series.id}`,
+          status: "confirmed",
+          is_external_id: true,
+          source: "sync",
+        })
+        .execute();
+      parentId = parent.id;
+    }
+    const mergedInto = async () =>
+      (
+        await ctx.testDb.readDb
+          .selectFrom("media")
+          .select("merged_into_media_id")
+          .where("id", "=", ctx.mediaId)
+          .executeTakeFirstOrThrow()
+      ).merged_into_media_id;
+    return { ...ctx, parentId, toolReplies, mergedInto };
+  }
+  const SHINYA = { id: 47008, name: "深夜食堂", originalName: "深夜食堂", seasons: SHINYA_SEASONS };
+  // A same-name series from another country, another year and count (illustrative).
+  const SHINYA_REMAKE = {
+    id: 311_880,
+    name: "深夜食堂",
+    originalName: "심야식당",
+    seasons: [[1, 20, 2015]] satisfies SeriesSeason[],
+  };
+  const shinya3 = {
+    title: "深夜食堂3",
+    originalTitle: "深夜食堂 3",
+    douban: "25958786",
+    entry: { year: 2014, episodes: 10 },
+    series: SHINYA,
+    others: [SHINYA_REMAKE],
+    submit: { nativeId: "tv:47008", season: 3 },
+  };
+
+  test.each([
+    ["深夜食堂3", shinya3],
+    [
+      "古畑任三郎 3rd season",
+      {
+        title: "绅士刑警3",
+        originalTitle: "古畑任三郎 3rd season",
+        douban: "1440974",
+        entry: { year: 1999, episodes: 11 },
+        series: {
+          id: 9573,
+          name: "古畑任三郎",
+          originalName: "古畑任三郎",
+          seasons: FURUHATA_SEASONS,
+        },
+        submit: { nativeId: "tv:9573", season: 3 },
+      },
+    ],
+  ])(
+    "a title ending in the season's number matches the series whose season it is (#326): %s",
+    async (_, sample) => {
+      const { testDb, mediaId, toolReplies, runJobs } = await setupNumberedSeason(sample);
+
+      expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+      expect(toolReplies).toEqual([]);
+      expect(await externalIds(testDb, mediaId)).toEqual([
+        { namespace: "tmdb", native_id: sample.submit.nativeId, source: "agent" },
+      ]);
+    },
+  );
+
+  test("a numbered season merges into the parent holding its series' TMDB ID (#326)", async () => {
+    const { parentId, toolReplies, mergedInto, runJobs } = await setupNumberedSeason({
+      ...shinya3,
+      parent: true,
+    });
+
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies).toEqual([]);
+    expect(await mergedInto()).toBe(parentId);
+  });
+
+  test("a trailing number the series' season of that number doesn't confirm is still a title (#326)", async () => {
+    // 2015 with 10 episodes: tv:47008's S3 aired in 2014.
+    const otherYear = await setupNumberedSeason({
+      ...shinya3,
+      entry: { year: 2015, episodes: 10 },
+      submit: { nativeId: "tv:47008" },
+    });
+    // The same-name remake has no season 3.
+    const remake = await setupNumberedSeason({
+      ...shinya3,
+      entry: { year: 2015, episodes: 20 },
+      submit: { nativeId: "tv:311880" },
+    });
+    // A work whose title only ends in a digit: the series of its plain title lists no season 2.
+    const standalone = await setupNumberedSeason({
+      title: "某炉香2",
+      originalTitle: "某炉香2",
+      douban: "36000001",
+      entry: { year: 2024, episodes: 12 },
+      series: { id: 311_881, name: "某炉香", originalName: "某炉香", seasons: [[1, 12, 2024]] },
+      submit: { nativeId: "tv:311881" },
+    });
+
+    for (const { testDb, mediaId, toolReplies, runJobs } of [otherYear, remake, standalone]) {
+      expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+      expect(toolReplies[0]).toMatchObject({
+        ok: false,
+        error: "IDENTITY_CHECK_FAILED",
+        reason: "title_mismatch",
+      });
+      expect(await externalIds(testDb, mediaId)).toEqual([]);
+    }
+  });
+
   test("approving the Douban request while TMDB is still missing reopens the demand to retry TMDB", async () => {
     const { testDb, mediaId, runJobs } = await setup({
       baseline: "douban",
