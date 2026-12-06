@@ -5022,11 +5022,13 @@ describe("review agent: a work the platform files under the other media type (#3
 
 // 中国节气——谷雨奇遇记 (#328): 豆瓣 35876414 is a 17-minute short film (durations ["17分钟"]).
 // Bilibili ss41646 files it as 电视剧 (type 5), one 1001-second entry; ss41647 is one 45-minute
-// entry of the same name instead.
+// entry of the same name instead. 豆瓣 35876415 stands for the same film listing an IMDb ID, which
+// makes IMDb the media's baseline while the evidence comes from 豆瓣.
 function grainRainStub(request: ExternalHttpRequest): ExternalHttpResponse {
-  if (request.namespace === "douban" && new URL(request.url).pathname.endsWith("/35876414")) {
+  const subject = new URL(request.url).pathname.match(/\/(3587641[45])$/)?.[1];
+  if (request.namespace === "douban" && subject) {
     return jsonResponse(request.url, {
-      id: "35876414",
+      id: subject,
       title: "中国节气——谷雨奇遇记",
       original_title: "中国节气——谷雨奇遇记",
       year: "2022",
@@ -5035,6 +5037,7 @@ function grainRainStub(request: ExternalHttpRequest): ExternalHttpResponse {
       subtype: "movie",
       is_tv: false,
       durations: ["17分钟"],
+      ...(subject === "35876415" ? { imdb: "tt20000415" } : {}),
     });
   }
   const seasonId = Number(request.url.match(/season_id=(\d+)/)?.[1] ?? 0);
@@ -5094,7 +5097,7 @@ describe("review agent: a 豆瓣 film the platform files as 电视剧 (#328)", (
       ]);
     };
 
-  const run = async (nativeId: string) => {
+  const run = async (nativeId: string, doubanId = "35876414") => {
     const ctx = await setup(
       approves(nativeId),
       {},
@@ -5104,41 +5107,53 @@ describe("review agent: a 豆瓣 film the platform files as 电视剧 (#328)", (
     );
     handles.push(ctx.testDb);
     const id = await ctx.submit(nativeId, {
-      targetExternalKey: "douban:35876414",
+      targetExternalKey: `douban:${doubanId}`,
       segments: [],
     });
     await ctx.drain();
     return { ctx, cr: await ctx.changeRequest(id) };
   };
 
-  test("谷雨奇遇记: the 豆瓣 runtime makes it a conflict the model may explain, and the approval holds on a recheck", async () => {
-    const { ctx, cr } = await run("ss41646");
-    const codes = conflictCodes(ctx.outbound.modelRequests[0]!);
-    expect(codes).toContain("media_type_platform_category");
-    expect(codes).not.toContain("media_type_mismatch");
-    expect((cr.evidence as Record<string, any>).catalog).toMatchObject({ runtimeMinutes: 17 });
-    expect(cr.status).toBe("approved");
-    expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({
-      verdict: "approve",
-      fallback: null,
-    });
+  test.each([
+    { name: "谷雨奇遇记", doubanId: "35876414", baseline: "douban" },
+    { name: "谷雨奇遇记 with an IMDb ID", doubanId: "35876415", baseline: "imdb" },
+  ])(
+    "$name: the 豆瓣 runtime makes it a conflict the model may explain, and the approval holds on a recheck",
+    async ({ doubanId, baseline }) => {
+      const { ctx, cr } = await run("ss41646", doubanId);
+      const codes = conflictCodes(ctx.outbound.modelRequests[0]!);
+      expect(codes).toContain("media_type_platform_category");
+      expect(codes).not.toContain("media_type_mismatch");
+      expect((cr.evidence as Record<string, any>).catalog).toMatchObject({ runtimeMinutes: 17 });
+      expect(cr.status).toBe("approved");
+      expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({
+        verdict: "approve",
+        fallback: null,
+      });
 
-    const db = ctx.testDb.writeDb;
-    const association = await db
-      .selectFrom("associations")
-      .select("id")
-      .where("namespace", "=", "bilibili")
-      .where("native_id", "=", "ss41646")
-      .executeTakeFirstOrThrow();
-    const { job } = await enqueueJob(db, {
-      jobType: "invalidation_recheck",
-      payload: { associationId: association.id },
-      dedupeKey: `invalidation_recheck:${association.id}`,
-      runAfter: T0,
-    });
-    await ctx.drain();
-    expect((await getJobById(db, job.id))!.result).toMatchObject({ outcome: "still_valid" });
-  });
+      const db = ctx.testDb.writeDb;
+      const association = await db
+        .selectFrom("associations")
+        .select("id")
+        .where("namespace", "=", "bilibili")
+        .where("native_id", "=", "ss41646")
+        .executeTakeFirstOrThrow();
+      const { job } = await enqueueJob(db, {
+        jobType: "invalidation_recheck",
+        payload: { associationId: association.id },
+        dedupeKey: `invalidation_recheck:${association.id}`,
+        runAfter: T0,
+      });
+      const media = await db
+        .selectFrom("media")
+        .select("baseline")
+        .where("id", "=", cr.media_id!)
+        .executeTakeFirstOrThrow();
+      expect(media.baseline).toBe(baseline);
+      await ctx.drain();
+      expect((await getJobById(db, job.id))!.result).toMatchObject({ outcome: "still_valid" });
+    },
+  );
 
   test("a 45-minute entry against the 17-minute film stays a media_type_mismatch", async () => {
     const { ctx, cr } = await run("ss41647");
