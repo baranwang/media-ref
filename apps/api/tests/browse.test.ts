@@ -312,6 +312,34 @@ describe("BrowseService", () => {
     expect(notFound.recent.map((r) => r.platforms[0]!.namespace)).toEqual(["tencent"]);
   });
 
+  test("listExplorationActivity answers without artwork when the catalog site is slow", async () => {
+    const slowDetail = async (req: ExternalHttpRequest) => {
+      if (req.url.includes("/tv/95479")) await new Promise((r) => setTimeout(r, 1500));
+      return tmdbStub(req);
+    };
+    const { testDb, rpc, mediaId } = await setup(slowDetail);
+    await testDb.writeDb
+      .insertInto("background_jobs")
+      .values({
+        job_type: "exploration",
+        status: "completed",
+        payload: JSON.stringify({ mediaId }),
+        result: JSON.stringify({
+          mediaId,
+          platformOutcomes: [{ namespace: "iqiyi", status: "not_found" }],
+        }),
+        completed_at: new Date(),
+      })
+      .execute();
+
+    const startedAt = Date.now();
+    const res = await rpc.browse.listExplorationActivity({});
+    expect(Date.now() - startedAt).toBeLessThan(1200);
+    expect(res.recent[0]!.card?.mediaId).toBe(mediaId);
+    expect(res.recent[0]!.card?.title).toBe("咒术回战");
+    expect(res.recent[0]!.card?.posterUrl).toBeUndefined();
+  });
+
   test("listExplorationActivity turns rejected outcomes whose platform is now confirmed into covered with live CR link", async () => {
     const { testDb, rpc } = await setup();
     const t0 = new Date("2026-11-27T08:00:00.000Z");

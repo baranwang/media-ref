@@ -6,7 +6,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@media-ref/ui/
 import { Tabs, TabsList, TabsTrigger } from "@media-ref/ui/components/tabs";
 import { cn } from "@media-ref/ui/lib/utils";
 import { RiArrowDownSLine, RiArrowRightUpLine } from "@remixicon/react";
-import { infiniteQueryOptions, useInfiniteQuery } from "@tanstack/react-query";
+import { infiniteQueryOptions, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { NAMESPACE_LABELS, NamespaceLogo } from "@media-ref/ui/components/brand-logos";
@@ -335,6 +335,14 @@ function ExplorationPage() {
   const { user } = useAppStore();
   const canSeeChangeRequests = !!user && (user.role === "reviewer" || user.role === "owner");
   const query = useInfiniteQuery(activityQuery(filter));
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    // Each filter is a separate request of a second or so: load the other tabs now so switching
+    // to them shows a list at once.
+    for (const other of ["found", "not_found"] as const) {
+      void queryClient.prefetchInfiniteQuery(activityQuery(other));
+    }
+  }, [queryClient]);
   // Running jobs and the 24-hour numbers come with the first page of the unfiltered list too,
   // so switching tabs keeps them from the last load.
   const allQuery = useInfiniteQuery({ ...activityQuery("all"), enabled: filter !== "all" });
