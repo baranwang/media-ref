@@ -418,6 +418,7 @@ export {
   requestedCatalogEntrySeason,
   selectCanonicalMergeTarget,
   titleSeasonNumber,
+  titleSeasonSuffix,
   titlesWithoutPlacedSeasonNumber,
   verifyAutoMergeEligibilityInTx,
   type AutoMergeCompatibilityOptions,
