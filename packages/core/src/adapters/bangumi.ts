@@ -2,6 +2,7 @@ import type { MediaType, Namespace } from "@media-ref/client";
 import type { ExternalHttpResponse, OutboundClient } from "../outbound.ts";
 import {
   InvalidNativeIdError,
+  parseRuntimeMinutes,
   type CollectionEvidenceResult,
   type FeatureEpisode,
   type ParsedNativeIdInput,
@@ -97,6 +98,20 @@ function extractInfoboxStrings(rawValue: unknown): string[] {
     return values;
   }
   return [];
+}
+
+/** A film's runtime from the infobox's 片长 (时长), as 「N分钟」 (#328). */
+function parseBangumiRuntimeMinutes(infobox: unknown): number | null {
+  if (!Array.isArray(infobox)) return null;
+  for (const item of infobox) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const entry = item as Record<string, unknown>;
+    const key = nonEmptyString(entry.key);
+    if (key !== "片长" && key !== "时长") continue;
+    const minutes = parseRuntimeMinutes(extractInfoboxStrings(entry.value));
+    if (minutes !== null) return minutes;
+  }
+  return null;
 }
 
 export interface BangumiSubjectMetadata {
@@ -498,7 +513,9 @@ export async function fetchBangumiCollection(
     return loaded;
   }
 
-  const { subject, apiBaseUrl } = loaded;
+  const { subject, apiBaseUrl, record } = loaded;
+  const runtimeMinutes =
+    subject.mediaType === "movie" ? parseBangumiRuntimeMinutes(record.infobox) : null;
 
   let featureEpisodeCount: number | null;
   let featureEpisodes: FeatureEpisode[];
@@ -542,6 +559,7 @@ export async function fetchBangumiCollection(
       featureEpisodeCount,
       featureEpisodes,
       ...(externalIds ? { externalIds } : {}),
+      ...(runtimeMinutes !== null ? { runtimeMinutes } : {}),
     },
   };
 }

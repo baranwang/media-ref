@@ -366,7 +366,10 @@ export interface CatalogEvidence {
   reviewedSeasons?: readonly number[];
   /** Optional explicit episode count for single-season catalogs (e.g., Douban/Bangumi) or movies. */
   episodeCount?: number | null;
-  /** A movie's runtime in minutes as the catalog lists it (TMDB `runtime`), when it does. */
+  /**
+   * A movie's runtime in minutes as the catalog lists it (TMDB `runtime`, 豆瓣 `durations`, Bangumi
+   * 片长), when it does (#328).
+   */
   runtimeMinutes?: number | null;
   /**
    * External IDs fetched from the catalog during evidence check (e.g., tmdb, imdb, tvdb, trakt).

@@ -546,6 +546,10 @@ function buildCatalogTargetFromAssociationAdapter(
           }
         : {}),
       episodeCount: info.featureEpisodeCount,
+      // The film's runtime decides the genre and series channel exceptions, as TMDB's does (#328).
+      ...(type === "movie" && typeof info.runtimeMinutes === "number" && info.runtimeMinutes > 0
+        ? { runtimeMinutes: info.runtimeMinutes }
+        : {}),
       externalIds: evidenceExternalIds,
     },
   };

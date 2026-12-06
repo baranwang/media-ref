@@ -78,6 +78,25 @@ export interface CollectionInfo {
    * feature list is empty or unreadable (an old film whose rights expired looks the same) (#240).
    */
   previewOnly?: true;
+  /**
+   * Catalogs only (Douban, Bangumi): a film's runtime in minutes as the entry lists it (豆瓣
+   * `durations`, Bangumi 片长). The gate reads a tv collection against it as the film in a genre or
+   * series channel, as it does TMDB's runtime (#328).
+   */
+  runtimeMinutes?: number;
+}
+
+/**
+ * The first 「N分钟」 among a catalog's runtime labels (豆瓣 `durations` ["17分钟"], ["120分钟(中国大陆)",
+ * "125分钟"]; Bangumi 片长 "约90分钟"), or null when none states one.
+ */
+export function parseRuntimeMinutes(labels: readonly unknown[]): number | null {
+  for (const label of labels) {
+    if (typeof label !== "string") continue;
+    const minutes = Number(label.match(/(\d+)\s*分钟/u)?.[1]);
+    if (Number.isSafeInteger(minutes) && minutes > 0) return minutes;
+  }
+  return null;
 }
 
 export type CollectionEvidenceResult =

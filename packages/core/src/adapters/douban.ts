@@ -3,6 +3,7 @@ import type { ExternalHttpResponse, OutboundClient } from "../outbound.ts";
 import { fetchDoubanFrodo } from "./douban-api.ts";
 import {
   InvalidNativeIdError,
+  parseRuntimeMinutes,
   type CollectionEvidenceResult,
   type FeatureEpisode,
   type ParsedNativeIdInput,
@@ -292,6 +293,10 @@ export async function fetchDoubanCollection(
 
   const externalIds = extractDoubanExternalIds(record);
   const listedPlatforms = parseListedPlatforms(record);
+  const runtimeMinutes =
+    mediaType === "movie" && Array.isArray(record.durations)
+      ? parseRuntimeMinutes(record.durations)
+      : null;
 
   return {
     status: "found",
@@ -307,6 +312,7 @@ export async function fetchDoubanCollection(
       featureEpisodes,
       ...(externalIds ? { externalIds } : {}),
       ...(listedPlatforms ? { listedPlatforms } : {}),
+      ...(runtimeMinutes !== null ? { runtimeMinutes } : {}),
     },
   };
 }

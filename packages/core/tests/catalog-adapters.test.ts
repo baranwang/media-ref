@@ -744,3 +744,84 @@ describe("Catalog gateway & baseline priority (selectBaseline + resolveCatalogTa
     }
   });
 });
+
+describe("catalog film runtimes (#328)", () => {
+  // 中国节气——谷雨奇遇记: 豆瓣 35876414 is a 17-minute short film.
+  const outbound = createFakeOutboundClient({
+    fetchExternal(request) {
+      const url = new URL(request.url);
+      if (request.namespace === "douban" && url.pathname.endsWith("/subject/35876414")) {
+        return jsonResponse(request.url, {
+          id: "35876414",
+          title: "中国节气——谷雨奇遇记",
+          year: "2022",
+          type: "movie",
+          is_tv: false,
+          durations: ["17分钟"],
+        });
+      }
+      if (request.namespace === "douban" && url.pathname.endsWith("/subject/35465232")) {
+        // A series' durations are its episodes' length, not a film's runtime.
+        return jsonResponse(request.url, {
+          id: "35465232",
+          title: "狂飙",
+          year: "2023",
+          type: "tv",
+          is_tv: true,
+          episodes_count: 39,
+          durations: ["45分钟"],
+        });
+      }
+      if (request.namespace === "douban" && url.pathname.endsWith("/subject/1292052")) {
+        return jsonResponse(request.url, {
+          id: "1292052",
+          title: "肖申克的救赎",
+          year: "1994",
+          type: "movie",
+          is_tv: false,
+          durations: ["142 min", "142分钟(中国大陆)", "144分钟"],
+        });
+      }
+      if (request.url === "https://api.bgm.tv/v0/subjects/331752") {
+        return jsonResponse(request.url, {
+          id: 331752,
+          type: 2,
+          name: "劇場版 呪術廻戦 0",
+          name_cn: "剧场版 咒术回战 0",
+          date: "2021-12-24",
+          platform: "剧场版",
+          eps: 1,
+          infobox: [{ key: "片长", value: "约105分钟" }],
+        });
+      }
+      throw new Error(`Unexpected URL: ${request.url}`);
+    },
+  });
+
+  test("豆瓣: the first 「N分钟」 of a film's durations becomes the catalog evidence's runtime", async () => {
+    const film = await doubanAdapter.fetchCollection("35876414", outbound);
+    expect(film).toMatchObject({ status: "found", info: { runtimeMinutes: 17 } });
+    const target = await resolveCatalogTargetSnapshot("douban:35876414", outbound);
+    expect(target).toMatchObject({
+      status: "found",
+      target: { evidence: { mediaType: "movie", runtimeMinutes: 17 } },
+    });
+
+    const labelled = await doubanAdapter.fetchCollection("1292052", outbound);
+    expect(labelled).toMatchObject({ status: "found", info: { runtimeMinutes: 142 } });
+
+    const series = await resolveCatalogTargetSnapshot("douban:35465232", outbound);
+    expect(series.status).toBe("found");
+    if (series.status === "found") {
+      expect(series.target.evidence.runtimeMinutes).toBeUndefined();
+    }
+  });
+
+  test("Bangumi: a film's 片长 becomes the catalog evidence's runtime", async () => {
+    const target = await resolveCatalogTargetSnapshot("bangumi:331752", outbound);
+    expect(target).toMatchObject({
+      status: "found",
+      target: { evidence: { mediaType: "movie", runtimeMinutes: 105 } },
+    });
+  });
+});

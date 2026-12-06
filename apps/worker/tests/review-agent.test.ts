@@ -5019,3 +5019,270 @@ describe("review agent: a work the platform files under the other media type (#3
     });
   });
 });
+
+// 中国节气——谷雨奇遇记 (#328): 豆瓣 35876414 is a 17-minute short film (durations ["17分钟"]).
+// Bilibili ss41646 files it as 电视剧 (type 5), one 1001-second entry; ss41647 is one 45-minute
+// entry of the same name instead.
+function grainRainStub(request: ExternalHttpRequest): ExternalHttpResponse {
+  if (request.namespace === "douban" && new URL(request.url).pathname.endsWith("/35876414")) {
+    return jsonResponse(request.url, {
+      id: "35876414",
+      title: "中国节气——谷雨奇遇记",
+      original_title: "中国节气——谷雨奇遇记",
+      year: "2022",
+      pubdate: ["2022-04-20(中国大陆)"],
+      type: "movie",
+      subtype: "movie",
+      is_tv: false,
+      durations: ["17分钟"],
+    });
+  }
+  const seasonId = Number(request.url.match(/season_id=(\d+)/)?.[1] ?? 0);
+  if (request.namespace === "bilibili" && (seasonId === 41646 || seasonId === 41647)) {
+    return jsonResponse(request.url, {
+      code: 0,
+      message: "success",
+      result: {
+        season_id: seasonId,
+        title: "中国节气——谷雨奇遇记",
+        type: 5,
+        ...premieredOn("2022-04-20 00:00:00"),
+        episodes: [
+          {
+            id: seasonId * 10,
+            title: "全程回顾",
+            long_title: "邂逅春天最后一场奇遇",
+            badge: "",
+            badge_type: 0,
+            section_type: 0,
+            duration: seasonId === 41646 ? 1_001_000 : 45 * 60_000,
+          },
+        ],
+      },
+    });
+  }
+  return httpStub(request);
+}
+
+describe("review agent: a 豆瓣 film the platform files as 电视剧 (#328)", () => {
+  const handles: TestDbHandle[] = [];
+
+  afterEach(async () => {
+    while (handles.length > 0) {
+      await handles.pop()!.cleanup();
+    }
+  });
+
+  const approves =
+    (nativeId: string): ScriptedModel =>
+    (request) => {
+      const turn = turnOf(request);
+      if (turn === 0) {
+        return reply(turn, [["get_collection", { namespace: "bilibili", id: nativeId }]]);
+      }
+      return reply(turn, [
+        [
+          "approve",
+          {
+            reasons: conflictCodes(request).map((code) => ({
+              code,
+              reason:
+                "目录电影与合集同为2022年《谷雨奇遇记》；合集只有一条完整影片条目，对应整部电影",
+            })),
+          },
+        ],
+      ]);
+    };
+
+  const run = async (nativeId: string) => {
+    const ctx = await setup(
+      approves(nativeId),
+      {},
+      createDefaultAdapterRegistry(),
+      {},
+      grainRainStub,
+    );
+    handles.push(ctx.testDb);
+    const id = await ctx.submit(nativeId, {
+      targetExternalKey: "douban:35876414",
+      segments: [],
+    });
+    await ctx.drain();
+    return { ctx, cr: await ctx.changeRequest(id) };
+  };
+
+  test("谷雨奇遇记: the 豆瓣 runtime makes it a conflict the model may explain, and the approval holds on a recheck", async () => {
+    const { ctx, cr } = await run("ss41646");
+    const codes = conflictCodes(ctx.outbound.modelRequests[0]!);
+    expect(codes).toContain("media_type_platform_category");
+    expect(codes).not.toContain("media_type_mismatch");
+    expect((cr.evidence as Record<string, any>).catalog).toMatchObject({ runtimeMinutes: 17 });
+    expect(cr.status).toBe("approved");
+    expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({
+      verdict: "approve",
+      fallback: null,
+    });
+
+    const db = ctx.testDb.writeDb;
+    const association = await db
+      .selectFrom("associations")
+      .select("id")
+      .where("namespace", "=", "bilibili")
+      .where("native_id", "=", "ss41646")
+      .executeTakeFirstOrThrow();
+    const { job } = await enqueueJob(db, {
+      jobType: "invalidation_recheck",
+      payload: { associationId: association.id },
+      dedupeKey: `invalidation_recheck:${association.id}`,
+      runAfter: T0,
+    });
+    await ctx.drain();
+    expect((await getJobById(db, job.id))!.result).toMatchObject({ outcome: "still_valid" });
+  });
+
+  test("a 45-minute entry against the 17-minute film stays a media_type_mismatch", async () => {
+    const { ctx, cr } = await run("ss41647");
+    expect(conflictCodes(ctx.outbound.modelRequests[0]!)).toContain("media_type_mismatch");
+    expect(cr).toMatchObject({
+      status: "rejected",
+      evidence: {
+        reviewAgent: {
+          concluded: "approve",
+          fallback: expect.stringContaining("non_overridable_conflict: media_type_mismatch"),
+        },
+      },
+    });
+  });
+});
+
+// 时代医者2026 (#329): 豆瓣 39083174 is a documentary still airing, its episode count not recorded
+// (0); Bilibili ss358262 holds the 5 installments aired so far, about 30 minutes each. 豆瓣 39083175
+// stands for the 2025 work of the same name.
+function doctorsStub(request: ExternalHttpRequest): ExternalHttpResponse {
+  const subject = new URL(request.url).pathname.match(/\/(3908317[45])$/)?.[1];
+  if (request.namespace === "douban" && subject) {
+    const year = subject === "39083174" ? "2026" : "2025";
+    return jsonResponse(request.url, {
+      id: subject,
+      title: "时代医者",
+      original_title: "时代医者",
+      year,
+      pubdate: [`${year}-11-06(中国大陆)`],
+      type: "tv",
+      subtype: "tv",
+      is_tv: true,
+      episodes_count: 0,
+      durations: ["30分钟"],
+    });
+  }
+  if (request.namespace === "bilibili" && request.url.includes("season_id=358262")) {
+    const premiere = Date.parse("2026-11-06T12:00:00Z") / 1000;
+    return jsonResponse(request.url, {
+      code: 0,
+      message: "success",
+      result: {
+        season_id: 358262,
+        title: "时代医者",
+        type: 3,
+        ...premieredOn("2026-11-06 20:00:00"),
+        episodes: Array.from({ length: 5 }, (_, i) => ({
+          id: 3582620 + i,
+          title: String(i + 1),
+          long_title: `第${i + 1}集`,
+          badge: "",
+          badge_type: 0,
+          section_type: 0,
+          duration: 1_800_000,
+          pub_time: premiere + i * 7 * 86400,
+        })),
+      },
+    });
+  }
+  return httpStub(request);
+}
+
+describe("review agent: a correction on a 豆瓣 season of unknown episode count (#329)", () => {
+  const handles: TestDbHandle[] = [];
+
+  afterEach(async () => {
+    while (handles.length > 0) {
+      await handles.pop()!.cleanup();
+    }
+  });
+
+  // The model explains every conflict but a year: a different work's year is not the platform's label.
+  const corrects =
+    (episodeEnd: number | null): ScriptedModel =>
+    (request) => {
+      const turn = turnOf(request);
+      if (turn === 0) {
+        return reply(turn, [
+          ["get_collection", { namespace: "bilibili", id: "ss358262" }],
+          ["get_catalog_season", { season: 1 }],
+        ]);
+      }
+      return reply(turn, [
+        [
+          "reject_with_correction",
+          {
+            opinion: "目录第1季的集数缺失；按已核实的5条正片限定为已播的集",
+            season: 1,
+            segments: [{ season: 1, episodeStart: 1, episodeEnd, targetEpisodeStart: 1 }],
+            reasons: conflictCodes(request)
+              .filter((code) => !code.includes("year"))
+              .map((code) => ({ code, reason: "目录集数缺失，不妨碍按已核实的正片限定映射" })),
+          },
+        ],
+      ]);
+    };
+
+  const run = async (model: ScriptedModel, doubanId = "39083174") => {
+    const ctx = await setup(model, {}, createDefaultAdapterRegistry(), {}, doctorsStub);
+    handles.push(ctx.testDb);
+    const id = await ctx.submit("ss358262", {
+      targetExternalKey: `douban:${doubanId}`,
+      segments: [
+        { season: 1, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1, baseline: "douban" },
+      ],
+    });
+    await ctx.drain();
+    return { ctx, cr: await ctx.changeRequest(id) };
+  };
+
+  test("时代医者2026: the open segment needs the count, but its correction to the 5 aired installments passes", async () => {
+    const { ctx, cr } = await run(corrects(5));
+    expect(conflictCodes(ctx.outbound.modelRequests[0]!)).toContain(
+      "segment_season_episode_count_missing",
+    );
+    expect(cr.status).toBe("rejected");
+    expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({
+      verdict: "reject_with_correction",
+      fallback: null,
+    });
+  });
+
+  test("a correction past the platform's entries is still rejected by its positions", async () => {
+    const { cr } = await run(corrects(8));
+    expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({
+      concluded: "reject_with_correction",
+      // Its count is not waived: positions past the entries leave it blocking.
+      fallback: "correction_failed_step2: segment_season_episode_count_missing",
+    });
+  });
+
+  test("a correction that keeps the end open still needs the season's count", async () => {
+    const { cr } = await run(corrects(null));
+    expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({
+      concluded: "reject_with_correction",
+      fallback: expect.stringMatching(/^correction_failed_step2: /),
+    });
+  });
+
+  test("the 2025 work of the same name is still rejected by Step 1", async () => {
+    const { cr } = await run(corrects(5), "39083175");
+    expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({
+      concluded: "reject_with_correction",
+      fallback: expect.stringMatching(/^correction_failed_step1: /),
+    });
+  });
+});

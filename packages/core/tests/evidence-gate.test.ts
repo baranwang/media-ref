@@ -2988,4 +2988,84 @@ describe("Evidence Gate: a work the platform files under the other media type (#
       "media_type_genre_channel",
     ]);
   });
+
+  // 中国节气——谷雨奇遇记 (#328): 豆瓣 35876414 lists a 17-minute short film (durations ["17分钟"]);
+  // Bilibili ss41646 files it in the tv channel, one 1001-second entry.
+  const grainRain = (overrides: Partial<CatalogEvidence> = {}): CatalogEvidence => ({
+    namespace: "douban",
+    canonicalId: "35876414",
+    mediaType: "movie",
+    title: "中国节气——谷雨奇遇记",
+    year: 2022,
+    seasons: [],
+    episodeCount: 1,
+    runtimeMinutes: 17,
+    externalIds: { douban: "35876414" },
+    ...overrides,
+  });
+  const grainRainSeries = (overrides: Partial<CollectionInfo> = {}): CollectionInfo => ({
+    namespace: "bilibili",
+    canonicalId: "ss41646",
+    title: "中国节气——谷雨奇遇记",
+    year: 2022,
+    mediaType: "tv",
+    featureEpisodeCount: 1,
+    featureEpisodes: [
+      {
+        index: 1,
+        title: "全程回顾",
+        longTitle: "邂逅春天最后一场奇遇",
+        durationSeconds: 1001,
+        airDate: "2022-04-20",
+      },
+    ],
+    ...overrides,
+  });
+
+  test("谷雨奇遇记: a 豆瓣 short film in the 电视剧 channel may be weighed by the review agent", () => {
+    expect(codes(grainRain(), grainRainSeries())).toEqual(["media_type_platform_category"]);
+    // The same runtime serves a genre channel.
+    expect(codes(grainRain(), grainRainSeries({ mediaTypeFromGenre: true }))).toEqual([
+      "media_type_genre_channel",
+    ]);
+  });
+
+  test.each([
+    {
+      name: "a 45-minute entry against the 17-minute film",
+      collection: grainRainSeries({
+        featureEpisodes: [{ index: 1, title: "全程回顾", durationSeconds: 45 * 60 }],
+      }),
+    },
+    {
+      name: "a recap far shorter than the film",
+      collection: grainRainSeries({
+        featureEpisodes: [{ index: 1, title: "全程回顾", durationSeconds: 5 * 60 }],
+      }),
+    },
+    {
+      name: "several feature entries",
+      collection: grainRainSeries({
+        featureEpisodeCount: 2,
+        featureEpisodes: [
+          { index: 1, title: "上", durationSeconds: 1001 },
+          { index: 2, title: "下", durationSeconds: 1001 },
+        ],
+      }),
+    },
+    {
+      name: "a 特别篇 entry",
+      collection: grainRainSeries({
+        featureEpisodes: [{ index: 1, title: "特别篇", durationSeconds: 1001 }],
+      }),
+    },
+  ])("豆瓣 film: $name keeps the media_type_mismatch no review overrides", ({ collection }) => {
+    expect(codes(grainRain(), collection)).toEqual(["media_type_mismatch"]);
+  });
+
+  test("a 豆瓣 film without durations keeps the media_type_mismatch", () => {
+    expect(codes(grainRain({ runtimeMinutes: undefined }), grainRainSeries())).toEqual([
+      "media_type_mismatch",
+    ]);
+  });
 });
