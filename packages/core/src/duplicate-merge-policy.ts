@@ -602,7 +602,9 @@ function isOneCatalogEntry(side: SeasonPlacementSide): boolean {
   return regular.length === 1 && regular[0]!.season === 1;
 }
 
-const SUBTITLE_SEPARATOR = /[：:·・—–\-\s]+/u;
+// A structural delimiter between a title and its subtitle; a bare space is none (「Example: Another
+// World」's subtitle is 「Another World」, not 「World」).
+const SUBTITLE_DELIMITER = /\s*(?:[：:·・—–]+|\s-\s)\s*/u;
 
 /**
  * The comparable forms of a TMDB season name: the name, and the name without the series' title in
@@ -621,16 +623,25 @@ function seasonNameKeys(name: string, seriesTitles: readonly string[]): string[]
 }
 
 /**
- * The comparable forms of an entry's title: the title, and its subtitle after the last separator
- * (「大军师司马懿：虎啸龙吟」 → 「虎啸龙吟」). Each must equal a season's name in full: 「军师联盟
- * 精华版」 is not 「军师联盟」.
+ * The comparable forms of an entry's title: the title, the whole subtitle after its first
+ * structural delimiter (「大军师司马懿：虎啸龙吟」 → 「虎啸龙吟」, 「Example: Another World」 →
+ * 「Another World」), and what follows the series' title when the title starts with it. Never a
+ * last word alone, and each must equal a season's name in full: 「军师联盟 精华版」 is not 「军师联盟」.
  */
-function entryTitleKeys(title: string | null | undefined): string[] {
+function entryTitleKeys(
+  title: string | null | undefined,
+  seriesTitles: readonly string[],
+): string[] {
   const trimmed = title?.trim();
   if (!trimmed) return [];
-  const parts = trimmed.split(SUBTITLE_SEPARATOR).filter(Boolean);
-  const keys = new Set([normalizeTitleForComparison(trimmed)]);
-  if (parts.length > 1) keys.add(normalizeTitleForComparison(parts.at(-1)!));
+  const full = normalizeTitleForComparison(trimmed);
+  const keys = new Set([full]);
+  const delimiter = SUBTITLE_DELIMITER.exec(trimmed);
+  if (delimiter && delimiter.index > 0)
+    keys.add(normalizeTitleForComparison(trimmed.slice(delimiter.index + delimiter[0].length)));
+  for (const series of seriesTitles) {
+    if (full.length > series.length && full.startsWith(series)) keys.add(full.slice(series.length));
+  }
   return [...keys].filter((k) => k.length >= 2);
 }
 
@@ -652,13 +663,14 @@ export function tmdbSeasonNamePlacement(
   if (!isOneCatalogEntry(entry)) return null;
   const only = entry.seasons.find((s) => s.season === 1)!;
   if (only.airYear == null || only.episodeCount <= 0) return null;
-  const titles = new Set(entryTitleKeys(entry.title));
-  if (titles.size === 0) return null;
   const series = tmdbNames.seriesTitles.flatMap((t) => {
     const n = t ? normalizeTitleForComparison(t) : "";
     return n ? [n] : [];
   });
+  const titles = new Set(entryTitleKeys(entry.title, series));
+  if (titles.size === 0) return null;
   const regular = tmdbSeasons.filter((s) => s.season > 0);
+  // Seasons matching any of the title's forms: more than one, by whichever form, places nothing.
   const named = regular.filter((s) => {
     const name = tmdbNames.names[s.season];
     return name !== undefined && seasonNameKeys(name, series).some((k) => titles.has(k));

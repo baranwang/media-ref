@@ -99,6 +99,42 @@ describe("a season Douban names by its subtitle lands on TMDB's season of that n
         seriesTitles: [],
       }),
     ).toMatchObject({ season: 2 });
+    // After the series' title with only a space between, the rest is the subtitle.
+    expect(
+      tmdbSeasonNamePlacement(entry("某剧 风起", 24, 2022), tmdb, {
+        names: { 2: "风起" },
+        seriesTitles: ["某剧"],
+      }),
+    ).toMatchObject({ season: 2 });
+  });
+
+  test("a subtitle is whole after its delimiter, never its last word alone", () => {
+    const tmdb: Season[] = [
+      { season: 1, episodeCount: 12, airYear: 2024 },
+      { season: 2, episodeCount: 12, airYear: 2024 },
+    ];
+    const names = { names: { 1: "Another World", 2: "World" }, seriesTitles: ["Example"] };
+    expect(tmdbSeasonNamePlacement(entry("Example: Another World", 12, 2024), tmdb, names)).toEqual(
+      { season: 1, rule: "same_year_and_count" },
+    );
+    expect(tmdbSeasonNamePlacement(entry("Example Another World", 12, 2024), tmdb, names)).toEqual({
+      season: 1,
+      rule: "same_year_and_count",
+    });
+    // No series title to split at: a bare space is no delimiter, and 「World」 is not the title.
+    expect(
+      tmdbSeasonNamePlacement(entry("Other Another World", 12, 2024), tmdb, {
+        ...names,
+        seriesTitles: [],
+      }),
+    ).toBeNull();
+    // Two seasons matching the title's forms, one its whole title and one its subtitle: no guess.
+    expect(
+      tmdbSeasonNamePlacement(entry("Example: Another World", 12, 2024), tmdb, {
+        names: { 1: "Example: Another World", 2: "Another World" },
+        seriesTitles: [],
+      }),
+    ).toBeNull();
   });
 
   test("the series' last season, still airing, may list fewer episodes than the entry", () => {
