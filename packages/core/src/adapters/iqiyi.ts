@@ -53,6 +53,11 @@ import {
  *     `data.epsodelist` and keeping only `contentType === 1` feature episodes. When every episode
  *     has a distinct positive `order` (its episode number) the list is sorted by it, and a gap in
  *     those numbers (a taken-down episode) leaves `featureEpisodeCount` null.
+ *   - avlistinfo can answer `A00003` for one album at every page that reaches a bad row (拔刺,
+ *     #342). The list then comes from the `selector_bk` block of the signed `lw/base_info` page
+ *     for the album's first episode (`content_type === 1`, numbered by `album_order`). When that
+ *     page has no list for the album, the album is found with no feature episodes and an unknown
+ *     count, so the gate rejects the mapping instead of retrying it forever.
  * - Movies (`id` ending in `00`, or fallback when `album/album/baseinfo` returns `A00001`):
  *   - `GET https://pcw-api.iqiyi.com/video/video/baseinfo/<id>` for title, `channelId`, release
  *     year (`period` / `publishTime`), and 1 feature item.
@@ -652,7 +657,15 @@ async function resolveVideoPageToCanonicalId(
 
 type FetchAvListResult =
   | { status: "ok"; episodes: FeatureEpisode[] | null; numberingGap: boolean }
+  // avlistinfo cannot list this album; another source has to (#342).
+  | { status: "unavailable"; reason: string }
   | { status: "transient_error"; reason: string };
+
+type EpisodeListResult = Exclude<FetchAvListResult, { status: "unavailable" }>;
+
+// avlistinfo's backend fails on some albums with this code at every page that reaches a bad row
+// (拔刺: size=50 never answers, size=5 stops at page 4), so retrying it does not help.
+const IQIYI_AVLIST_UNAVAILABLE_CODE = "A00003";
 
 const IQIYI_LW_BASE_INFO_API = "https://www.iqiyi.com/prelw/tvg/v2/lw/base_info";
 // Public signing secret of iQIYI's web client for the lw/tvg endpoints.
@@ -697,18 +710,23 @@ async function fetchIqiyiJson(
   }
 }
 
-/**
- * Broadcast list of a variety album: the signed `lw/base_info` page for one of its episodes has a
- * `source_selector_bk` block with one group per album (usually per year); the album's own group is
- * either inline or a signed selector URL.
- */
-async function fetchVarietySelectorEpisodes(
-  albumId: string,
+/** Follows a page URL named by an lw response, only to iQIYI over HTTPS. */
+async function fetchIqiyiLinkedJson(
+  raw: string,
+  outbound: OutboundClient,
+): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; reason: string }> {
+  const next = URL.parse(raw);
+  if (!next || next.protocol !== "https:" || !/(^|\.)iqiyi\.com$/i.test(next.hostname)) {
+    return { ok: false, reason: "unexpected_episode_page_url" };
+  }
+  return fetchIqiyiJson(next.toString(), outbound);
+}
+
+/** The blocks of the signed `lw/base_info` page iQIYI's web player shows for one episode. */
+async function fetchLwBaseInfoBlocks(
   tvId: string,
   outbound: OutboundClient,
-): Promise<
-  { status: "ok"; episodes: FeatureEpisode[] } | { status: "transient_error"; reason: string }
-> {
+): Promise<{ ok: true; blocks: Record<string, unknown>[] } | { ok: false; reason: string }> {
   const params: Record<string, string> = {
     entity_id: tvId,
     device_id: "qd5fwuaj4hunxxdgzwkcqmefeb3ww5hx",
@@ -733,37 +751,53 @@ async function fetchVarietySelectorEpisodes(
     outbound,
   );
   if (!page.ok) {
-    return { status: "transient_error", reason: page.reason };
+    return page;
   }
   if (page.data.status_code !== 0) {
-    return {
-      status: "transient_error",
-      reason: `iqiyi_lw_status_${String(page.data.status_code)}`,
-    };
+    return { ok: false, reason: `iqiyi_lw_status_${String(page.data.status_code)}` };
   }
-
   const tabs = asRecord(asRecord(page.data.data)?.template)?.tabs;
   const blocks = (Array.isArray(tabs) ? tabs : []).flatMap((tab) => {
     const b = asRecord(tab)?.blocks;
     return Array.isArray(b) ? b : [];
   });
-  const selector = blocks.map(asRecord).find((b) => b?.bk_id === "source_selector_bk");
+  return { ok: true, blocks: blocks.map(asRecord).filter((b) => b !== null) };
+}
+
+/** One album's group in an lw selector block (`entity_id` is the album id). */
+function findLwAlbumGroup(
+  blocks: Record<string, unknown>[],
+  bkId: string,
+  albumId: string,
+): Record<string, unknown> | null {
+  const selector = blocks.find((b) => b.bk_id === bkId);
   const groups = asRecord(selector?.data)?.data;
-  const group = (Array.isArray(groups) ? groups : [])
-    .map(asRecord)
-    .find((g) => g !== null && String(g.entity_id) === albumId);
+  return (
+    (Array.isArray(groups) ? groups : [])
+      .map(asRecord)
+      .find((g) => g !== null && String(g.entity_id) === albumId) ?? null
+  );
+}
+
+/**
+ * Broadcast list of a variety album: the lw page's `source_selector_bk` block has one group per
+ * album (usually per year); the album's own group is either inline or a signed selector URL.
+ */
+async function varietySelectorEpisodes(
+  albumId: string,
+  blocks: Record<string, unknown>[],
+  outbound: OutboundClient,
+): Promise<
+  { status: "ok"; episodes: FeatureEpisode[] } | { status: "transient_error"; reason: string }
+> {
+  const group = findLwAlbumGroup(blocks, "source_selector_bk", albumId);
   if (!group) {
     return { status: "ok", episodes: [] };
   }
 
   let rows: unknown = group.videos;
   if (typeof rows === "string") {
-    // The response names the next page's URL; only follow it to iQIYI over HTTPS.
-    const next = URL.parse(rows);
-    if (!next || next.protocol !== "https:" || !/(^|\.)iqiyi\.com$/i.test(next.hostname)) {
-      return { status: "transient_error", reason: "unexpected_episode_page_url" };
-    }
-    const groupPage = await fetchIqiyiJson(next.toString(), outbound);
+    const groupPage = await fetchIqiyiLinkedJson(rows, outbound);
     if (!groupPage.ok) {
       return { status: "transient_error", reason: groupPage.reason };
     }
@@ -794,6 +828,94 @@ async function fetchVarietySelectorEpisodes(
     }
   }
   return { status: "ok", episodes };
+}
+
+/**
+ * Episode list of a drama-like album from the lw page's `selector_bk` block (the web player's
+ * 选集): the album's group holds `feature_paged`, its episodes paged by range ("1-50", "51-100",
+ * listed in order by `page_keys`), inline or behind a signed selector URL. Previews sit among the
+ * features with `content_type` 3. `episodes: null` means the page has no list for the album.
+ */
+async function albumSelectorEpisodes(
+  albumId: string,
+  blocks: Record<string, unknown>[],
+  outbound: OutboundClient,
+): Promise<EpisodeListResult> {
+  const group = findLwAlbumGroup(blocks, "selector_bk", albumId);
+  if (!group) {
+    return { status: "ok", episodes: null, numberingGap: false };
+  }
+  let videos: unknown = group.videos;
+  if (typeof videos === "string") {
+    const groupPage = await fetchIqiyiLinkedJson(videos, outbound);
+    if (!groupPage.ok) {
+      return { status: "transient_error", reason: groupPage.reason };
+    }
+    videos = asRecord(groupPage.data.data)?.videos;
+  }
+  const paged = asRecord(asRecord(videos)?.feature_paged);
+  if (!paged) {
+    return { status: "ok", episodes: null, numberingGap: false };
+  }
+  const pageKeys = asRecord(videos)?.page_keys;
+  const keys = Array.isArray(pageKeys) ? pageKeys.map(String) : Object.keys(paged);
+
+  const episodes: FeatureEpisode[] = [];
+  const orders: (number | null)[] = [];
+  const seen = new Set<string>();
+  for (const key of keys) {
+    const items = paged[key];
+    for (const raw of Array.isArray(items) ? items : []) {
+      const item = asRecord(raw);
+      if (!item || !isFeatureContentType(item.content_type)) {
+        continue;
+      }
+      const nativeEpisodeId = parseQipuId(item.qipu_id);
+      if (nativeEpisodeId) {
+        if (seen.has(nativeEpisodeId)) {
+          continue;
+        }
+        seen.add(nativeEpisodeId);
+      }
+      const order = parsePositiveInt(item.album_order);
+      const title =
+        nonEmptyString(item.short_title) ??
+        nonEmptyString(item.title) ??
+        (order !== null ? String(order) : null);
+      const longTitle = nonEmptyString(item.title);
+      orders.push(order);
+      episodes.push({
+        index: episodes.length + 1,
+        ...(nativeEpisodeId ? { nativeEpisodeId } : {}),
+        ...(title ? { title } : {}),
+        ...(longTitle && longTitle !== title ? { longTitle } : {}),
+        airDate: null,
+      });
+    }
+  }
+  return { status: "ok", ...numberEpisodesByOrder(episodes, orders) };
+}
+
+/**
+ * `order` is the episode number ("第N集") only when every episode has a distinct positive one;
+ * otherwise (all 0, or one value shared by the parts of one episode) the listed order stands.
+ */
+function numberEpisodesByOrder(
+  episodes: FeatureEpisode[],
+  orders: (number | null)[],
+): { episodes: FeatureEpisode[]; numberingGap: boolean } {
+  if (orders.some((order) => order === null) || new Set(orders).size !== orders.length) {
+    return { episodes, numberingGap: false };
+  }
+  const numbered = episodes
+    .map((episode, i) => ({ episode, order: orders[i]! }))
+    .toSorted((a, b) => a.order - b.order);
+  return {
+    episodes: numbered.map(({ episode }, i) => ({ ...episode, index: i + 1 })),
+    // A taken-down episode keeps its number out of the list (熊出没全集 skips 第523集), so the
+    // episodes after it no longer sit at their own number.
+    numberingGap: numbered.some(({ order }, i) => i > 0 && order !== numbered[i - 1]!.order + 1),
+  };
 }
 
 async function fetchAlbumFeatureEpisodes(
@@ -830,6 +952,9 @@ async function fetchAlbumFeatureEpisodes(
     }
     if (isIqiyiNotFoundCode(envelope.code)) {
       return { status: "ok", episodes: null, numberingGap: false };
+    }
+    if (envelope.code === IQIYI_AVLIST_UNAVAILABLE_CODE) {
+      return { status: "unavailable", reason: `iqiyi_code_${envelope.code}` };
     }
     if (envelope.code !== "A00000") {
       return { status: "transient_error", reason: `iqiyi_code_${envelope.code}` };
@@ -901,21 +1026,7 @@ async function fetchAlbumFeatureEpisodes(
   if (!sawValidEpisodeList) {
     return { status: "ok", episodes: null, numberingGap: false };
   }
-  // `order` is the episode number ("第N集") only when every episode has a distinct positive one;
-  // otherwise (all 0, or one value shared by the parts of one episode) the API order stands.
-  if (orders.some((order) => order === null) || new Set(orders).size !== orders.length) {
-    return { status: "ok", episodes, numberingGap: false };
-  }
-  const numbered = episodes
-    .map((episode, i) => ({ episode, order: orders[i]! }))
-    .toSorted((a, b) => a.order - b.order);
-  return {
-    status: "ok",
-    episodes: numbered.map(({ episode }, i) => ({ ...episode, index: i + 1 })),
-    // A taken-down episode keeps its number out of the list (熊出没全集 skips 第523集), so the
-    // episodes after it no longer sit at their own number.
-    numberingGap: numbered.some(({ order }, i) => i > 0 && order !== numbered[i - 1]!.order + 1),
-  };
+  return { status: "ok", ...numberEpisodesByOrder(episodes, orders) };
 }
 
 async function fetchAlbumCollection(
@@ -973,18 +1084,45 @@ async function fetchAlbumCollection(
     parseTimestampYearCst(data.publishTime) ??
     (mediaType === "movie" ? parseFourDigitYear(data.period) : null);
 
-  const avListResult = await fetchAlbumFeatureEpisodes(canonicalId, outbound);
-  if (avListResult.status === "transient_error") {
-    return { status: "transient_error", reason: avListResult.reason };
+  const sampleTvId =
+    parsePositiveIdString(firstVideo?.tvId) ??
+    parsePositiveIdString(asRecord(data.latestVideo)?.tvId);
+  const avList = await fetchAlbumFeatureEpisodes(canonicalId, outbound);
+  if (avList.status === "transient_error") {
+    return { status: "transient_error", reason: avList.reason };
+  }
+  let lwBlocks: Record<string, unknown>[] | null = null;
+  let avListResult: EpisodeListResult;
+  if (avList.status === "unavailable") {
+    // The web player's own 选集 lists the album instead. Without it the count stays unknown, which
+    // the gate rejects: a code that answers the same every time is not worth retrying (#342).
+    avListResult = { status: "ok", episodes: null, numberingGap: false };
+    if (sampleTvId) {
+      const page = await fetchLwBaseInfoBlocks(sampleTvId, outbound);
+      if (!page.ok) {
+        return { status: "transient_error", reason: page.reason };
+      }
+      lwBlocks = page.blocks;
+      avListResult = await albumSelectorEpisodes(canonicalId, lwBlocks, outbound);
+      if (avListResult.status === "transient_error") {
+        return { status: "transient_error", reason: avListResult.reason };
+      }
+    }
+  } else {
+    avListResult = avList;
   }
 
   let featureEpisodes = avListResult.episodes ?? [];
   // Variety albums list no feature episodes here; their broadcasts live in the source selector.
-  const sampleTvId =
-    parsePositiveIdString(firstVideo?.tvId) ??
-    parsePositiveIdString(asRecord(data.latestVideo)?.tvId);
   if (featureEpisodes.length === 0 && mediaType !== "movie" && sampleTvId) {
-    const variety = await fetchVarietySelectorEpisodes(canonicalId, sampleTvId, outbound);
+    if (!lwBlocks) {
+      const page = await fetchLwBaseInfoBlocks(sampleTvId, outbound);
+      if (!page.ok) {
+        return { status: "transient_error", reason: page.reason };
+      }
+      lwBlocks = page.blocks;
+    }
+    const variety = await varietySelectorEpisodes(canonicalId, lwBlocks, outbound);
     if (variety.status === "transient_error") {
       return { status: "transient_error", reason: variety.reason };
     }
