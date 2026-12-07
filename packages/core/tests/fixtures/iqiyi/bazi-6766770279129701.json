@@ -1,0 +1,303 @@
+{
+  "_source": "Recorded 2026-12-08 for iQIYI album 6766770279129701 (拔刺, #342): pcw-api album/album/baseinfo (trimmed), albums/album/avlistinfo?page=1&size=50, and the signed prelw/tvg/v2/lw/base_info page for its first episode (trimmed to the selector_bk block and the fields the adapter reads).",
+  "baseinfo": {
+    "code": "A00000",
+    "data": {
+      "albumId": 6766770279129701,
+      "name": "拔刺",
+      "channelId": 2,
+      "videoCount": 36,
+      "latestOrder": 14,
+      "period": "2026-12-07",
+      "firstVideo": {
+        "tvId": 4831144092273300,
+        "name": "拔刺第1集",
+        "period": "2026-12-07",
+        "order": 1,
+        "contentType": 1
+      },
+      "latestVideo": {
+        "tvId": 5885190016174600,
+        "name": "拔刺第14集",
+        "period": "2026-12-07",
+        "order": 14,
+        "contentType": 1
+      }
+    }
+  },
+  "avlistUnavailable": {
+    "code": "A00003",
+    "data": {
+      "code": "A00009",
+      "data": "",
+      "message": "",
+      "timestamp": "20261208000653"
+    },
+    "errMsg": "/service/base/album - avlistInfo"
+  },
+  "lwBaseInfo": {
+    "status_code": 0,
+    "data": {
+      "template": {
+        "tabs": [
+          {
+            "blocks": [
+              {
+                "bk_id": "meta_info_bk",
+                "bk_type": "meta"
+              },
+              {
+                "bk_id": "selector_bk",
+                "bk_type": "album_episodes",
+                "data": {
+                  "data": [
+                    {
+                      "entity_id": 6766770279129701,
+                      "video_list_type": "num",
+                      "videos": {
+                        "feature_paged": {
+                          "1-14": [
+                            {
+                              "qipu_id": 4831144092273300,
+                              "album_order": 1,
+                              "title": "拔刺第1集",
+                              "short_title": "拔刺第1集",
+                              "short_display_name": "拔刺第1集",
+                              "phase_title": "",
+                              "content_type": 1,
+                              "mark_type_show": 18
+                            },
+                            {
+                              "qipu_id": 3878171065268900,
+                              "album_order": 2,
+                              "title": "2",
+                              "short_display_name": "2",
+                              "content_type": 3,
+                              "mark_type_show": 17
+                            },
+                            {
+                              "qipu_id": 7248069791436600,
+                              "album_order": 3,
+                              "title": "3",
+                              "short_display_name": "3",
+                              "content_type": 3,
+                              "mark_type_show": 17
+                            },
+                            {
+                              "qipu_id": 1725157930059800,
+                              "album_order": 4,
+                              "title": "4",
+                              "short_display_name": "4",
+                              "content_type": 3,
+                              "mark_type_show": 17
+                            },
+                            {
+                              "qipu_id": 5371803873647900,
+                              "album_order": 5,
+                              "title": "5",
+                              "short_display_name": "5",
+                              "content_type": 3,
+                              "mark_type_show": 17
+                            },
+                            {
+                              "qipu_id": 4187004916647900,
+                              "album_order": 6,
+                              "title": "6",
+                              "short_display_name": "6",
+                              "content_type": 3,
+                              "mark_type_show": 17
+                            },
+                            {
+                              "qipu_id": 8834753838177400,
+                              "album_order": 7,
+                              "title": "7",
+                              "short_display_name": "7",
+                              "content_type": 3,
+                              "mark_type_show": 17
+                            },
+                            {
+                              "qipu_id": 8871653467132000,
+                              "album_order": 2,
+                              "title": "拔刺第2集",
+                              "short_title": "拔刺第2集",
+                              "short_display_name": "拔刺第2集",
+                              "phase_title": "",
+                              "content_type": 1,
+                              "mark_type_show": 4
+                            },
+                            {
+                              "qipu_id": 7276145596075400,
+                              "album_order": 3,
+                              "title": "拔刺第3集",
+                              "short_title": "拔刺第3集",
+                              "short_display_name": "拔刺第3集",
+                              "phase_title": "",
+                              "content_type": 1,
+                              "mark_type_show": 4
+                            },
+                            {
+                              "qipu_id": 8016544673504900,
+                              "album_order": 4,
+                              "title": "拔刺第4集",
+                              "short_title": "拔刺第4集",
+                              "short_display_name": "拔刺第4集",
+                              "phase_title": "",
+                              "content_type": 1,
+                              "mark_type_show": 4
+                            },
+                            {
+                              "qipu_id": 8155319365177200,
+                              "album_order": 5,
+                              "title": "拔刺第5集",
+                              "short_title": "拔刺第5集",
+                              "short_display_name": "拔刺第5集",
+                              "phase_title": "",
+                              "content_type": 1,
+                              "mark_type_show": 4
+                            },
+                            {
+                              "qipu_id": 3997693776501300,
+                              "album_order": 6,
+                              "title": "拔刺第6集",
+                              "short_title": "拔刺第6集",
+                              "short_display_name": "拔刺第6集",
+                              "phase_title": "",
+                              "content_type": 1,
+                              "mark_type_show": 4
+                            },
+                            {
+                              "qipu_id": 3941542167183800,
+                              "album_order": 7,
+                              "title": "拔刺第7集",
+                              "short_title": "拔刺第7集",
+                              "short_display_name": "拔刺第7集",
+                              "phase_title": "",
+                              "content_type": 1,
+                              "mark_type_show": 4
+                            },
+                            {
+                              "qipu_id": 4108392663508000,
+                              "album_order": 8,
+                              "title": "拔刺第8集",
+                              "short_title": "拔刺第8集",
+                              "short_display_name": "拔刺第8集",
+                              "phase_title": "",
+                              "content_type": 1,
+                              "mark_type_show": 4
+                            },
+                            {
+                              "qipu_id": 5417527327014500,
+                              "album_order": 9,
+                              "title": "拔刺第9集",
+                              "short_title": "拔刺第9集",
+                              "short_display_name": "拔刺第9集",
+                              "phase_title": "",
+                              "content_type": 1,
+                              "mark_type_show": 4
+                            },
+                            {
+                              "qipu_id": 5455229121802300,
+                              "album_order": 10,
+                              "title": "拔刺第10集",
+                              "short_title": "拔刺第10集",
+                              "short_display_name": "拔刺第10集",
+                              "phase_title": "",
+                              "content_type": 1,
+                              "mark_type_show": 4
+                            },
+                            {
+                              "qipu_id": 2144690668350200,
+                              "album_order": 11,
+                              "title": "拔刺第11集",
+                              "short_title": "拔刺第11集",
+                              "short_display_name": "拔刺第11集",
+                              "phase_title": "",
+                              "content_type": 1,
+                              "mark_type_show": 4
+                            },
+                            {
+                              "qipu_id": 4185400584916500,
+                              "album_order": 12,
+                              "title": "拔刺第12集",
+                              "short_title": "拔刺第12集",
+                              "short_display_name": "拔刺第12集",
+                              "phase_title": "",
+                              "content_type": 1,
+                              "mark_type_show": 4
+                            },
+                            {
+                              "qipu_id": 1820615665917900,
+                              "album_order": 13,
+                              "title": "拔刺第13集",
+                              "short_title": "拔刺第13集",
+                              "short_display_name": "拔刺第13集",
+                              "phase_title": "",
+                              "content_type": 1,
+                              "mark_type_show": 4
+                            },
+                            {
+                              "qipu_id": 5885190016174600,
+                              "album_order": 14,
+                              "title": "拔刺第14集",
+                              "short_title": "拔刺第14集",
+                              "short_display_name": "拔刺第14集",
+                              "phase_title": "",
+                              "content_type": 1,
+                              "mark_type_show": 4
+                            },
+                            {
+                              "qipu_id": 6762759453611900,
+                              "album_order": 15,
+                              "title": "15",
+                              "short_title": "拔刺  第15集预告",
+                              "short_display_name": "15",
+                              "phase_title": "",
+                              "content_type": 3,
+                              "mark_type_show": 17
+                            },
+                            {
+                              "qipu_id": 6016745215227400,
+                              "album_order": 16,
+                              "title": "16",
+                              "short_title": "拔刺  第16集预告",
+                              "short_display_name": "16",
+                              "phase_title": "",
+                              "content_type": 3,
+                              "mark_type_show": 17
+                            },
+                            {
+                              "qipu_id": 6696981854069700,
+                              "album_order": 17,
+                              "title": "17",
+                              "short_title": "拔刺  第17集预告",
+                              "short_display_name": "17",
+                              "phase_title": "",
+                              "content_type": 3,
+                              "mark_type_show": 17
+                            },
+                            {
+                              "qipu_id": 3807580470637900,
+                              "album_order": 18,
+                              "title": "18",
+                              "short_title": "拔刺  第18集预告",
+                              "short_display_name": "18",
+                              "phase_title": "",
+                              "content_type": 3,
+                              "mark_type_show": 17
+                            }
+                          ]
+                        },
+                        "page_keys": ["1-14"],
+                        "feature_count": 14
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

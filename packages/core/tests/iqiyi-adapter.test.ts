@@ -12,6 +12,7 @@ import {
 } from "../src/index.ts";
 import videoPageGongfu from "./fixtures/iqiyi/video-page-gongfu.json" with { type: "json" };
 import videoPageXmen2 from "./fixtures/iqiyi/video-page-xmen2.json" with { type: "json" };
+import bazi from "./fixtures/iqiyi/bazi-6766770279129701.json" with { type: "json" };
 
 function jsonResponse(url: string, payload: unknown, status = 200): ExternalHttpResponse {
   return {
@@ -1578,5 +1579,150 @@ describe("iQIYI Tier 3 search (#30)", () => {
     if (result.status !== "found") return;
     expect(result.info.title).toBe(video.name);
     expect(result.info.featureEpisodes[0]?.durationSeconds).toBeGreaterThan(3600);
+  });
+});
+
+describe("iQIYI avlistinfo answering A00003 (#342)", () => {
+  const BAZI_ID = "6766770279129701";
+  const bkSelector = bazi.lwBaseInfo.data.template.tabs[0]!.blocks[1]!;
+  const baziGroup = bkSelector.data!.data[0]!;
+
+  /** 拔刺 as recorded: avlistinfo fails, the lw page answers with `lw` (default: the recording). */
+  function baziStub(options: {
+    avlistPage1?: unknown;
+    lw?: (url: URL) => ExternalHttpResponse;
+    extra?: (url: URL) => ExternalHttpResponse | undefined;
+  }) {
+    let signed: URLSearchParams | null = null;
+    const outbound = createFakeOutboundClient({
+      fetchExternal(request) {
+        const url = new URL(request.url);
+        if (request.url === `https://pcw-api.iqiyi.com/album/album/baseinfo/${BAZI_ID}`) {
+          return jsonResponse(request.url, bazi.baseinfo);
+        }
+        if (url.pathname === "/albums/album/avlistinfo") {
+          if (url.searchParams.get("page") === "1" && options.avlistPage1) {
+            return jsonResponse(request.url, options.avlistPage1);
+          }
+          return jsonResponse(request.url, bazi.avlistUnavailable);
+        }
+        if (url.pathname === "/prelw/tvg/v2/lw/base_info") {
+          signed = url.searchParams;
+          return options.lw ? options.lw(url) : jsonResponse(request.url, bazi.lwBaseInfo);
+        }
+        const extra = options.extra?.(url);
+        if (extra) return extra;
+        throw new Error(`Unexpected request: ${request.url}`);
+      },
+    });
+    return { outbound, signed: () => signed };
+  }
+
+  const IQIYI_LW_URL = "https://www.iqiyi.com/prelw/tvg/v2/lw/base_info";
+
+  function lwPage(group: unknown): ExternalHttpResponse {
+    return jsonResponse(IQIYI_LW_URL, {
+      status_code: 0,
+      data: {
+        template: {
+          tabs: [{ blocks: [{ bk_id: "selector_bk", data: { data: group ? [group] : [] } }] }],
+        },
+      },
+    });
+  }
+
+  const baziFeatures = [
+    "4831144092273300",
+    "8871653467132000",
+    "7276145596075400",
+    "8016544673504900",
+    "8155319365177200",
+    "3997693776501300",
+    "3941542167183800",
+    "4108392663508000",
+    "5417527327014500",
+    "5455229121802300",
+    "2144690668350200",
+    "4185400584916500",
+    "1820615665917900",
+    "5885190016174600",
+  ];
+
+  test("the episode list comes from the web player's 选集 (selector_bk), previews left out", async () => {
+    const { outbound, signed } = baziStub({});
+    const result = await iqiyiAdapter.fetchCollection(BAZI_ID, outbound);
+    expect(result.status).toBe("found");
+    if (result.status !== "found") return;
+    expect(result.info.title).toBe("拔刺");
+    expect(result.info.featureEpisodeCount).toBe(14);
+    expect(result.info.featureEpisodes.map((e) => e.nativeEpisodeId)).toEqual(baziFeatures);
+    expect(result.info.featureEpisodes[0]).toEqual({
+      index: 1,
+      nativeEpisodeId: "4831144092273300",
+      title: "拔刺第1集",
+      airDate: null,
+    });
+    expect(result.info.featureEpisodes[13]).toMatchObject({ index: 14, title: "拔刺第14集" });
+    expect(signed()!.get("entity_id")).toBe("4831144092273300");
+    expect(signed()!.get("sign")).toMatch(/^[0-9A-F]{32}$/);
+  });
+
+  test("an A00003 on a later page drops the partial list for the selector's", async () => {
+    const { outbound } = baziStub({
+      avlistPage1: {
+        code: "A00000",
+        data: {
+          total: 18,
+          epsodelist: [{ tvId: 4831144092273300, order: 1, name: "拔刺第1集", contentType: 1 }],
+        },
+      },
+    });
+    const result = await iqiyiAdapter.fetchCollection(BAZI_ID, outbound);
+    expect(result.status === "found" && result.info.featureEpisodeCount).toBe(14);
+  });
+
+  test("a selector group behind a page URL is followed on iQIYI only", async () => {
+    const pageUrl = "https://mesh.if.iqiyi.com/tvg/v2/selector?album_id=6766770279129701";
+    const { outbound } = baziStub({
+      lw: () => lwPage({ entity_id: Number(BAZI_ID), videos: pageUrl }),
+      extra: (url) =>
+        url.toString() === pageUrl
+          ? jsonResponse(pageUrl, {
+              status_code: 0,
+              data: { entity_id: Number(BAZI_ID), videos: baziGroup.videos },
+            })
+          : undefined,
+    });
+    const result = await iqiyiAdapter.fetchCollection(BAZI_ID, outbound);
+    expect(result.status === "found" && result.info.featureEpisodeCount).toBe(14);
+
+    const offsite = baziStub({
+      lw: () => lwPage({ entity_id: Number(BAZI_ID), videos: "https://evil.example/page" }),
+    });
+    expect((await iqiyiAdapter.fetchCollection(BAZI_ID, offsite.outbound)).status).toBe(
+      "transient_error",
+    );
+    expect(offsite.outbound.httpRequests.some((r) => r.url.includes("evil.example"))).toBe(false);
+  });
+
+  test("with no list anywhere the album is found with an unknown count, not retried", async () => {
+    const { outbound } = baziStub({ lw: () => lwPage(null) });
+    const result = await iqiyiAdapter.fetchCollection(BAZI_ID, outbound);
+    expect(result.status).toBe("found");
+    if (result.status !== "found") return;
+    expect(result.info.featureEpisodes).toEqual([]);
+    expect(result.info.featureEpisodeCount).toBeNull();
+    // One lw page serves both selectors.
+    expect(outbound.httpRequests.filter((r) => r.url.includes("/lw/base_info"))).toHaveLength(1);
+  });
+
+  test("a failing lw page stays a transient error", async () => {
+    const { outbound } = baziStub({
+      lw: (url) => ({ status: 502, headers: {}, body: "Bad Gateway", url: url.toString() }),
+    });
+    expect(await iqiyiAdapter.fetchCollection(BAZI_ID, outbound)).toEqual({
+      status: "transient_error",
+      reason: "http_502",
+    });
   });
 });
