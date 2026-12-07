@@ -70,7 +70,7 @@ const BILIBILI_SEASONS: Record<string, Record<string, unknown>> = {
     ...premieredOn("2020-10-03 01:25:00"),
     episodes: bilibiliEpisodes(24, 341200),
   },
-  // A dubbed copy of season 1: passes the same automatic check, so only the judge can choose.
+  // A dubbed copy of season 1: its title marks the dub, so the gate holds it for review.
   "34431": {
     season_id: 34431,
     title: "咒术回战（中配）",
@@ -79,6 +79,16 @@ const BILIBILI_SEASONS: Record<string, Record<string, unknown>> = {
     total: 24,
     ...premieredOn("2020-10-03 01:25:00"),
     episodes: bilibiliEpisodes(24, 343200),
+  },
+  // Another album of season 1 with nothing marking it: passes the same check as ss34430.
+  "34432": {
+    season_id: 34432,
+    title: "咒术回战（港澳台）",
+    jp_title: "呪術廻戦",
+    type: 1,
+    total: 24,
+    ...premieredOn("2020-10-03 01:25:00"),
+    episodes: bilibiliEpisodes(24, 344200),
   },
   "45574": {
     season_id: 45574,
@@ -89,6 +99,16 @@ const BILIBILI_SEASONS: Record<string, Record<string, unknown>> = {
     total: 23,
     ...premieredOn("2023-07-06 23:56:00"),
     episodes: bilibiliEpisodes(23, 750100),
+  },
+  // A film (type 2): never season 1 of the series, whatever the segments say.
+  "34600": {
+    season_id: 34600,
+    title: "咒术回战 0",
+    jp_title: "劇場版 呪術廻戦 0",
+    type: 2,
+    total: 1,
+    ...premieredOn("2021-12-24 00:00:00"),
+    episodes: bilibiliEpisodes(1, 346000),
   },
   // A long collection: get_collection lists it in windows of 80.
   "34500": {
@@ -254,6 +274,30 @@ function openNamespaces(request: ModelInvocationRequest): string[] {
     .namespace.enum;
 }
 
+/**
+ * A model that, shown a mapping's gate conflicts, submits it again unchanged (sending it to the
+ * review agent), as tests written before the submit-time gate expect.
+ */
+function insistingOnGate(
+  model: (request: ModelInvocationRequest) => ModelInvocationResponse,
+): (request: ModelInvocationRequest) => ModelInvocationResponse {
+  return (request) => {
+    const lastAssistant = request.messages.findLastIndex((m) => m.role === "assistant");
+    const sentBack = request.messages
+      .slice(lastAssistant + 1)
+      .filter((m) => m.role === "tool" && m.content.includes('"GATE_CONFLICTS"'));
+    const calls = request.messages[lastAssistant]?.toolCalls ?? [];
+    const again = sentBack.flatMap((m) => calls.filter((c) => c.id === m.toolCallId));
+    return again.length > 0
+      ? {
+          content: null,
+          toolCalls: again.map((c) => ({ ...c, id: `${c.id}_again` })),
+          model: "test-model",
+        }
+      : model(request);
+  };
+}
+
 /** A model that concludes every open namespace as not found in one turn. */
 function markAllNotFound(request: ModelInvocationRequest): ModelInvocationResponse {
   return {
@@ -334,7 +378,7 @@ describe("Exploration agent: discover → judge → gate", () => {
 
     const outbound = createFakeOutboundClient({
       fetchExternal: createHttpStub(stub),
-      invokeModel,
+      invokeModel: insistingOnGate(invokeModel),
       ...(callWebTool ? { callWebTool } : {}),
     });
     const emitted: JobQueueMessage[] = [];
@@ -466,6 +510,58 @@ describe("Exploration agent: discover → judge → gate", () => {
     void worker;
   });
 
+  test("an identical request another run left pending answers this platform instead of an error", async () => {
+    const { testDb, mediaId, outbound, explore } = await setup({
+      kan360Rows: [["咒术回战", "2020", "34430"]],
+    });
+    await explore();
+    // The fast path's request now belongs to another run (another demand of the same media).
+    const first = await testDb.writeDb
+      .updateTable("change_requests")
+      .set({ demand_id: null, task_id: null })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await testDb.writeDb
+      .updateTable("demands")
+      .set({ status: "open", next_eligible_at: T0 })
+      .where("media_id", "=", mediaId)
+      .execute();
+
+    const later = new Date(T0.getTime() + 60_000);
+    const emitted: JobQueueMessage[] = [];
+    const again = createBackgroundWorker({
+      db: testDb.writeDb,
+      outbound,
+      queue: {
+        async send(message) {
+          emitted.push(message);
+        },
+      },
+      config: { enableDailyTmdbSync: false, exploration: { dailyBudget: 10 } },
+      now: () => later,
+    });
+    await again.scheduled(createScheduledController(later));
+    await again.queue(createQueueBatch(emitted.filter((m) => m.jobType === EXPLORATION_JOB_TYPE)));
+
+    expect(await testDb.readDb.selectFrom("change_requests").select("id").execute()).toEqual([
+      { id: first.id },
+    ]);
+    const job = await testDb.readDb
+      .selectFrom("background_jobs")
+      .select("result")
+      .where("job_type", "=", EXPLORATION_JOB_TYPE)
+      .orderBy("created_at", "desc")
+      .executeTakeFirstOrThrow();
+    expect(job.result?.platformOutcomes).toContainEqual(
+      expect.objectContaining({
+        namespace: "bilibili",
+        status: "submitted",
+        changeRequestId: first.id,
+        reason: "duplicate_of_pending_request",
+      }),
+    );
+  });
+
   /** Season 1 shortened to 23 episodes, so season 2's collection (ss45574, 2023, 23 eps) fits it. */
   async function setSeasonOneLength(testDb: TestDbHandle, mediaId: string) {
     await testDb.writeDb
@@ -541,7 +637,7 @@ describe("Exploration agent: discover → judge → gate", () => {
             model: "test-model",
           };
         }
-        replies.push(JSON.parse(tools[0]!.content));
+        replies.push(JSON.parse(tools.at(-1)!.content));
         return markAllNotFound(request);
       };
       const { testDb, mediaId, outbound, explore } = await setup(
@@ -648,7 +744,7 @@ describe("Exploration agent: discover → judge → gate", () => {
       {
         kan360Rows: [
           ["咒术回战", "2020", "34430"],
-          ["咒术回战（中配）", "2020", "34431"],
+          ["咒术回战（港澳台）", "2020", "34432"],
         ],
       },
       invokeModel,
@@ -656,10 +752,10 @@ describe("Exploration agent: discover → judge → gate", () => {
 
     await explore();
 
-    // Two fetched candidates → no fast path; the prompt lists exactly those two.
+    // Two fetched candidates both pass → no fast path; the prompt lists exactly those two.
     const prompt = outbound.modelRequests[0]!.messages.find((m) => m.role === "user")!.content;
     expect(prompt).toContain('"canonicalId": "ss34430"');
-    expect(prompt).toContain('"canonicalId": "ss34431"');
+    expect(prompt).toContain('"canonicalId": "ss34432"');
     expect(outbound.modelRequests).toHaveLength(4);
     // All turns of one job share one session (routing stickiness).
     const sessions = new Set(outbound.modelRequests.map((r) => r.sessionId));
@@ -682,7 +778,7 @@ describe("Exploration agent: discover → judge → gate", () => {
   ] as const)(
     "a %s Douban subject's link wins the fast path over search hits (#130)",
     async (status, fetched) => {
-      // Five search-like candidates come first, one of them a dub that passes the gate too.
+      // Five search-like candidates come first, one of them a dub.
       const { testDb, mediaId, outbound, explore } = await setup({
         kan360Rows: [
           ["咒术回战（中配）", "2020", "34431"],
@@ -727,6 +823,18 @@ describe("Exploration agent: discover → judge → gate", () => {
     const demand = (await listDemands(testDb.readDb, { mediaId }))[0]!;
     expect(demand.status).toBe("open");
     expect(demand.notFoundCount).toBe(0);
+    // The outcome names the failing source, so re-runs can be traced to it.
+    const job = await testDb.readDb
+      .selectFrom("background_jobs")
+      .select("result")
+      .where("job_type", "=", EXPLORATION_JOB_TYPE)
+      .executeTakeFirstOrThrow();
+    expect(job.result?.platformOutcomes).toContainEqual(
+      expect.objectContaining({
+        status: "transient_error",
+        reason: "discovery_source_error: 360kan: http_500",
+      }),
+    );
   });
 
   test("all sources answer with nothing: every platform is not_found and the demand backs off", async () => {
@@ -1417,6 +1525,224 @@ describe("Exploration agent: discover → judge → gate", () => {
       .execute();
   }
 
+  test.each([
+    {
+      name: "a conflict no review may approve over is refused outright",
+      id: "34600",
+      segments: [{ season: 1, episodeStart: 1, episodeEnd: 1, targetEpisodeStart: 1 }],
+      first: { error: "GATE_NON_OVERRIDABLE", code: "media_type_mismatch" },
+      requests: 0,
+    },
+    {
+      name: "the others come back once; resubmitted unchanged, the request goes to review",
+      id: "45574",
+      segments: [{ season: 1, episodeStart: 1, episodeEnd: 23, targetEpisodeStart: 1 }],
+      first: { error: "GATE_CONFLICTS", code: "segment_year_mismatch" },
+      requests: 1,
+    },
+  ])("submit-time gate: $name", async ({ id, segments, first, requests }) => {
+    const invokeModel = (request: ModelInvocationRequest): ModelInvocationResponse =>
+      request.messages.some((m) => m.role === "tool")
+        ? markAllNotFound(request)
+        : {
+            content: null,
+            toolCalls: [
+              {
+                id: "call_s",
+                name: "submit_mapping",
+                arguments: { namespace: "bilibili", canonicalId: `ss${id}`, segments },
+              },
+            ],
+            model: "test-model",
+          };
+    const { testDb, outbound, explore } = await setup(
+      { kan360Rows: [["咒术回战", "2020", id]] },
+      invokeModel,
+      { maxSteps: 6 },
+    );
+
+    await explore();
+
+    const reply = outbound.modelRequests[1]!.messages.find(
+      (m) => m.role === "tool" && m.toolCallId === "call_s",
+    )!;
+    const body = JSON.parse(reply.content) as { error: string; conflicts: Array<{ code: string }> };
+    expect(body.error).toBe(first.error);
+    expect(body.conflicts.map((c) => c.code)).toContain(first.code);
+    expect(
+      await testDb.readDb
+        .selectFrom("change_requests")
+        .select("native_id")
+        .where("namespace", "=", "bilibili")
+        .execute(),
+    ).toHaveLength(requests);
+  });
+
+  test("a whole (nonLinear) season whose finale cannot be verified goes to review once resubmitted", async () => {
+    const replies: Array<{ ok: boolean }> = [];
+    const open = [
+      { season: 1, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1, nonLinear: true },
+    ];
+    const invokeModel = (request: ModelInvocationRequest): ModelInvocationResponse => {
+      const tools = request.messages.filter((m) => m.role === "tool");
+      if (tools.length > 0) replies.push(JSON.parse(tools.at(-1)!.content));
+      const call = (name: string, args: ModelToolCall["arguments"]) => ({
+        content: null,
+        toolCalls: [{ id: `call_${tools.length}`, name, arguments: args }],
+        model: "test-model",
+      });
+      if (tools.length === 0) {
+        return call("get_collection", { namespace: "bilibili", id: "ss45574" });
+      }
+      if (replies.at(-1)?.ok === false || tools.length === 1) {
+        return call("submit_mapping", {
+          namespace: "bilibili",
+          canonicalId: "ss45574",
+          segments: open,
+        });
+      }
+      return markAllNotFound(request);
+    };
+    const { testDb, outbound, explore } = await setup({ kan360Rows: [] }, invokeModel, {
+      maxSteps: 8,
+    });
+    // A full episode list whose titles the collection's bare numbers (第N话) cannot match.
+    const fetch = outbound.fetchExternal.bind(outbound);
+    outbound.fetchExternal = async (request) =>
+      request.namespace === "tmdb" && new URL(request.url).pathname.endsWith("/tv/95479/season/1")
+        ? jsonResponse(request.url, {
+            season_number: 1,
+            episodes: Array.from({ length: 24 }, (_, i) => ({
+              episode_number: i + 1,
+              name: i === 23 ? "终章：再会" : `咒术之章 ${i + 1}`,
+              air_date: new Date(Date.UTC(2020, 9, 3 + i * 7)).toISOString().slice(0, 10),
+            })),
+          })
+        : fetch(request);
+
+    await explore();
+
+    // The finale check's refusal came back once (as a gate conflict); resubmitted, it is filed.
+    const told = outbound.modelRequests
+      .at(-1)!
+      .messages.filter((m) => m.role === "tool" && m.content.includes("season_finale_unverified"));
+    expect(told).toHaveLength(1);
+    const crs = await testDb.readDb
+      .selectFrom("change_requests")
+      .select(["native_id", "status"])
+      .execute();
+    expect(crs).toEqual([{ native_id: "ss45574", status: "pending_evidence" }]);
+  });
+
+  test("a platform whose only collection of the season is a dub gets the dub as a variant, not not_found", async () => {
+    const invokeModel = (request: ModelInvocationRequest): ModelInvocationResponse => {
+      const tools = request.messages.filter((m) => m.role === "tool");
+      const others = openNamespaces(request)
+        .filter((ns) => ns !== "bilibili")
+        .map((namespace, i) => ({
+          id: `call_nf_${tools.length}_${i}`,
+          name: "mark_not_found",
+          arguments: { namespace, reason: "not carried" },
+        }));
+      if (tools.length === 0) {
+        return {
+          content: null,
+          toolCalls: [
+            {
+              id: "call_dub",
+              name: "mark_not_found",
+              arguments: {
+                namespace: "bilibili",
+                rejectedCandidates: [
+                  {
+                    canonicalId: "ss34431",
+                    mismatch: "dub_or_variant",
+                    detail: "中配, not original",
+                  },
+                ],
+              },
+            },
+            ...others,
+          ],
+          model: "test-model",
+        };
+      }
+      return {
+        content: null,
+        toolCalls: [
+          {
+            id: "call_sub",
+            name: "submit_mapping",
+            arguments: {
+              namespace: "bilibili",
+              canonicalId: "ss34431",
+              variantDescription: "中配",
+            },
+          },
+        ],
+        model: "test-model",
+      };
+    };
+    const { testDb, outbound, explore } = await setup(
+      { kan360Rows: [["咒术回战（中配）", "2020", "34431"]] },
+      invokeModel,
+      { maxSteps: 6 },
+    );
+
+    await explore();
+
+    const sentBack = outbound.modelRequests[1]!.messages.find((m) => m.toolCallId === "call_dub")!;
+    expect(JSON.parse(sentBack.content)).toMatchObject({ ok: false, error: "DUB_IS_A_VARIANT" });
+    expect(
+      await testDb.readDb
+        .selectFrom("change_requests")
+        .select(["native_id", "variant_description", "set_default_variant"])
+        .execute(),
+    ).toEqual([{ native_id: "ss34431", variant_description: "中配", set_default_variant: false }]);
+  });
+
+  test("a submission refused on a shared collection tells the model which media hold which positions", async () => {
+    const invokeModel = (request: ModelInvocationRequest): ModelInvocationResponse => {
+      const turn = request.messages.filter((m) => m.role === "assistant").length;
+      if (turn === 0) {
+        return {
+          content: null,
+          toolCalls: [
+            {
+              id: "call_s",
+              name: "submit_mapping",
+              arguments: { namespace: "bilibili", canonicalId: "ss34430" },
+            },
+          ],
+          model: "test-model",
+        };
+      }
+      return markAllNotFound(request);
+    };
+    const { testDb, outbound, explore } = await setup(
+      { kan360Rows: [["咒术回战", "2020", "34430"]] },
+      invokeModel,
+      { maxSteps: 4 },
+    );
+    const other = await testDb.writeDb
+      .insertInto("media")
+      .values({ type: "tv", title: "咒术回战 总集篇", year: 2021, seasons: JSON.stringify([]) })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await confirmBilibiliSeasonOne(testDb, other.id);
+
+    await explore();
+
+    const reply = outbound.modelRequests[1]!.messages.find(
+      (m) => m.role === "tool" && m.toolCallId === "call_s",
+    )!;
+    expect(JSON.parse(reply.content)).toMatchObject({
+      ok: false,
+      error: "SEGMENT_OVERLAP",
+      sharedWith: [{ title: "咒术回战 总集篇", year: 2021, positions: [[1, 24]] }],
+    });
+  });
+
   test("a season one platform covers is still explored for the platforms its Douban subject lists (#130)", async () => {
     const { testDb, mediaId, outbound, explore } = await setup({ kan360Rows: [] });
     await confirmBilibiliSeasonOne(testDb, mediaId);
@@ -1525,6 +1851,8 @@ describe("Exploration agent: discover → judge → gate", () => {
       job.result as { platformOutcomes?: Array<{ namespace: string; status: string }> }
     ).platformOutcomes;
     expect(outcomes?.find((o) => o.namespace === "bilibili")?.status).toBe("already_confirmed");
+    // What the model session cost.
+    expect(job.result).toMatchObject({ steps: 1, tokens: 1050 });
   });
 
   test("settles a mapping confirmed during candidate lookup as already_confirmed", async () => {
@@ -1742,7 +2070,7 @@ describe("Exploration agent: discover → judge → gate", () => {
         }
         throw new Error(`Unexpected outbound request: ${request.namespace} ${request.url}`);
       },
-      invokeModel(request) {
+      invokeModel: insistingOnGate((request) => {
         const turn = request.messages.filter((m) => m.role === "assistant").length;
         if (turn === 0) {
           return {
@@ -1768,12 +2096,17 @@ describe("Exploration agent: discover → judge → gate", () => {
             model: "test-model",
           };
         }
-        if (turn === 1) {
-          const toolMsgs = request.messages.filter((m) => m.role === "tool");
-          const truncationReply = JSON.parse(
-            toolMsgs.find((m) => m.content.includes("PARTIAL_SEGMENT_SPANS_FULL_SEASON"))!.content,
-          ) as { error: string };
-          expect(truncationReply.error).toBe("PARTIAL_SEGMENT_SPANS_FULL_SEASON");
+        // Once the truncated prefix is refused (after its gate conflicts came back once).
+        const truncation = request.messages.find(
+          (m) => m.role === "tool" && m.content.includes("PARTIAL_SEGMENT_SPANS_FULL_SEASON"),
+        );
+        const resubmitted = request.messages.some((m) =>
+          m.toolCalls?.some((c) => c.id.startsWith("call_nl")),
+        );
+        if (truncation && !resubmitted) {
+          expect((JSON.parse(truncation.content) as { error: string }).error).toBe(
+            "PARTIAL_SEGMENT_SPANS_FULL_SEASON",
+          );
           return {
             content: null,
             toolCalls: [
@@ -1799,7 +2132,7 @@ describe("Exploration agent: discover → judge → gate", () => {
           };
         }
         return markAllNotFound(request);
-      },
+      }),
     });
 
     const emitted: JobQueueMessage[] = [];

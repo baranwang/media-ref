@@ -420,6 +420,14 @@ export interface EvaluateEvidenceGateStep1Options {
 
 export type Step1FieldCheckStatus = "matched" | "mismatch" | "missing" | "skipped";
 
+/** Gate conflicts the review agent may never approve over (ADR 0003 §1). */
+export const NON_OVERRIDABLE_CONFLICT_CODES: ReadonlySet<string> = new Set([
+  "shared_id_conflict",
+  "media_type_mismatch",
+  "segment_episode_out_of_range",
+  "segment_season_not_found",
+]);
+
 export interface EvidenceGateConflict {
   step: 1 | 2;
   code: string;
@@ -1429,6 +1437,22 @@ function normalizeVariantDescriptionForCheck(raw: string): string {
   return out.trim();
 }
 
+/**
+ * The dub or recut marker in a collection's title ("中文配音", "精编版"), or null; a marker the
+ * work's own title or aliases carry (我是配音演员) names the work, not a version of it.
+ */
+function nonOriginalTitleMarker(title: string, catalog: CatalogEvidence): string | null {
+  const normalized = normalizeVariantDescriptionForCheck(title);
+  const marker =
+    normalized.match(EXPLICIT_DUB_VARIANT_PATTERN)?.[0] ??
+    normalized.match(NON_ORIGINAL_CUT_VARIANT_PATTERN)?.[0];
+  if (!marker) return null;
+  const workTitles = [catalog.title, catalog.originalTitle, ...(catalog.aliases ?? [])];
+  return workTitles.some((t) => t && normalizeVariantDescriptionForCheck(t).includes(marker))
+    ? null
+    : marker;
+}
+
 export function isNonOriginalVariantDescription(description: string | null | undefined): boolean {
   if (!description) {
     return false;
@@ -1606,6 +1630,19 @@ export function evaluateEvidenceGateStep2(
       field: "variantDescription",
       message: `Non-original variant "${context.variantDescription}" cannot be auto-approved as default variant`,
       collectionValue: context.variantDescription ?? null,
+    });
+  }
+
+  // 0b. A collection whose own title marks a dub or a recut, submitted as the original audio: the
+  // description alone let 「降世神通 第二季 中文配音」 go live as 原声.
+  const marker = nonOriginalTitleMarker(context.collection.title, context.catalog);
+  if (marker && !isNonOriginalVariantDescription(context.variantDescription)) {
+    conflicts.push({
+      step: 2,
+      code: "non_original_collection_title",
+      field: "title",
+      message: `Collection "${context.collection.title}" is marked "${marker}" but is submitted as the original`,
+      collectionValue: context.collection.title,
     });
   }
 

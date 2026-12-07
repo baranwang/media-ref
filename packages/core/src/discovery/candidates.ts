@@ -332,8 +332,9 @@ async function fetch360kan(
       continue;
     }
     keptRows += 1;
-    for (const [platformKey, link] of Object.entries(playlinks)) {
-      if (typeof link === "string" && link.length > 0) {
+    for (const [platformKey, value] of Object.entries(playlinks)) {
+      const link = kan360PlaylinkUrl(value);
+      if (link) {
         links.push({
           source,
           platformKey,
@@ -345,6 +346,15 @@ async function fetch360kan(
     }
   }
   return { report: { source, status: "ok", links: links.length }, links };
+}
+
+/**
+ * A 360kan play link: a URL for films and series, a list of episodes (`[{ url }]`, newest first)
+ * for variety shows. An episode URL names its collection too (mgtv /b/<collection>/<episode>.html).
+ */
+export function kan360PlaylinkUrl(value: unknown): string | null {
+  const url = Array.isArray(value) ? asRecord(value.find((e) => asRecord(e)?.url))?.url : value;
+  return typeof url === "string" && url.length > 0 ? url : null;
 }
 
 async function fetchDoubanVendors(

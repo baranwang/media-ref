@@ -950,6 +950,14 @@ function summarizeGateResult(gate: EvidenceGateResult): JsonObject {
   };
 }
 
+function sameBaselineSegments(
+  existing: readonly NormalizedSegment[],
+  incoming: readonly NormalizedSegment[],
+): NormalizedSegment[] {
+  const baselines = new Set(incoming.map((s) => s.baseline));
+  return existing.filter((s) => baselines.has(s.baseline));
+}
+
 function canAutoMergeSameUnlockedCollection(
   input: EvaluateEvidenceCheckConflictInput,
   existing: ConflictingAssociationSnapshot,
@@ -1010,7 +1018,10 @@ function canAutoMergeSameUnlockedCollection(
       [...existingSegs, ...incomingSegs].some((segment) => segment.nonLinear || segment.needsReview)
     )
       return false;
-    const existingSeasons = new Set(existingSegs.map((s) => s.season));
+    // Segments in another baseline number another catalog's seasons (#306): a request in this
+    // one restates them on approval instead of clashing with them.
+    const sameBaseline = sameBaselineSegments(existingSegs, incomingSegs);
+    const existingSeasons = new Set(sameBaseline.map((s) => s.season));
     if (incomingSegs.some((s) => existingSeasons.has(s.season))) {
       return false;
     }
@@ -1019,7 +1030,7 @@ function canAutoMergeSameUnlockedCollection(
       const end = s.episodeEnd ?? seasons.find((x) => x.season === s.season)?.episodeCount;
       return [s.targetEpisodeStart, end ? s.targetEpisodeStart + end - s.episodeStart : Infinity];
     };
-    const existingRanges = existingSegs.map(positionRange);
+    const existingRanges = sameBaseline.map(positionRange);
     const incomingRanges = incomingSegs.map(positionRange);
     return incomingRanges.every(([ia, ib]) =>
       existingRanges.every(([ea, eb]) => eb < ia || ib < ea),
@@ -1053,6 +1064,7 @@ export async function evaluateEvidenceCheckConflict(
   let newPassed = false;
   let newCollectionSummary: JsonObject | null = null;
   let newGateSummary: JsonObject | null = null;
+  let newGateConflict: string | null = null;
   let newEvidence: JsonObject;
 
   if (newCollectionResult.status === "not_found") {
@@ -1075,6 +1087,7 @@ export async function evaluateEvidenceCheckConflict(
       evaluateStep2,
     });
     newPassed = newGate.decision === "pass";
+    newGateConflict = newGate.conflicts[0]?.code ?? null;
     newCollectionSummary = summarizeCollectionInfo(newCollectionResult.info);
     newGateSummary = summarizeGateResult(newGate);
     newEvidence = {
@@ -1327,6 +1340,26 @@ export async function evaluateEvidenceCheckConflict(
       decisionReason: matrix.decisionReason,
       evidenceRecord,
       conflictingAssociations,
+    };
+  }
+
+  // A clean season addition to a collection the media already holds is judged as that collection's
+  // first submission was: a collection of many seasons never matches one season's title or count,
+  // so its own gate conflict goes to the review agent instead of being rejected as a clash.
+  const existingSeasons = new Set(
+    sameBaselineSegments(primary.segments, changeRequest.segments).map((s) => s.season),
+  );
+  if (
+    !newPassed &&
+    newGateConflict &&
+    changeRequest.segments.every((s) => !existingSeasons.has(s.season)) &&
+    canAutoMergeSameUnlockedCollection(input, primary, effectiveVariantDescription)
+  ) {
+    return {
+      kind: "needs_review",
+      conflictReason: newGateConflict,
+      decisionReason: `Adds seasons to ${primary.namespace}:${primary.nativeId}; its own evidence gate did not pass`,
+      evidenceRecord,
     };
   }
 

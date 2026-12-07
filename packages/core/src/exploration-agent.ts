@@ -56,6 +56,8 @@ import {
   collectNormalizedTitleCandidates,
   evaluateEvidenceGate,
   isNonOriginalVariantDescription,
+  NON_OVERRIDABLE_CONFLICT_CODES,
+  type EvidenceGateConflict,
   normalizeTitleForComparison,
   stripTrailingQualifiers,
   type CatalogEvidence,
@@ -88,7 +90,11 @@ import { parseCatalogTargetKey } from "./catalog-gateway.ts";
 import { loadCatalogEvidenceForMedia } from "./invalidation.ts";
 import { listLeadsForTarget, type Lead } from "./leads.ts";
 import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
-import { createChangeRequest, MediaServiceError } from "./media-service.ts";
+import {
+  createChangeRequest,
+  MediaServiceError,
+  validateSubmissionOnSharedCollection,
+} from "./media-service.ts";
 import { recordExplorationTokens } from "./exploration-scheduler.ts";
 import { reportPiUsage } from "./tokens-report.ts";
 import { placeCatalogEntryOnOwnTmdbSeriesInTx } from "./tmdb-sync.ts";
@@ -735,7 +741,7 @@ function buildAgentSystemPrompt(namespaces: readonly Namespace[]): string {
     "   Search results, web pages and links are leads: resolve and fetch them before submitting.",
     "3. Leads: Douban's platform links, 360kan's play links, platform search, web search.",
     "   Douban has one subject per TV season. Video platforms often split or merge seasons.",
-    "4. Check title, year, media type and episode count against the target. Prefer original audio over dubs or recuts.",
+    "4. Check title, year, media type and episode count against the target. Prefer original audio over dubs or recuts; when a platform has only a dub, submit it with variantDescription naming the dub.",
     "5. A collection may hold several seasons, or a season may be split; express that with linear segments when episodes correspond 1:1.",
     "   A platform position is the index in the collection's feature list, not the number in the title. An extra in the list pushes later positions on; one entry holding two episodes (01-02) pulls them back:",
     "   map the first of the pair to that entry, leave the second unmapped, and start the next segment at the following position (e.g. episodes 1–1 at position 1, 3–49 at position 2).",
@@ -817,10 +823,11 @@ class PlatformTransient extends Error {
   }
 }
 
-/** Candidate IDs for one namespace, and whether a failing source makes "none" inconclusive. */
+/** Candidate IDs for one namespace, and the failure (if any) that makes "none" inconclusive. */
 interface NamespaceCandidates {
   sourcesById: Map<string, string[]>;
-  sourceErrored: boolean;
+  /** Which source failed and how, kept in the outcome so re-runs can be traced to it. */
+  sourceErrored: string | null;
 }
 
 /**
@@ -851,12 +858,15 @@ function platformCandidates(
     sourcesById,
     // A source error, or a link for this platform that could not be resolved for now, means
     // the absence of candidates is not evidence of absence.
-    sourceErrored:
-      doubanSeasonUnknown ||
-      discovery.sources.some((s) => s.status === "error") ||
-      discovery.dropped.some(
-        (d) => d.namespace === namespace && d.reason.startsWith("canonicalize_transient:"),
-      ),
+    sourceErrored: doubanSeasonUnknown
+      ? "douban_season_unknown"
+      : (discovery.sources.flatMap((s) =>
+          s.status === "error" ? [`${s.source}: ${s.reason}`] : [],
+        )[0] ??
+        discovery.dropped.find(
+          (d) => d.namespace === namespace && d.reason.startsWith("canonicalize_transient:"),
+        )?.reason ??
+        null),
   };
 }
 
@@ -917,9 +927,15 @@ async function doubanCandidates(
         found.via === "season_imdb" ? "douban_season_imdb" : "douban_imdb",
       ]);
     }
-    return { sourcesById, sourceErrored: seasonImdbId === undefined };
-  } catch {
-    return { sourcesById, sourceErrored: true };
+    return {
+      sourcesById,
+      sourceErrored: seasonImdbId === undefined ? "douban_season_unknown" : null,
+    };
+  } catch (error) {
+    return {
+      sourcesById,
+      sourceErrored: `douban: ${error instanceof Error ? error.message : "lookup_failed"}`,
+    };
   }
 }
 
@@ -934,8 +950,8 @@ interface OpenTarget {
    * a mapping drops those seasons where it claims their platform positions without restating them.
    */
   mappedSeasons: Map<string, MappedSeason[]>;
-  /** A failing source or fetch: "not found" is then not evidence of absence. */
-  discoveryErrored: boolean;
+  /** A failing source or fetch, and how: "not found" is then not evidence of absence. */
+  discoveryErrored: string | null;
   transient: PlatformTransient | null;
 }
 
@@ -948,6 +964,8 @@ interface JobRun {
     segments: readonly SegmentInput[],
   ): Promise<ReturnType<typeof seasonCoverageConflict>>;
   passesGate(info: CollectionInfo, segments: readonly SegmentInput[]): boolean;
+  /** The gate's conflicts on a mapping, as the evidence check will find them. */
+  gateConflicts(info: CollectionInfo, segments: readonly SegmentInput[]): EvidenceGateConflict[];
   segmentMisfit(info: CollectionInfo, segments: readonly SegmentInput[]): string | null;
   baseSegments: SegmentInput[];
   /** The requested season mapped open-ended while its airing state is unknown, else null. */
@@ -1078,6 +1096,13 @@ function createJobRun(
         collection: info,
         segments: normalizeSegments(segments),
       }).decision === "pass",
+    gateConflicts: (info, segments) => [
+      ...evaluateEvidenceGate({
+        catalog: gateEvidence(info),
+        collection: info,
+        segments: normalizeSegments(segments),
+      }).conflicts,
+    ],
     baseSegments,
     openSegments:
       airing?.aired === null
@@ -1108,7 +1133,13 @@ function notFoundOutcome(
   reason: string,
 ): PlatformExplorationOutcome {
   return target.transient || target.discoveryErrored
-    ? transientOutcome(run, target, "discovery_source_error")
+    ? transientOutcome(
+        run,
+        target,
+        target.discoveryErrored
+          ? `discovery_source_error: ${target.discoveryErrored}`
+          : "discovery_source_error",
+      )
     : { namespace: target.namespace, status: "not_found", reason };
 }
 
@@ -1118,13 +1149,25 @@ async function submitMapping(
   info: CollectionInfo,
   segments: SegmentInput[],
   rawVariantDescription: unknown,
-): Promise<PlatformExplorationOutcome | { error: string; message: string }> {
+  /** The model resubmitted a mapping whose finale could not be verified: let the review judge it. */
+  finaleToReview = false,
+): Promise<PlatformExplorationOutcome | { error: string; message: string; sharedWith?: unknown }> {
   const { ctx } = run;
   const namespace = target.namespace;
   if (run.budget.expired()) return transientOutcome(run, target, BUDGET_EXCEEDED);
   try {
     const conflict = await run.checkCoverage(info, segments);
-    if (conflict) return { error: conflict.code.toUpperCase(), message: conflict.message };
+    // The evidence check finds an unverified finale again and holds the request for the review
+    // agent, which may verify it; refused outright, the model marked the season not found.
+    if (conflict && !(finaleToReview && conflict.code === "season_finale_unverified")) {
+      return {
+        error: conflict.code.toUpperCase(),
+        message:
+          conflict.code === "season_finale_unverified"
+            ? `${conflict.message} If the collection does hold the whole season, submit the same mapping again: the review agent then checks the finale.`
+            : conflict.message,
+      };
+    }
   } catch (error) {
     target.transient = new PlatformTransient(
       error instanceof Error ? error.message : "catalog_unavailable",
@@ -1166,13 +1209,82 @@ async function submitMapping(
       if (error.code === "NO_CHANGE") {
         return { namespace, status: "already_confirmed", reason: "already_confirmed" };
       }
+      // Another demand's run already submitted the same mapping: that request answers this one too.
+      // Refused, the model kept resubmitting it until the session ran out (22 sessions on 2026-12-06).
+      if (error.code === "DUPLICATE_CHANGE_REQUEST") {
+        const pendingId = error.message.match(/[0-9a-f]{8}-[0-9a-f-]{27}/)?.[0];
+        return {
+          namespace,
+          status: "submitted",
+          nativeId: info.canonicalId,
+          reason: "duplicate_of_pending_request",
+          ...(pendingId ? { changeRequestId: pendingId } : {}),
+        };
+      }
       if (error.code === "PLATFORM_UPSTREAM_ERROR") {
         target.transient = new PlatformTransient(error.message);
+      }
+      if (error.code === "SEGMENT_OVERLAP") {
+        const sharedWith = await describeSharedCollection(ctx.db, namespace, info, ctx.media.id);
+        if (sharedWith.length > 0) {
+          return {
+            error: error.code,
+            message: `${error.message}. Other media already use this collection (sharedWith, positions are platform positions). On a shared collection every segment needs an explicit episodeEnd, nonLinear is not allowed, and a whole-media mapping (a movie) cannot fit: use only positions no other media holds, or mark_not_found when this media has none of its own.`,
+            sharedWith,
+          };
+        }
       }
       return { error: error.code, message: error.message };
     }
     throw error;
   }
+}
+
+/**
+ * The other media on a collection and the platform positions each holds, for a refused submission:
+ * without them the model kept retrying blind (222 refusals in 44 sessions on 2026-12-06).
+ */
+async function describeSharedCollection(
+  db: Db,
+  namespace: Namespace,
+  info: CollectionInfo,
+  mediaId: string,
+) {
+  // A whole-media candidate ([]) clashes with any other media, so the check always lists them.
+  const shared = await validateSubmissionOnSharedCollection(
+    db,
+    namespace,
+    info.canonicalId,
+    mediaId,
+    [],
+  );
+  const others = "otherMediaOnCollection" in shared ? shared.otherMediaOnCollection : [];
+  if (others.length === 0) return [];
+  const titles = await db
+    .selectFrom("media")
+    .select(["id", "title", "year"])
+    .where(
+      "id",
+      "in",
+      others.map((o) => o.mediaId),
+    )
+    .execute();
+  return others.map((o) => {
+    const media = titles.find((m) => m.id === o.mediaId);
+    return {
+      title: media?.title ?? null,
+      year: media?.year ?? null,
+      positions:
+        o.segments.length === 0
+          ? "whole collection"
+          : o.segments.map((seg) => [
+              seg.targetEpisodeStart,
+              seg.episodeEnd === null
+                ? null
+                : seg.targetEpisodeStart + seg.episodeEnd - seg.episodeStart,
+            ]),
+    };
+  });
 }
 
 const isVouched = (sources: readonly string[]) =>
@@ -1503,6 +1615,12 @@ async function runAgentSession(
       ),
     },
   ];
+  // Mappings whose gate conflicts the model was already shown once.
+  const gateWarned = new Set<string>();
+  // Mappings refused once because their season's finale could not be verified.
+  const finaleWarned = new Set<string>();
+  // Namespaces whose dub-only "not found" came back once.
+  const dubWarned = new Set<Namespace>();
   const conclude = async (call: ModelToolCall): Promise<unknown> => {
     const args = call.arguments ?? {};
     const target =
@@ -1528,6 +1646,20 @@ async function runAgentSession(
             : [];
         }),
       );
+      // A dub of the requested season is still this season on the platform: left out only beside
+      // the original, which would be submitted instead. Told once, as an eval miss showed.
+      const dubs = [...rejected]
+        .filter(([id, why]) => why.startsWith("dub_or_variant:") && target.fetched.has(id))
+        .map(([id]) => id);
+      if (dubs.length > 0 && !dubWarned.has(target.namespace)) {
+        dubWarned.add(target.namespace);
+        return {
+          ok: false,
+          error: "DUB_IS_A_VARIANT",
+          candidates: dubs,
+          message: `${dubs.join(", ")}: a dubbed or variant collection of the requested season is still this season on ${target.namespace}. Submit it with variantDescription naming the version (e.g. 中文配音). Leave it out only when ${target.namespace} also has the original-audio collection, and submit that one instead; if it is in fact another season or work, reject it with that mismatch.`,
+        };
+      }
       // A collection that already fits the requested season is not "not found" (#198, #199).
       const unexplained = fittingCandidates(run, target).filter((id) => !rejected.has(id));
       if (unexplained.length > 0) {
@@ -1576,17 +1708,48 @@ async function runAgentSession(
         message: `${candidate.info.canonicalId} already holds season ${lost.join(", ")} of this media on the platform positions these segments use. A collection holding only another season is not this season; if it holds both, put this season on the positions the others do not use, or restate segments for all of them.`,
       };
     }
+    // The gate runs here first, as the evidence check will: a conflict no review may
+    // approve over is refused outright, and the others come back once so the model can fix the
+    // segments; resubmitted unchanged, the request goes to the review agent with them.
+    const conflicts = run.gateConflicts(candidate.info, segments);
+    const blocking = conflicts.filter((c) => NON_OVERRIDABLE_CONFLICT_CODES.has(c.code));
+    const describe = (list: EvidenceGateConflict[]) =>
+      list.map((c) => ({ code: c.code, message: c.message }));
+    if (blocking.length > 0) {
+      return {
+        ok: false,
+        error: "GATE_NON_OVERRIDABLE",
+        conflicts: describe(blocking),
+        message:
+          "No review may approve this mapping. Fix the segments if they are wrong; otherwise this collection is not the target: submit another or mark_not_found.",
+      };
+    }
+    const attempt = `${candidate.info.canonicalId}:${JSON.stringify(segments)}`;
+    if (conflicts.length > 0 && !gateWarned.has(attempt)) {
+      gateWarned.add(attempt);
+      return {
+        ok: false,
+        error: "GATE_CONFLICTS",
+        conflicts: describe(conflicts),
+        message:
+          "The automatic check will not pass this mapping; the review agent will judge these conflicts. Fix the segments if they are wrong, choose another collection, or submit the same mapping again to send it to review.",
+      };
+    }
     const result = await submitMapping(
       run,
       target,
       candidate.info,
       segments,
       args.variantDescription,
+      // Already told once, by the gate's own check or by this one.
+      finaleWarned.has(attempt) ||
+        (gateWarned.has(attempt) && conflicts.some((c) => c.code === "season_finale_unverified")),
     );
     if ("status" in result) {
       outcomes.set(target.namespace, result);
       return { ok: true, open: open().map((t) => t.namespace) };
     }
+    if (result.error === "SEASON_FINALE_UNVERIFIED") finaleWarned.add(attempt);
     return { ok: false, ...result };
   };
 
@@ -2919,6 +3082,12 @@ export function createExplorationAgentExecutor(
       clockMs,
       usage: { tokens: 0, byModel: new Map() },
     };
+    const finish = (): ExplorationExecutionResult => ({
+      platformOutcomes,
+      durationMs: Math.max(0, clockMs() - startMs),
+      tokens: task.usage.tokens,
+      steps: task.usage.steps ?? 0,
+    });
     const budget = createSessionBudget(ctx.outbound, task.deadlineMs, clockMs);
     try {
       // The TMDB external ID has no adapter: it is looked up and written directly.
@@ -2933,7 +3102,7 @@ export function createExplorationAgentExecutor(
         );
         platformOutcomes.push({ ...outcome, durationMs: Math.max(0, clockMs() - stepStartMs) });
         if (mergedIntoMediaId) {
-          return { platformOutcomes, durationMs: Math.max(0, clockMs() - startMs) };
+          return finish();
         }
       }
 
@@ -2959,7 +3128,7 @@ export function createExplorationAgentExecutor(
             return adapter && isTier2Adapter(adapter) ? [adapter] : [];
           });
       if (targets.length === 0) {
-        return { platformOutcomes, durationMs: Math.max(0, clockMs() - startMs) };
+        return finish();
       }
 
       // After a TMDB write the snapshot and external IDs changed, so read them fresh.
@@ -2972,7 +3141,7 @@ export function createExplorationAgentExecutor(
             reason: "media_snapshot_unavailable",
           });
         }
-        return { platformOutcomes, durationMs: Math.max(0, clockMs() - startMs) };
+        return finish();
       }
       const doubanSubject = await knownDoubanSubject(ctx.db, ctx.media.id, ctx.season);
       const needsPlatforms = targets.some((a) => isPlatformNamespace(a.namespace));
@@ -3031,6 +3200,6 @@ export function createExplorationAgentExecutor(
         ...(config.tokensApiToken ? { token: config.tokensApiToken } : {}),
       });
     }
-    return { platformOutcomes, durationMs: Math.max(0, clockMs() - startMs) };
+    return finish();
   };
 }

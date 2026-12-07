@@ -17,7 +17,7 @@ import {
 } from "./adapters/index.ts";
 import { fetchBangumiSubjectMetadata } from "./adapters/bangumi.ts";
 import { fetchDoubanFrodo } from "./adapters/douban-api.ts";
-import { PLATFORM_KEYS, idHints } from "./discovery/candidates.ts";
+import { PLATFORM_KEYS, idHints, kan360PlaylinkUrl } from "./discovery/candidates.ts";
 import type { ModelToolDefinition, OutboundClient } from "./outbound.ts";
 import { parseTmdbNativeId, type TmdbGateway } from "./tmdb.ts";
 import { lastAiredEpisode } from "./season-coverage.ts";
@@ -589,7 +589,15 @@ async function search360kan(outbound: OutboundClient, query: string): Promise<un
             title: row.titleTxt ?? null,
             year: row.year ?? null,
             category: row.cat_name ?? null,
-            platformLinks: row.playlinks ?? {},
+            // Variety shows list every episode here: one link per platform names the collection.
+            platformLinks: Object.fromEntries(
+              Object.entries((row.playlinks as Record<string, unknown> | null) ?? {}).flatMap(
+                ([key, value]) => {
+                  const url = kan360PlaylinkUrl(value);
+                  return url ? [[key, url]] : [];
+                },
+              ),
+            ),
           },
         ]
       : [];

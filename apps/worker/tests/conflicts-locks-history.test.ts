@@ -549,6 +549,54 @@ describe("Conflict resolution 4-way matrix, timeouts, locks, and revision histor
     expect(await resolve(2, 3)).not.toMatchObject({ kind: "mapped" });
   });
 
+  test("A season added to a held collection that fails its own gate goes to review on that gate conflict, not as a clash", async () => {
+    const { testDb, submit, land, resolve } = await setupSeasonCollection(handles);
+    await land([{ season: 1, episodeStart: 1, episodeEnd: 12, targetEpisodeStart: 1 }]);
+    // One collection of many seasons matches no single season's year: season 2's own gate fails.
+    await testDb.writeDb
+      .updateTable("media")
+      .set({
+        seasons: JSON.stringify([
+          { season: 1, episodeCount: 24, airYear: 2020 },
+          { season: 2, episodeCount: 12, airYear: 2031 },
+        ]),
+      })
+      .execute();
+
+    const crId = await submit([
+      { season: 2, episodeStart: 1, episodeEnd: 12, targetEpisodeStart: 13 },
+    ]);
+    const cr = await testDb.readDb
+      .selectFrom("change_requests")
+      .select(["status", "conflict_reason", "evidence"])
+      .where("id", "=", crId)
+      .executeTakeFirstOrThrow();
+    const gate = (cr.evidence as { gate: { conflicts: Array<{ code: string }> } }).gate;
+    expect(cr.status).toBe("needs_review");
+    // The gate's own first conflict, which the review agent may decide (not both_failed_…).
+    expect(cr.conflict_reason).toBe(gate.conflicts[0]!.code);
+    expect(await resolve(1, 5)).toMatchObject({ kind: "mapped", targetEpisode: 5 });
+  });
+
+  test("A season held only in another baseline's numbering is restated in the media's, not rejected as a clash", async () => {
+    const { testDb, submit, land, resolve } = await setupSeasonCollection(handles);
+    await land([{ season: 1, episodeStart: 1, episodeEnd: 24, targetEpisodeStart: 1 }]);
+    // Older data: the mapping is numbered in Douban's seasons, not this TMDB-baseline media's.
+    await testDb.writeDb.updateTable("segments").set({ baseline: "douban" }).execute();
+    expect(await resolve(1, 5)).not.toMatchObject({ kind: "mapped" });
+
+    const crId = await submit([
+      { season: 1, episodeStart: 1, episodeEnd: 24, targetEpisodeStart: 1 },
+    ]);
+    const cr = await testDb.readDb
+      .selectFrom("change_requests")
+      .select("status")
+      .where("id", "=", crId)
+      .executeTakeFirstOrThrow();
+    expect(cr.status).toBe("approved");
+    expect(await resolve(1, 20)).toMatchObject({ kind: "mapped", targetEpisode: 20 });
+  });
+
   test("An automatic approval never drops another season when stored and catalog seasons disagree", async () => {
     const { testDb, outbound, submit, land, resolve } = await setupSeasonCollection(handles);
     await land([{ season: 1, episodeStart: 1, episodeEnd: 12, targetEpisodeStart: 1 }]);
