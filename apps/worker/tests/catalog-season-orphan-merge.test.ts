@@ -3507,3 +3507,237 @@ describe("Douban per-season entries TMDB counts differently from their parent (#
     expect(await seasonsOf(db, parentId)).toEqual(parent.seasons);
   });
 });
+
+// #338: 「脱口秀和Ta的朋友们」 tv:261471. Tencent splits each 期 into 上/中/下, two or three parts, so
+// TMDB counts 2–3 times Douban's 期: 10 → 21, 12 → 26, 10 → 22. The parent is the third season's
+// Douban entry, holding the series' TMDB ID; the first season's Douban title names no season.
+const TALK_TMDB: Season[] = [
+  { season: 1, episodeCount: 21, airYear: 2024 },
+  { season: 2, episodeCount: 26, airYear: 2025 },
+  { season: 3, episodeCount: 22, airYear: 2026 },
+];
+const TALK: DoubanParent = {
+  title: "脱口秀和Ta的朋友们 第三季",
+  year: 2026,
+  seasons: [{ season: 1, episodeCount: 10, airYear: 2026 }],
+  tmdb: "tv:261471",
+  imdb: "tt33242190",
+  douban: [{ id: "37817070", season: 1, episodeEnd: 10 }],
+};
+const TALK_S2 = {
+  title: "脱口秀和Ta的朋友们 第二季",
+  year: 2025,
+  douban: "37296943",
+  episodes: 12,
+};
+const TALK_S1 = { title: "脱口秀和Ta的朋友们", year: 2024, douban: "36742889", episodes: 10 };
+
+describe("variety seasons TMDB splits into two or three parts per 期 (#338)", () => {
+  const handles: TestDbHandle[] = [];
+  afterEach(async () => {
+    while (handles.length > 0) await handles.pop()?.cleanup();
+  });
+  async function freshDb() {
+    const testDb = await createTestDb();
+    handles.push(testDb);
+    return testDb.writeDb;
+  }
+  const whole = (season: number) => ({
+    season,
+    episode_start: 1,
+    episode_end: null,
+    target_episode_start: 1,
+    baseline: "douban",
+    non_linear: true,
+    needs_review: false,
+  });
+
+  async function addOrphan(
+    db: Db,
+    orphan: { title: string; year: number; douban: string; episodes: number },
+  ) {
+    const media = await db
+      .insertInto("media")
+      .values({
+        type: "tv",
+        baseline: "douban",
+        title: orphan.title,
+        original_title: orphan.title,
+        year: orphan.year,
+        seasons: JSON.stringify([
+          { season: 1, episodeCount: orphan.episodes, airYear: orphan.year },
+        ]),
+        created_at: new Date("2026-12-01T07:53:00Z"),
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    const assoc = await db
+      .insertInto("associations")
+      .values({
+        media_id: media.id,
+        namespace: "douban",
+        native_id: orphan.douban,
+        status: "confirmed",
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await db
+      .insertInto("segments")
+      .values({
+        association_id: assoc.id,
+        season: 1,
+        episode_start: 1,
+        episode_end: orphan.episodes,
+        target_episode_start: 1,
+        baseline: "douban",
+      })
+      .execute();
+    return { orphanId: media.id, orphanDouban: assoc.id };
+  }
+
+  async function seedTalk(db: Db) {
+    const s2 = await seedDoubanParent(db, TALK, TALK_S2);
+    const s1 = await addOrphan(db, TALK_S1);
+    const parentDouban = await db
+      .selectFrom("associations")
+      .select("id")
+      .where("media_id", "=", s2.parentId)
+      .where("namespace", "=", "douban")
+      .executeTakeFirstOrThrow();
+    return {
+      parentId: s2.parentId,
+      parentDouban: parentDouban.id,
+      s2: { orphanId: s2.orphanId, orphanDouban: s2.orphanDouban },
+      s1,
+    };
+  }
+
+  async function seasonsOf(db: Db, mediaId: string) {
+    const row = await db
+      .selectFrom("media")
+      .select("seasons")
+      .where("id", "=", mediaId)
+      .executeTakeFirstOrThrow();
+    return row.seasons;
+  }
+
+  const merge = (db: Db, orphanId: string, parentId: string, seasons: Season[] = TALK_TMDB) =>
+    verifyAndAutoMergeDuplicateMedia(db, {
+      mediaIdA: orphanId,
+      mediaIdB: parentId,
+      actorUserId: null,
+      reason: "test_338",
+      targetTmdbSeasons: { nativeId: TALK.tmdb, seasons },
+    });
+
+  test.each([
+    ["第二季 first", ["s2", "s1"]],
+    ["the first season first", ["s1", "s2"]],
+  ] as const)("all three seasons merge onto TMDB S1–S3 as split parts, %s", async (_, order) => {
+    const db = await freshDb();
+    const seeded = await seedTalk(db);
+    for (const key of order)
+      expect(await merge(db, seeded[key].orphanId, seeded.parentId)).toMatchObject({
+        merged: true,
+        sourceMediaId: seeded[key].orphanId,
+        targetMediaId: seeded.parentId,
+      });
+    expect(await mergedInto(db, seeded.s1.orphanId)).toBe(seeded.parentId);
+    expect(await mergedInto(db, seeded.s2.orphanId)).toBe(seeded.parentId);
+    expect(await seasonsOf(db, seeded.parentId)).toEqual(TALK_TMDB);
+    expect(await segmentsOf(db, seeded.s1.orphanDouban)).toEqual([whole(1)]);
+    expect(await segmentsOf(db, seeded.s2.orphanDouban)).toEqual([whole(2)]);
+    expect(await segmentsOf(db, seeded.parentDouban)).toEqual([whole(3)]);
+  });
+
+  test("convergence retries both open alerts and merges each season", async () => {
+    const db = await freshDb();
+    const seeded = await seedTalk(db);
+    const alertIds: string[] = [];
+    for (const [orphanId, reason] of [
+      [seeded.s2.orphanId, "season_episode_count_mismatch"],
+      [seeded.s1.orphanId, "conflicting_catalog_association:douban"],
+    ] as const) {
+      const alert = await db
+        .insertInto("review_alerts")
+        .values({
+          alert_type: "agent_external_id_conflict",
+          media_id: orphanId,
+          status: "open" as const,
+          details: JSON.stringify({
+            namespace: "tmdb",
+            nativeId: TALK.tmdb,
+            otherMediaId: seeded.parentId,
+            matchedBy: { identityChain: "title" },
+            autoMergeBlockedReason: reason,
+            autoMergeCheckedAt: "2026-12-07T02:40:00.000Z",
+            autoMergeAttempts: 8,
+          }),
+        })
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      alertIds.push(alert.id);
+    }
+    const unexpected = () => {
+      throw new Error("unexpected TMDB call");
+    };
+    const gateway: TmdbGateway = {
+      findByImdbId: unexpected,
+      async fetchMediaSnapshotAndExternalIds() {
+        return {
+          type: "tv",
+          snapshot: {
+            type: "tv",
+            title: "脱口秀和Ta的朋友们",
+            originalTitle: "脱口秀和Ta的朋友们",
+            year: 2024,
+            seasons: TALK_TMDB,
+          },
+          externalIds: { tmdb: TALK.tmdb, imdb: TALK.imdb ?? null, tvdb: null, trakt: null },
+        };
+      },
+      fetchChanges: unexpected,
+      search: unexpected,
+      searchTrakt: unexpected,
+      lookupTrakt: unexpected,
+      fetchSeasonEpisodes: unexpected,
+      fetchEpisodeImdbId: unexpected,
+    };
+    await convergeDuplicateMedia(db, {
+      now: new Date("2026-12-08T12:00:00Z"),
+      tmdbGateway: gateway,
+    });
+    expect(await mergedInto(db, seeded.s1.orphanId)).toBe(seeded.parentId);
+    expect(await mergedInto(db, seeded.s2.orphanId)).toBe(seeded.parentId);
+    expect(await segmentsOf(db, seeded.s1.orphanDouban)).toEqual([whole(1)]);
+    expect(await segmentsOf(db, seeded.s2.orphanDouban)).toEqual([whole(2)]);
+    expect(await segmentsOf(db, seeded.parentDouban)).toEqual([whole(3)]);
+    const rows = await db
+      .selectFrom("review_alerts")
+      .select("status")
+      .where("id", "in", alertIds)
+      .execute();
+    expect(rows.map((r) => r.status)).toEqual(["resolved", "resolved"]);
+  });
+
+  test("a count short of twice TMDB's, or a season of another year, still stays apart", async () => {
+    const db = await freshDb();
+    const seeded = await seedTalk(db);
+    // TMDB's S1 of 2024 at 18 parts, short of twice the first season's 10 期.
+    const short = TALK_TMDB.map((s) => (s.season === 1 ? { ...s, episodeCount: 18 } : s));
+    expect(await merge(db, seeded.s1.orphanId, seeded.parentId, short)).toMatchObject({
+      merged: false,
+    });
+    expect(await mergedInto(db, seeded.s1.orphanId)).toBeNull();
+    // TMDB's S2 aired in 2024: 第二季 of 2025 is no season it lists.
+    const otherYear = TALK_TMDB.map((s) => (s.season === 2 ? { ...s, airYear: 2024 } : s));
+    expect(await merge(db, seeded.s2.orphanId, seeded.parentId, otherYear)).toMatchObject({
+      merged: false,
+    });
+    expect(await mergedInto(db, seeded.s2.orphanId)).toBeNull();
+    expect(await seasonsOf(db, seeded.parentId)).toEqual(TALK.seasons);
+    expect(await segmentsOf(db, seeded.parentDouban)).toMatchObject([
+      { season: 1, baseline: "douban" },
+    ]);
+  });
+});
