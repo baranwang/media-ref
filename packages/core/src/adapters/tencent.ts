@@ -438,6 +438,13 @@ function appendFilteredFeatureEpisodes(
 interface ParsedEpisodeTab {
   selected: boolean;
   pageContext: string;
+  /** The 1-based list positions a range tab ("1-30", "31-60") jumps to. */
+  range?: { begin: number; end: number };
+}
+
+function parseTabPosition(raw: unknown): number | null {
+  const value = typeof raw === "string" && /^\d+$/.test(raw.trim()) ? Number(raw) : raw;
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
 function isTruthyRpcFlag(value: unknown): boolean {
@@ -457,7 +464,16 @@ function extractEpisodeTabs(params: Record<string, unknown> | null): ParsedEpiso
   return entries.flatMap((entry) => {
     const tab = asRecord(entry);
     const pageContext = nonEmptyString(tab?.page_context);
-    return pageContext ? [{ pageContext, selected: isTruthyRpcFlag(tab?.selected) }] : [];
+    if (!pageContext) return [];
+    const begin = parseTabPosition(tab?.begin);
+    const end = parseTabPosition(tab?.end);
+    return [
+      {
+        pageContext,
+        selected: isTruthyRpcFlag(tab?.selected),
+        ...(begin !== null && end !== null && begin <= end ? { range: { begin, end } } : {}),
+      },
+    ];
   });
 }
 
@@ -713,7 +729,28 @@ export const tencentAdapter: Tier3Adapter<"tencent"> = {
     let filmReadingUnclassified = 0;
     const seenContexts = new Set<string>([""]);
     const tabContexts = new Set<string>();
-    type Page = { context: string; module?: Record<string, unknown> };
+    // Range tabs ("1-30", "31-60", ...) may only jump into the list that a tab's cursor chain
+    // walks to its end anyway (传奇故事 mzc00200qmqu2s6: 67 tabs over 2008 items, each page reachable
+    // both ways). A range tab is not fetched once a chain from a tab at or before it followed its
+    // cursor, ended, and read at least as many items as the tabs number from there to the last
+    // (#352). A tab's page alone proves nothing: its item count need not match its range.
+    type Chain = { begin: number; read: number; pages: number; ended: boolean };
+    type TabGroup = { lastEnd: number; chains: Chain[] };
+    type Page = {
+      context: string;
+      module?: Record<string, unknown>;
+      range?: { begin: number; end: number };
+      group?: TabGroup;
+      chain?: Chain;
+    };
+    const readToEnd = (group: TabGroup, begin: number) =>
+      group.chains.some(
+        (chain) =>
+          chain.ended &&
+          chain.pages > 1 &&
+          chain.begin <= begin &&
+          chain.read >= group.lastEnd - chain.begin + 1,
+      );
     const pages: Page[] = [];
     for (const mod of episodeModules) {
       const params = asRecord(mod.module_params);
@@ -724,12 +761,26 @@ export const tencentAdapter: Tier3Adapter<"tencent"> = {
       }
       const count = extractModuleItemParams(mod).length;
       const selected = resolveInitialTabIndex(tabs, count);
+      const group: TabGroup = {
+        lastEnd: Math.max(0, ...tabs.map((tab) => tab.range?.end ?? 0)),
+        chains: [],
+      };
       for (const [index, tab] of tabs.entries()) {
         tabContexts.add(tab.pageContext);
         const initial =
           index === selected && (count > 0 || nextPageContext(params, tab.pageContext));
         if (initial) seenContexts.add(tab.pageContext);
-        pages.push({ context: tab.pageContext, ...(initial ? { module: mod } : {}) });
+        const chain =
+          initial && tab.range
+            ? { begin: tab.range.begin, read: 0, pages: 0, ended: false }
+            : undefined;
+        if (chain) group.chains.push(chain);
+        pages.push({
+          context: tab.pageContext,
+          ...(initial ? { module: mod } : {}),
+          ...(tab.range ? { range: tab.range, group } : {}),
+          ...(chain ? { chain } : {}),
+        });
       }
     }
 
@@ -741,7 +792,7 @@ export const tencentAdapter: Tier3Adapter<"tencent"> = {
     let unclassifiedItems = 0;
     let listedItems = 0;
     while (pages.length) {
-      const { context, module } = pages.pop()!;
+      const { context, module, range, group, chain } = pages.pop()!;
       if (module) {
         const items = extractModuleItemParams(module);
         listedItems += items.length;
@@ -762,19 +813,34 @@ export const tencentAdapter: Tier3Adapter<"tencent"> = {
           NUMERIC_EPISODE_LABEL_PATTERN.test(nonEmptyString(params.episode_on_chapter) ?? ""),
         );
         appendFilteredFeatureEpisodes(items, rule, title, seenVids, featureEpisodes);
-        const next = nextPageContext(asRecord(module.module_params), context);
-        if (next && !tabContexts.has(next)) pages.push({ context: next });
+        const moduleParams = asRecord(module.module_params);
+        const next = nextPageContext(moduleParams, context);
+        if (chain) {
+          chain.read += items.length;
+          chain.pages++;
+          chain.ended = !isTruthyRpcFlag(moduleParams?.has_next);
+        }
+        if (next && !tabContexts.has(next))
+          pages.push({ context: next, ...(chain ? { chain } : {}) });
         continue;
       }
       if (seenContexts.has(context)) continue;
+      if (range && group && readToEnd(group, range.begin)) continue;
       if (fetchedPages >= MAX_EPISODE_TAB_PAGES)
         return { status: "transient_error", reason: "episode_page_limit" };
       seenContexts.add(context);
       fetchedPages++;
       const page = await postPageData(outbound, buildEpisodeListPageParams(cid, context));
       if (!page.ok) return { status: "transient_error", reason: page.transientReason };
-      for (const mod of collectModuleDatas(page.moduleListDatas).reverse()) {
-        pages.push({ context, module: mod });
+      const modules = collectModuleDatas(page.moduleListDatas);
+      // A chain is counted only while one module carries the list; otherwise no tab is skipped.
+      let pageChain = modules.length === 1 ? chain : undefined;
+      if (modules.length === 1 && range && group) {
+        pageChain = { begin: range.begin, read: 0, pages: 0, ended: false };
+        group.chains.push(pageChain);
+      }
+      for (const mod of modules.reverse()) {
+        pages.push({ context, module: mod, ...(pageChain ? { chain: pageChain } : {}) });
       }
     }
 
