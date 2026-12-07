@@ -1386,6 +1386,7 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
         seasonsWithoutEpisodeList,
         seasonEpisodes,
         lastAired,
+        checkedAt: ctx.now.toISOString(),
       };
     };
     /**
@@ -2054,6 +2055,8 @@ interface SessionFetches {
   seasonEpisodes: Record<number, SeasonEpisode[]>;
   /** Seasons get_catalog_season reported as still airing, by their last aired episode. */
   lastAired: Record<number, number>;
+  /** When the session ran, dating the seasons it fetched (CatalogEvidence.checkedAt). */
+  checkedAt: string;
 }
 
 /** Whether the session fetched the collection and every season of these segments. */
@@ -2081,6 +2084,7 @@ function withSessionSeasons(catalog: CatalogEvidence, fetched: SessionFetches): 
     seasonEpisodes: fetched.seasonEpisodes,
     seasonsWithoutEpisodeList: [...fetched.seasonsWithoutEpisodeList],
     reviewedSeasons: [...fetched.seasons],
+    checkedAt: fetched.checkedAt,
   };
 }
 

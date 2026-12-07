@@ -544,6 +544,7 @@ function createUnguardedEvidenceCheck(options: EvidenceCheckJobOptions): JobHand
       collectionResult.status === "found"
         ? [changeRequest, ...conflictingAssociations]
         : conflictingAssociations,
+      ctx.now,
     );
     // A movie mapped into a tv catalog may be one episode the platform files as a film: the gate
     // compares it with that episode's runtime (#270).

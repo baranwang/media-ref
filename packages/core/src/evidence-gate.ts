@@ -354,6 +354,12 @@ export interface CatalogEvidence {
    */
   unairedSeasons?: readonly number[];
   /**
+   * When the season episodes were checked (ISO 8601), set by the job that knows the time. A season
+   * finished by then may leave out the placeholder episodes TMDB lists at its end (#345); without
+   * it they count.
+   */
+  checkedAt?: string;
+  /**
    * Seasons whose baseline catalog lists no episodes (Douban, Bangumi), as the review agent was
    * told (episodesUnavailable): their finale is verified from the collection's installments.
    */
