@@ -35,6 +35,7 @@ import {
   AdapterTransientError,
   createDefaultAdapterRegistry,
   isTier2Adapter,
+  isTier3Adapter,
   type AdapterRegistry,
   type CollectionInfo,
   type Tier2Adapter,
@@ -139,6 +140,20 @@ export const DEFAULT_EXPLORATION_MAX_TASK_TOKENS = 2_000_000;
 export const DEFAULT_EXPLORATION_VARIANT_DESCRIPTION = "原声";
 
 const MAX_LEADS_IN_PROMPT = 5;
+/** Earlier submissions of one platform offered again as candidates (#346). */
+const MAX_PREVIOUS_SUBMISSIONS = 5;
+/**
+ * Rejections that say nothing against the collection being this media's season: the check could
+ * not run, a finale could not be verified, or a concurrent write got in first. Its collection is
+ * offered again as a candidate (#346). Identity and mapping rejections (type, year, title,
+ * episode count, segments) are not: they judged the collection itself.
+ */
+const RETRYABLE_REJECTIONS: readonly string[] = [
+  "season_finale_unverified",
+  "evidence_unavailable",
+  "catalog_not_found",
+  "concurrent_association_write",
+];
 /** Candidates fetched per platform; discovery already filters, this bounds the worst case. */
 const MAX_CANDIDATES_PER_PLATFORM = 4;
 
@@ -348,6 +363,60 @@ async function loadLeadsContext(
   return collected;
 }
 
+/**
+ * Collections submitted before for this media (or a media merged into it), season and platform,
+ * and rejected only for a reason in `RETRYABLE_REJECTIONS`, newest first. Every agent submission
+ * leaves a change request, so this also covers earlier jobs' submitted outcomes.
+ *
+ * The season is read from the request's own segments, whatever their baseline: a media whose
+ * baseline switched (Douban to TMDB) keeps its earlier requests' Douban seasons. A collection of
+ * another season still fails the gate's year and episode checks like any candidate.
+ */
+async function loadPreviousSubmissions(
+  db: Db,
+  media: Pick<ExplorationTargetMedia, "id" | "externalIds">,
+  namespace: Namespace,
+  season: number | null,
+): Promise<Array<{ nativeId: string; rejectedFor: string }>> {
+  const mediaIds = [media.id];
+  for (let frontier = [media.id], hop = 0; frontier.length > 0 && hop < 10; hop += 1) {
+    const merged = await db
+      .selectFrom("media")
+      .select("id")
+      .where("merged_into_media_id", "in", frontier)
+      .where("id", "not in", mediaIds)
+      .execute();
+    frontier = merged.map((m) => m.id);
+    mediaIds.push(...frontier);
+  }
+  const keys = [
+    ...media.externalIds.map((ext) => formatExternalKey(ext)),
+    ...mediaIds.map((id) => `media:${id}`),
+  ];
+  const rows = await db
+    .selectFrom("change_requests")
+    .select(["native_id", "conflict_reason", "segments"])
+    .where("namespace", "=", namespace)
+    .where("status", "=", "rejected")
+    .where("conflict_reason", "in", RETRYABLE_REJECTIONS)
+    .where((eb) => eb.or([eb("media_id", "in", mediaIds), eb("target_external_key", "in", keys)]))
+    .orderBy("created_at", "desc")
+    .orderBy("id", "desc")
+    .execute();
+  const found = new Map<string, string>();
+  for (const row of rows) {
+    const segments = Array.isArray(row.segments) ? row.segments : [];
+    const ofSeason =
+      season === null ? segments.length === 0 : segments.some((seg) => seg.season === season);
+    if (ofSeason && !found.has(row.native_id)) {
+      found.set(row.native_id, row.conflict_reason!);
+    }
+  }
+  return [...found]
+    .slice(0, MAX_PREVIOUS_SUBMISSIONS)
+    .map(([nativeId, rejectedFor]) => ({ nativeId, rejectedFor }));
+}
+
 async function resolveAgentVariantSubmission(
   db: Db,
   mediaId: string,
@@ -420,6 +489,8 @@ interface FetchedCandidate {
   suggestedSegments?: SegmentInput[];
   /** The corrected request's variant (e.g. a dub), resubmitted with those segments. */
   suggestedVariantDescription?: string | null;
+  /** Why an earlier submission of this collection was rejected (`previous_submission`). */
+  previouslyRejectedFor?: string;
 }
 
 function toDiscoveryInput(
@@ -714,6 +785,9 @@ function summarizeCandidate(run: JobRun, target: OpenTarget, candidate: FetchedC
     mediaType: info.mediaType,
     featureEpisodeCount: info.featureEpisodes.length,
     sources: candidate.sources,
+    ...(candidate.previouslyRejectedFor
+      ? { previouslyRejectedFor: candidate.previouslyRejectedFor }
+      : {}),
     passesAutomaticCheckWithDefaultMapping: run.passesGate(info, run.baseSegments),
     ...(suggestedSegments
       ? {
@@ -742,6 +816,8 @@ function buildAgentSystemPrompt(namespaces: readonly Namespace[]): string {
     "2. Only collections fetched with get_collection (or already listed as candidates) can be submitted.",
     "   Search results, web pages and links are leads: resolve and fetch them before submitting.",
     "3. Leads: Douban's platform links, 360kan's play links, platform search, web search.",
+    "   A previous_submission candidate was submitted for this media and season before and rejected only for previouslyRejectedFor, which says nothing against it being this season: judge it again like any candidate.",
+    "   A namespace with no candidates and no search_platform is not checked yet: look for it through 360kan, Douban and web search before mark_not_found.",
     "   Douban has one subject per TV season. Video platforms often split or merge seasons.",
     "4. Check title, year, media type and episode count against the target. Prefer original audio over dubs or recuts; when a platform has only a dub, submit it with variantDescription naming the dub.",
     "5. A collection may hold several seasons, or a season may be split; express that with linear segments when episodes correspond 1:1.",
@@ -955,6 +1031,8 @@ interface OpenTarget {
   /** A failing source or fetch, and how: "not found" is then not evidence of absence. */
   discoveryErrored: string | null;
   transient: PlatformTransient | null;
+  /** Collection IDs offered before the session (discovery, leads, earlier submissions). */
+  candidateCount: number;
 }
 
 /** What every namespace of one job shares: the time budget and the gate checks. */
@@ -1128,21 +1206,39 @@ function transientOutcome(
   };
 }
 
-/** "None found": inconclusive while a source or fetch failed for this namespace. */
+/**
+ * "None found": inconclusive while a source or fetch failed for this namespace. With no candidate
+ * at all on a video platform that has no search of its own, nothing was checked: the demand backs
+ * off, but the platform is not recorded as not carrying the media (#346).
+ */
 function notFoundOutcome(
   run: JobRun,
   target: OpenTarget,
   reason: string,
 ): PlatformExplorationOutcome {
-  return target.transient || target.discoveryErrored
-    ? transientOutcome(
-        run,
-        target,
-        target.discoveryErrored
-          ? `discovery_source_error: ${target.discoveryErrored}`
-          : "discovery_source_error",
-      )
-    : { namespace: target.namespace, status: "not_found", reason };
+  if (target.transient || target.discoveryErrored) {
+    return transientOutcome(
+      run,
+      target,
+      target.discoveryErrored
+        ? `discovery_source_error: ${target.discoveryErrored}`
+        : "discovery_source_error",
+    );
+  }
+  if (
+    isPlatformNamespace(target.namespace) &&
+    target.candidateCount === 0 &&
+    target.fetched.size === 0 &&
+    !isTier3Adapter(target.adapter)
+  ) {
+    return {
+      namespace: target.namespace,
+      status: "not_found",
+      reason: `${reason} (unsearched: no candidates, and ${target.namespace} has no search)`,
+      unsearched: true,
+    };
+  }
+  return { namespace: target.namespace, status: "not_found", reason };
 }
 
 async function submitMapping(
@@ -1290,7 +1386,9 @@ async function describeSharedCollection(
 }
 
 const isVouched = (sources: readonly string[]) =>
-  sources.includes("douban") || sources.includes("client_lead");
+  sources.includes("douban") ||
+  sources.includes("client_lead") ||
+  sources.includes("previous_submission");
 
 /**
  * Discovery candidates and client leads are fetched; exactly one that the gate would already
@@ -1373,6 +1471,7 @@ async function prepareTarget(
     mappedSeasons: await loadMappedSeasons(ctx.db, ctx.media, namespace, ctx.season),
     discoveryErrored: candidates.sourceErrored,
     transient: null,
+    candidateCount: 0,
   };
 
   // Candidate IDs: discovery plus client leads (untrusted, but they still go through fetch).
@@ -1398,6 +1497,21 @@ async function prepareTarget(
       // An unusable lead is just skipped.
     }
   }
+  // Collections this media's season was submitted with before, rejected for a reason that says
+  // nothing against them (#346): a platform without search may have no other way to find them.
+  const previouslyRejectedFor = new Map<string, string>();
+  for (const previous of await loadPreviousSubmissions(ctx.db, ctx.media, namespace, ctx.season)) {
+    try {
+      const id = await adapter.canonicalize(previous.nativeId, budget.outbound);
+      if (!sourcesById.get(id)?.includes("previous_submission")) {
+        sourcesById.set(id, [...(sourcesById.get(id) ?? []), "previous_submission"]);
+        previouslyRejectedFor.set(id, previous.rejectedFor);
+      }
+    } catch {
+      // An ID the platform no longer reads is skipped, as a lead is.
+    }
+  }
+  target.candidateCount = sourcesById.size;
 
   // Douban's "where to watch" (reached by the media's Douban or IMDb ID) and client leads name a
   // collection directly; search hits only resemble the title, so they must not use up the slots.
@@ -1412,9 +1526,11 @@ async function prepareTarget(
       const evidence = await adapter.fetchCollection(id, budget.outbound);
       if (evidence.status === "found") {
         const suggested = suggestedById.get(id);
+        const rejectedFor = previouslyRejectedFor.get(id);
         target.fetched.set(evidence.info.canonicalId, {
           info: evidence.info,
           sources,
+          ...(rejectedFor ? { previouslyRejectedFor: rejectedFor } : {}),
           ...(suggested
             ? {
                 suggestedSegments: suggested.segments,

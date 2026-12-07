@@ -285,6 +285,11 @@ export type PlatformExplorationOutcome =
       namespace: Namespace;
       status: "not_found";
       reason?: string;
+      /**
+       * Nothing was there to check: no candidate came up and the platform has no search of its own
+       * (#346). The demand backs off as not found, but the platform is not recorded as checked.
+       */
+      unsearched?: true;
       durationMs?: number;
     }
   | {
@@ -294,6 +299,11 @@ export type PlatformExplorationOutcome =
       retryAfterMs?: number;
       durationMs?: number;
     };
+
+/** Platforms a run looked through and found nothing on: what `platform_checks` records. */
+function checkedNotFoundNamespaces(outcomes: readonly PlatformExplorationOutcome[]): Namespace[] {
+  return outcomes.flatMap((o) => (o.status === "not_found" && !o.unsearched ? [o.namespace] : []));
+}
 
 export interface ExplorationExecutionResult {
   platformOutcomes: readonly PlatformExplorationOutcome[];
@@ -2621,9 +2631,7 @@ async function runSeasonBatch(
       // A platform is checked once for the job, not once per season that missed it.
       await writePlatformNotFoundChecksInTx(trx, {
         mediaId: canonicalMediaId,
-        namespaces: runs.flatMap((run) =>
-          run.outcomes.flatMap((o) => (o.status === "not_found" ? [o.namespace] : [])),
-        ),
+        namespaces: runs.flatMap((run) => checkedNotFoundNamespaces(run.outcomes)),
         now: ctx.now,
         config,
       });
@@ -2794,7 +2802,7 @@ async function settleExploredDemandInTx(
   if (input.writePlatformChecks) {
     await writePlatformNotFoundChecksInTx(trx, {
       mediaId: canonicalMediaId,
-      namespaces: outcomes.flatMap((o) => (o.status === "not_found" ? [o.namespace] : [])),
+      namespaces: checkedNotFoundNamespaces(outcomes),
       now,
       config,
     });
