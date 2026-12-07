@@ -406,6 +406,20 @@ describe("Exploration agent: discover → judge → gate", () => {
     createDefaultAdapterRegistry(),
     "platform",
   ).length;
+  // Mango has no search: with no candidate it is left unchecked, not recorded as not found (#346).
+  const checkedPlatformCount = platformCount - 1;
+
+  /** The exploration job's outcome for Mango. */
+  async function mgtvOutcome(testDb: TestDbHandle) {
+    const job = await testDb.readDb
+      .selectFrom("background_jobs")
+      .select("result")
+      .where("job_type", "=", EXPLORATION_JOB_TYPE)
+      .executeTakeFirstOrThrow();
+    return (job.result?.platformOutcomes as Array<{ namespace: string }> | undefined)?.find(
+      (o) => o.namespace === "mgtv",
+    );
+  }
 
   test("every platform with fetchCollection is a target, not only the searchable ones", () => {
     expect(getExplorationTargetNamespaces(createDefaultAdapterRegistry(), "platform")).toEqual([
@@ -458,7 +472,6 @@ describe("Exploration agent: discover → judge → gate", () => {
       .execute();
     expect(checks).toEqual([
       { platform: "iqiyi", status: "not_found" },
-      { platform: "mgtv", status: "not_found" },
       { platform: "tencent", status: "not_found" },
       { platform: "youku", status: "not_found" },
     ]);
@@ -696,7 +709,7 @@ describe("Exploration agent: discover → judge → gate", () => {
       return testDb.readDb.selectFrom("platform_checks").select("platform").execute();
     };
     // Every source answered and the season's Douban subject was checked: absence is recorded.
-    expect(await platformChecks(false)).toHaveLength(platformCount);
+    expect(await platformChecks(false)).toHaveLength(checkedPlatformCount);
     // Discovery read only the series subject (season 1's): nothing is recorded as absent.
     expect(await platformChecks(true)).toEqual([]);
   });
@@ -842,11 +855,308 @@ describe("Exploration agent: discover → judge → gate", () => {
 
     await explore();
 
-    const checks = await testDb.readDb.selectFrom("platform_checks").select("platform").execute();
-    expect(checks).toHaveLength(platformCount);
+    const checks = await testDb.readDb
+      .selectFrom("platform_checks")
+      .select("platform")
+      .orderBy("platform")
+      .execute();
+    // Mango, with no candidate and no search, was not looked through: it is not recorded (#346).
+    expect(checks.map((c) => c.platform)).toEqual(["bilibili", "iqiyi", "tencent", "youku"]);
+    expect(await mgtvOutcome(testDb)).toMatchObject({ status: "not_found", unsearched: true });
     const demand = (await listDemands(testDb.readDb, { mediaId }))[0]!;
     expect(demand.status).toBe("not_found");
     expect(demand.notFoundCount).toBe(1);
+  });
+
+  describe("earlier submissions as candidates (#346)", () => {
+    /** 左宗棠收复新疆's Mango collection, as the JJK target's season 1 (24 episodes, 2020). */
+    function mgtvStub(collections: Record<string, { year: number } | "delisted">) {
+      return (request: ExternalHttpRequest): ExternalHttpResponse | null => {
+        if (request.namespace !== "mgtv") return null;
+        const url = new URL(request.url);
+        const cid = url.searchParams.get("collection_id") ?? url.searchParams.get("cid") ?? "";
+        const collection = collections[cid];
+        if (!collection || collection === "delisted") {
+          return jsonResponse(request.url, { code: 404, msg: "合集不存在", data: null });
+        }
+        if (url.pathname === "/video/info") {
+          return jsonResponse(request.url, {
+            code: 200,
+            data: {
+              info: {
+                clipId: cid,
+                clipName: "咒术回战",
+                fstlvlId: "2",
+                fstlvlType: "电视剧",
+                detail: { releaseTime: `${collection.year}-10-03` },
+              },
+            },
+          });
+        }
+        return jsonResponse(request.url, {
+          code: 200,
+          data: {
+            total: 24,
+            count: 24,
+            total_page: 1,
+            info: { title: "咒术回战", type: "电视剧" },
+            list: Array.from({ length: 24 }, (_, i) => ({
+              video_id: String(9000 + i),
+              clip_id: cid,
+              t1: String(i + 1),
+              t2: "",
+              t3: `第${i + 1}集`,
+              ts: `${collection.year}-10-03 20:00:00`,
+              time: "24:00",
+              url: `/b/${cid}/${9000 + i}.html`,
+              isIntact: "1",
+              contentType: "0",
+            })),
+          },
+        });
+      };
+    }
+
+    async function setupWithEarlierRequest(
+      conflictReason: string,
+      collections: Record<string, { year: number } | "delisted">,
+      invokeModel?: (request: ModelInvocationRequest) => ModelInvocationResponse,
+      onMergedMedia = false,
+      /** Later requests for the same collection and season, oldest first. */
+      laterRequests: Array<{
+        status: "rejected" | "approved" | "pending_evidence";
+        conflictReason: string | null;
+      }> = [],
+    ) {
+      const run = await setup({ kan360Rows: [] }, invokeModel);
+      const fetch = run.outbound.fetchExternal.bind(run.outbound);
+      const mgtv = mgtvStub(collections);
+      const mgtvRequests: ExternalHttpRequest[] = [];
+      run.outbound.fetchExternal = async (request) => {
+        if (request.namespace === "mgtv") mgtvRequests.push(request);
+        return mgtv(request) ?? fetch(request);
+      };
+      const userId = await ensureExplorationAgentUser(run.testDb.writeDb);
+      let mediaId = run.mediaId;
+      if (onMergedMedia) {
+        // A duplicate media later merged into the target: its requests count as the target's.
+        const merged = await run.testDb.writeDb
+          .insertInto("media")
+          .values({
+            type: "tv",
+            baseline: "douban",
+            title: "咒术回战",
+            year: 2020,
+            seasons: JSON.stringify([{ season: 1, episodeCount: 24, airYear: 2020 }]),
+            merged_into_media_id: run.mediaId,
+          })
+          .returning("id")
+          .executeTakeFirstOrThrow();
+        mediaId = merged.id;
+      }
+      // The agent's own earlier submission, filed under the Douban baseline before the switch.
+      const requests = [{ status: "rejected" as const, conflictReason }, ...laterRequests];
+      await run.testDb.writeDb
+        .insertInto("change_requests")
+        .values(
+          requests.map(({ status, conflictReason }, i) => ({
+            status,
+            created_at: new Date(T0.getTime() - (requests.length - i) * 3_600_000),
+            submitter_user_id: userId,
+            submitter_type: "agent",
+            media_id: mediaId,
+            target_external_key: `media:${mediaId}`,
+            namespace: "mgtv",
+            raw_native_id: "777513",
+            native_id: "777513",
+            segments: JSON.stringify([
+              {
+                season: 1,
+                episodeStart: 1,
+                episodeEnd: null,
+                targetEpisodeStart: 1,
+                baseline: "douban",
+                nonLinear: true,
+                needsReview: false,
+              },
+            ]),
+            conflict_reason: conflictReason,
+            decision_reason: conflictReason && `无法确认这条对应：${conflictReason}`,
+            reviewed_at: status === "pending_evidence" ? null : T0,
+          })),
+        )
+        .execute();
+      return { ...run, mgtvRequests };
+    }
+
+    test("a collection rejected only for an unverified finale is a candidate again, and submitted (左宗棠收复新疆)", async () => {
+      const { testDb, mgtvRequests, explore } = await setupWithEarlierRequest(
+        "season_finale_unverified",
+        { "777513": { year: 2020 } },
+      );
+
+      await explore();
+
+      expect(mgtvRequests.length).toBeGreaterThan(0);
+      const crs = await testDb.readDb
+        .selectFrom("change_requests")
+        .select(["native_id", "status"])
+        .where("namespace", "=", "mgtv")
+        .execute();
+      expect(crs).toHaveLength(2);
+      expect(crs).toEqual(
+        expect.arrayContaining([
+          { native_id: "777513", status: "rejected" },
+          { native_id: "777513", status: "pending_evidence" },
+        ]),
+      );
+      expect(await mgtvOutcome(testDb)).toMatchObject({ status: "submitted", nativeId: "777513" });
+    });
+
+    test("the model sees an earlier submission's collection with why it was rejected", async () => {
+      // A year the gate does not pass, so the candidate goes to the model instead of the fast path.
+      let shown: unknown;
+      const invokeModel = (request: ModelInvocationRequest) => {
+        shown ??= JSON.parse(request.messages[1]!.content.replace(/^[^\n]*\n/, "")).namespaces;
+        return markAllNotFound(request);
+      };
+      const { testDb, explore } = await setupWithEarlierRequest(
+        "evidence_unavailable",
+        { "777513": { year: 2023 } },
+        invokeModel,
+        true,
+      );
+
+      await explore();
+
+      expect(shown).toContainEqual({
+        namespace: "mgtv",
+        candidates: [
+          expect.objectContaining({
+            canonicalId: "777513",
+            sources: ["previous_submission"],
+            previouslyRejectedFor: "evidence_unavailable",
+          }),
+        ],
+      });
+      // Another year's collection is still not this season: not found, and Mango was checked.
+      expect(await mgtvOutcome(testDb)).toEqual(
+        expect.objectContaining({ status: "not_found", reason: "no match" }),
+      );
+      const checks = await testDb.readDb
+        .selectFrom("platform_checks")
+        .select("platform")
+        .where("platform", "=", "mgtv")
+        .execute();
+      expect(checks).toHaveLength(1);
+      expect(
+        await testDb.readDb
+          .selectFrom("change_requests")
+          .select("id")
+          .where("status", "!=", "rejected")
+          .execute(),
+      ).toEqual([]);
+    });
+
+    test.each([
+      ["a later title_mismatch rejection", "rejected", "title_mismatch"],
+      ["a later request still pending", "pending_evidence", null],
+      ["a later approved request", "approved", null],
+    ] as const)(
+      "a retryable rejection is not replayed after %s",
+      async (_, status, conflictReason) => {
+        const { testDb, mgtvRequests, explore } = await setupWithEarlierRequest(
+          "evidence_unavailable",
+          { "777513": { year: 2020 } },
+          undefined,
+          false,
+          [{ status, conflictReason }],
+        );
+
+        await explore();
+
+        expect(mgtvRequests).toEqual([]);
+        expect(await mgtvOutcome(testDb)).toMatchObject({ status: "not_found", unsearched: true });
+      },
+    );
+
+    test("a collection the agent looked up and the platform does not have makes Mango checked", async () => {
+      // Discovery offers nothing; the agent finds a link itself, and Mango answers it is gone.
+      const invokeModel = (request: ModelInvocationRequest): ModelInvocationResponse =>
+        request.messages.some((m) => m.role === "tool")
+          ? markAllNotFound(request)
+          : {
+              content: null,
+              toolCalls: [
+                {
+                  id: "call_get",
+                  name: "get_collection",
+                  arguments: { namespace: "mgtv", id: "888888" },
+                },
+              ],
+              model: "test-model",
+            };
+      const { testDb, mgtvRequests, explore } = await setupWithEarlierRequest(
+        "year_mismatch",
+        { "888888": "delisted" },
+        invokeModel,
+      );
+
+      await explore();
+
+      expect(mgtvRequests.length).toBeGreaterThan(0);
+      const outcome = await mgtvOutcome(testDb);
+      expect(outcome).toMatchObject({ status: "not_found", reason: "no match" });
+      expect(outcome).not.toHaveProperty("unsearched");
+      const checks = await testDb.readDb
+        .selectFrom("platform_checks")
+        .select("platform")
+        .where("platform", "=", "mgtv")
+        .execute();
+      expect(checks).toHaveLength(1);
+    });
+
+    test.each(["media_type_mismatch", "year_mismatch", "title_mismatch"])(
+      "a collection rejected for %s is not offered again",
+      async (reason) => {
+        const { testDb, mgtvRequests, explore } = await setupWithEarlierRequest(reason, {
+          "777513": { year: 2020 },
+        });
+
+        await explore();
+
+        expect(mgtvRequests).toEqual([]);
+        expect(await mgtvOutcome(testDb)).toMatchObject({ status: "not_found", unsearched: true });
+        expect(
+          await testDb.readDb
+            .selectFrom("change_requests")
+            .select("id")
+            .where("status", "!=", "rejected")
+            .execute(),
+        ).toEqual([]);
+      },
+    );
+
+    test("an earlier submission's collection that is gone since can still be marked not found", async () => {
+      const { testDb, mgtvRequests, explore } = await setupWithEarlierRequest(
+        "season_finale_unverified",
+        { "777513": "delisted" },
+      );
+
+      await explore();
+
+      // It was looked up, so this is a real check of Mango, recorded as such.
+      expect(mgtvRequests.length).toBeGreaterThan(0);
+      const outcome = await mgtvOutcome(testDb);
+      expect(outcome).toMatchObject({ status: "not_found" });
+      expect(outcome).not.toHaveProperty("unsearched");
+      const checks = await testDb.readDb
+        .selectFrom("platform_checks")
+        .select("platform")
+        .where("platform", "=", "mgtv")
+        .execute();
+      expect(checks).toHaveLength(1);
+    });
   });
 
   test("a platform link that fails to resolve for now keeps that platform transient", async () => {
@@ -856,7 +1166,7 @@ describe("Exploration agent: discover → judge → gate", () => {
 
     const checks = await testDb.readDb.selectFrom("platform_checks").select("platform").execute();
     expect(checks.map((c) => c.platform)).not.toContain("bilibili");
-    expect(checks).toHaveLength(platformCount - 1);
+    expect(checks).toHaveLength(checkedPlatformCount - 1);
   });
 
   test("fast path also needs the default mapping to fit the fetched episodes", async () => {
@@ -1226,7 +1536,7 @@ describe("Exploration agent: discover → judge → gate", () => {
 
     const checks = await testDb.readDb.selectFrom("platform_checks").select("platform").execute();
     expect(checks.map((c) => c.platform)).not.toContain("bilibili");
-    expect(checks).toHaveLength(platformCount - 1);
+    expect(checks).toHaveLength(checkedPlatformCount - 1);
   });
 
   test("a failed platform search during the session keeps that platform transient", async () => {
@@ -1263,7 +1573,7 @@ describe("Exploration agent: discover → judge → gate", () => {
     expect(iqiyiSearches).toBe(2);
     const checks = await testDb.readDb.selectFrom("platform_checks").select("platform").execute();
     expect(checks.map((c) => c.platform)).not.toContain("iqiyi");
-    expect(checks).toHaveLength(platformCount - 1);
+    expect(checks).toHaveLength(checkedPlatformCount - 1);
   });
 
   test.each(["timeout", "503"])(
@@ -1350,7 +1660,7 @@ describe("Exploration agent: discover → judge → gate", () => {
     expect(last.messages.at(-1)).toMatchObject({ role: "user" });
     expect(last.messages.at(-1)!.content).toContain("Stop searching");
     const checks = await testDb.readDb.selectFrom("platform_checks").select("platform").execute();
-    expect(checks).toHaveLength(platformCount);
+    expect(checks).toHaveLength(checkedPlatformCount);
   });
 
   test("a turn without a tool call is nudged to conclude instead of ending the job as transient", async () => {
@@ -1368,7 +1678,7 @@ describe("Exploration agent: discover → judge → gate", () => {
       "mark_not_found",
     ]);
     const checks = await testDb.readDb.selectFrom("platform_checks").select("platform").execute();
-    expect(checks).toHaveLength(platformCount);
+    expect(checks).toHaveLength(checkedPlatformCount);
   });
 
   test("a slow search cannot eat the wrap-up reserve: it is cut off and the session concludes", async () => {
@@ -1397,7 +1707,7 @@ describe("Exploration agent: discover → judge → gate", () => {
     const timedOut = last.messages.find((m) => m.role === "tool")!;
     expect(JSON.parse(timedOut.content)).toMatchObject({ error: "TIME_UP" });
     const checks = await testDb.readDb.selectFrom("platform_checks").select("platform").execute();
-    expect(checks).toHaveLength(platformCount);
+    expect(checks).toHaveLength(checkedPlatformCount);
   });
 
   test("a session over its token budget stops and backs off instead of looping", async () => {
