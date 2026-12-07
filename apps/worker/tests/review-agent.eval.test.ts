@@ -20,7 +20,7 @@ import cases from "./fixtures/review-agent-eval.json" with { type: "json" };
 //   REVIEW_AGENT_EVAL=1 TMDB_ACCESS_TOKEN=… bunx vp test --run tests/review-agent.eval.test.ts
 //
 // Optional: REVIEW_AGENT_EVAL_MAGPIE (default http://127.0.0.1:3425, an OpenAI-compatible magpie),
-// REVIEW_AGENT_EVAL_MODEL (default group/cheap-first, as in production),
+// REVIEW_AGENT_EVAL_MODEL (default group/auto, as in production),
 // REVIEW_AGENT_EVAL_OUT (a JSON file for the per-case results), REVIEW_AGENT_EVAL_ONLY (case ids).
 
 interface EvalCase {
@@ -131,7 +131,7 @@ async function runCase(c: EvalCase): Promise<EvalResult> {
         catalog: { tmdb: { accessToken } },
         reviewAgent: {
           dailyBudget: 1000,
-          model: process.env.REVIEW_AGENT_EVAL_MODEL ?? "group/cheap-first",
+          model: process.env.REVIEW_AGENT_EVAL_MODEL ?? "group/auto",
         },
       },
     });

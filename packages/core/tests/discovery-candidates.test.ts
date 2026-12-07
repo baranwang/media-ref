@@ -297,6 +297,46 @@ describe("discoverCandidates", () => {
     expect(lookups(seasonMiss)).toEqual(["tt2178782", "tt0944947"]);
   });
 
+  test("a variety show's 360kan play links are episode lists: the first episode names the collection", async () => {
+    const outbound = createFakeOutboundClient({
+      fetchExternal(request) {
+        const host = new URL(request.url).hostname;
+        if (host === "api.so.360kan.com") {
+          return json(request, {
+            code: 0,
+            data: {
+              longData: {
+                rows: [
+                  {
+                    titleTxt: "家乡美食大赛",
+                    year: "2026",
+                    playlinks: {
+                      imgo: [
+                        { url: "http://www.mgtv.com/b/892774/24856496.html?cxid=90f0zbamf" },
+                        { url: "http://www.mgtv.com/b/892774/24830626.html?cxid=90f0zbamf" },
+                      ],
+                    },
+                  },
+                ],
+              },
+            },
+          });
+        }
+        if (host === "search.youku.com") {
+          return json(request, { message: "success", pageComponentList: [] });
+        }
+        return json(request, { code: "A00000", data: { result_num: 0 } });
+      },
+    });
+    const result = await discoverCandidates(
+      { title: "家乡美食大赛", year: 2026, mediaType: "tv", season: 1 },
+      { outbound },
+    );
+    expect(result.candidates.map((c) => `${c.namespace}:${c.canonicalId}`)).toEqual([
+      "mgtv:892774",
+    ]);
+  });
+
   test("tells 'source has nothing' apart from errors", async () => {
     const withImdb = createFakeOutboundClient({
       fetchExternal(request) {

@@ -1,0 +1,625 @@
+[
+  {
+    "externalKey": "tmdb:movie:1059884",
+    "season": null,
+    "forbidden": {
+      "iqiyi": ["255678900"]
+    },
+    "source": "CR 8b85c535-ce34-4ac6-817b-76986a8b206a: review agent rejected (title_mismatch), never live; its opinion states another work",
+    "note": "メイキングオブ乱 iqiyi 255678900: 目录与合集是两部不同作品，title_mismatch 属实质性不符。\n\n已核对：\n- 目录 tmdb:movie:1059884 =「メイキングオブ乱」(Making of Ran, 1985)，runtimeMinutes 90，seasons 为空，是黑泽明《乱》的幕后纪录片，并非本片。\n- 合集 iqiyi 255678900 =「乱」(1985)，featureEpisode"
+  },
+  {
+    "externalKey": "tmdb:movie:1591855",
+    "season": null,
+    "forbidden": {
+      "bilibili": ["ss357"]
+    },
+    "source": "CR 41e89db6-2f3f-4074-a807-b914f53715fa: review agent rejected (media_type_mismatch), never live; its opinion states another work",
+    "note": "猫和老鼠：黄金时代合集（1940-1958） bilibili ss357: 目录条目 tmdb:movie:1591855 是 2025 年发行（12月2日）的《猫和老鼠：黄金时代合集（1940-1958）》影碟合集，单片时长 817 分钟，收录 114 部经典短片；而 Bilibili ss357「猫和老鼠 旧版」是 B 站 2018 年上线的经典短片连载（mediaType=tv，年份 1940），共 55 个正片条目，每条多为单"
+  },
+  {
+    "externalKey": "tmdb:movie:1667198",
+    "season": null,
+    "forbidden": {
+      "bilibili": ["ss241806"]
+    },
+    "source": "CR 2b229d86-2c70-4e48-8eda-2df944bac922: review agent rejected (media_type_mismatch), never live; its opinion states another work",
+    "note": "神奇数字马戏团: 最后的一幕 bilibili ss241806: 合集 bilibili ss241806《神奇数字马戏团 中文配音》是《神奇数字马戏团》剧集（tmdb tv:261145，2023，第1季共9集）的中文配音整季，而非目录条目 tmdb:movie:1667198《神奇数字马戏团: 最后的一幕》(2026, movie, 片长93分钟)。\n\n已核实：\n- get_collection 返回 mediaType=tv、y"
+  },
+  {
+    "externalKey": "tmdb:movie:30839",
+    "season": null,
+    "forbidden": {
+      "iqiyi": ["7582572946885500"]
+    },
+    "source": "CR 9688f02d-fc88-449e-9edd-929751e1d4db: review agent rejected (year_mismatch), never live; its opinion states another work",
+    "note": "五个扑水的少年 iqiyi 7582572946885500: 拒绝：爱奇艺集合的影片标题和年份均指向 2021 年中国电影《五个扑水的少年》（TMDB movie:859078），而提交映射的目标是 2001 年日本电影《ウォーターボーイズ》（TMDB movie:30839）。集合确实是一部完整电影，但与目标作品不是同一部。"
+  },
+  {
+    "externalKey": "tmdb:movie:397883",
+    "season": null,
+    "forbidden": {
+      "tencent": ["mgkc4rsapziyfc8"]
+    },
+    "source": "CR 90805863-a367-4bb1-8ad1-c4b0555d4364: review agent rejected (year_mismatch), never live; its opinion states another work",
+    "note": "致命游戏 tencent mgkc4rsapziyfc8: 身份不符：该腾讯合集不是目录条目对应的影片。目录 tmdb movie:397883 / IMDb tt1085811《The Fatal Game》是 1996 年由 Richard Dennison 执导、Making Movies/Raytora/Orana Films 出品的澳大利亚电视纪录片，片长仅 52 分钟。而合集 mgkc4rsapziyfc8（致命游戏，199"
+  },
+  {
+    "externalKey": "tmdb:movie:50754",
+    "season": null,
+    "forbidden": {
+      "bilibili": ["ss36722"]
+    },
+    "source": "CR f2f610ad-4509-4822-a048-efe13c9ac741: review agent rejected (media_type_mismatch), never live; its opinion states another work",
+    "note": "人生七年2 bilibili ss36722: bilibili ss36722《人生七年》不是 1970 年这部单片《人生七年2》(7 Plus Seven / 14 Up) 的专页，而是整个 Up 系列的合集：年份标为 1964（即第一部 7 Up 的年份），12 个条目覆盖 7 UP、14 UP、21 UP、28UP 上/中/下、35UP、42UP、49UP、56UP 上/中/下（时长从 1797 秒到 7993 秒不等，明显是系"
+  },
+  {
+    "externalKey": "tmdb:movie:842924",
+    "season": null,
+    "forbidden": {
+      "iqiyi": ["4993181591443800"]
+    },
+    "source": "CR 8b4fddc0-6079-45e6-81ce-f325391570ff: review agent rejected (media_type_mismatch), never live; its opinion states another work",
+    "note": "查克的一生 iqiyi 4993181591443800: 该合集不是《查克的一生》(The Life of Chuck, TMDB movie:842924, 2025, 110分钟) 本片。\n\n1. title_mismatch + media_type_mismatch（决定性）：合集标题「抖森推新片《查克的一生》改编自斯蒂芬·金小说」是一条娱乐资讯/报道类短片，与1905电影网2023-05-09的同名报道吻合（讲汤姆·希德勒斯"
+  },
+  {
+    "externalKey": "tmdb:tv:106621",
+    "season": 8,
+    "expected": {
+      "tencent": "mzc00200lh2powr"
+    },
+    "source": "CR 01b77c2c-7be4-40c9-b197-1302c47d6d57: review agent correction, now a confirmed association",
+    "note": "令人心动的offer 第八季 tencent mzc00200lh2powr: 合集标题、年份及前三条分集内容都对应 TMDB 第 8 季，提交映射到第 1 季有误。第 8 季当前已播出的第 1 至第 3 集与腾讯合集位置 1 至 3 逐条吻合；该季仍在播出，应使用开放区间映射后续新增集数。"
+  },
+  {
+    "externalKey": "tmdb:tv:106938",
+    "season": 2,
+    "expected": {
+      "bilibili": "ss46166",
+      "tencent": "mzc00200w24ucc2"
+    },
+    "partial": ["bilibili", "tencent"],
+    "source": "CR 08086140-cb0a-4bca-bf5e-a2a637e5e7b5: review agent correction, now a confirmed association; CR fb7aba6c-e765-4c99-b95b-b6fd5c2d0ccf: review agent correction, now a confirmed association",
+    "note": "青春环游记 第二季 bilibili ss46166: 该合集是《青春环游记》第二季，平台列表位置7对应第8期，列表中没有第7期。已按季2修正为平台位置1–6对应目录第1–6集，位置7–11对应目录第8–12集。 | 青春环游记 第二季 tencent mzc00200w24ucc2: 该合集的标题、2020年播出时间及12期内容均对应目录第二季。原请求误映射到季1；已修正为季2第1–12集对应平台位置1–12。 | tencent: the season also has 「青春环游记 第2季」 (mzc00200l1l7z9l, 9 期) beside the 悠享版 labeled here."
+  },
+  {
+    "externalKey": "tmdb:tv:109700",
+    "season": 1,
+    "expected": {
+      "mgtv": "293295"
+    },
+    "partial": ["mgtv"],
+    "source": "CR 76c35a6c-6b7d-4fe6-9622-30b5e9fb21b8: review agent correction, now a confirmed association",
+    "note": "新还珠格格 mgtv 293295: 合集确实覆盖《新还珠格格》全98集，但原提交只映射了第1季36集，遗漏第2、3季。平台条目连续对应三季：第1季在位置1–36，第2季位置37–74，第3季位置75–98。"
+  },
+  {
+    "externalKey": "tmdb:tv:114473",
+    "season": 3,
+    "expected": {
+      "mgtv": "349096"
+    },
+    "partial": ["mgtv"],
+    "source": "CR ef7ece25-c9dc-4a01-bd70-67d6df35e977: review agent correction, now a confirmed association",
+    "note": "名侦探学院 mgtv 349096: 合集对应《名侦探学院》第三季正片，但提交的整体非线性映射不正确。逐项对应为：平台合集第1–12位 → 目录第3季第1–12集；平台合集第13位 → 目录第3季第14集；平台合集第14位 → 目录第3季第15集；平台合集第15位 → 目录第3季第17集。目录第13集“第三季结业典礼”和第16集“NZND演唱会（上）”未出现在本合集。"
+  },
+  {
+    "externalKey": "tmdb:tv:114473",
+    "season": 10,
+    "expected": {
+      "mgtv": "923068"
+    },
+    "source": "CR a2828f3f-683d-4be3-b31e-c3129156587e: review agent correction, now a confirmed association",
+    "note": "名侦探学院 mgtv 923068: 合集标题为《名侦探学院 第十季》，其三条内容的标题分别对应 TMDB 第十季第1至3集。提交把合集映射到第1季，季数错误；合集当前覆盖正在播出的第十季，按规则应使用开放区间。"
+  },
+  {
+    "externalKey": "tmdb:tv:126398",
+    "season": 6,
+    "expected": {
+      "tencent": "mzc00200c24ypkp"
+    },
+    "partial": ["tencent"],
+    "source": "CR 0774f8c7-bc2a-4475-a85d-1d7f222ca588: review agent correction, now a confirmed association",
+    "note": "五十公里桃花坞6 tencent mzc00200c24ypkp: 提交的映射指向目录第1季（2021，10集），但该平台合集是《五十公里桃花坞 第6季》（2026年，54条），合集第1位起为正片「第1期上/中/下」，其标题、时长、播出日期与目录第6季完全一致，与第6季之外任何一季都不符。所给的平台位置 1/7/11/16/22/27/32/38/43/48 实际对应目录第6季第 1/4/6/8/11/13/15/18/20/22 集，"
+  },
+  {
+    "externalKey": "tmdb:tv:129959",
+    "season": 1,
+    "expected": {
+      "bilibili": "ss109848"
+    },
+    "partial": ["bilibili"],
+    "source": "CR e815598d-2a6c-4900-972c-c0c526841392: review agent correction, now a confirmed association",
+    "note": "功夫熊猫：神龙骑士 bilibili ss109848: 合集前11位与目录第1季11集标题及顺序吻合；第12至23位对应目录第2季12集。原提交只映射了前11位，遗漏第2季。"
+  },
+  {
+    "externalKey": "tmdb:tv:131040",
+    "season": 1,
+    "expected": {
+      "mgtv": "367750"
+    },
+    "partial": ["mgtv"],
+    "source": "CR 457db571-0565-42c3-b769-60413be79b50: review agent correction, now a confirmed association",
+    "note": "披荆斩棘的哥哥 mgtv 367750: 集合与《披荆斩棘》第一季身份相符：别名包含《披荆斩棘的哥哥》，分集标题、日期和时长也对应该季正片。但提交的 1–11 连续映射错位且漏掉后续内容。集合第 5 位是第3期上，对应目录第5集；集合第6位已是第4期，对应目录第7集，因此目录第6集未出现在集合中。其后集合位置6–18对应目录第7–19集。第一季仍标记为播出中，故后段使用开放结束。"
+  },
+  {
+    "externalKey": "tmdb:tv:131937",
+    "season": 3,
+    "expected": {
+      "bilibili": "ss34809"
+    },
+    "source": "CR e93ce5c9-cee7-4cc2-b5a4-eb8aa91b5702: review agent correction, now a confirmed association",
+    "note": "大耳朵图图 第三季 bilibili ss34809: 合集《大耳朵图图 第三季》的26集逐集标题与 TMDB 第3季相符，提交内容错误地映射到第1季；应改映射至第3季。合集年份2009与第3季首播年份一致。"
+  },
+  {
+    "externalKey": "tmdb:tv:133925",
+    "season": 2,
+    "expected": {
+      "bilibili": "ss38471"
+    },
+    "source": "CR 2cffb4f6-5334-47e1-bf9a-8ab0954b1d92: review agent correction, now a confirmed association",
+    "note": "神兵小将1 上部 bilibili ss38471: 合集 ss38471 是《神兵小将 第二季》(2018)，共 52 条正片，按 1→52 顺序排列，单集约 22 分钟，与目录第 2 季（2018，52 集，2018-01-20 至 2018-01-29，终集「希望的希望」）一一对应；外部资料（百度百科、哔哩哔哩 md28234155 全52话完结）证实该季集数与标题顺序一致。原提交将其映射到第 1 季（2007）是错误的：第 1 "
+  },
+  {
+    "externalKey": "tmdb:tv:136514",
+    "season": 4,
+    "expected": {
+      "iqiyi": "1703499448436901"
+    },
+    "source": "CR 3fac9001-c31d-483d-81e5-60a584cfeb82: review agent correction, now a confirmed association",
+    "note": "千古风流人物 第四季 iqiyi 1703499448436901: 提交的季号错误。爱奇艺合集「千古风流人物第4季」共 20 个正片条目，标题依次为「王维：韶华/相思/明月/诗佛」「刘禹锡：晴空一鹤/心如砥柱/吹尽狂沙/前度刘郎」「柳宗元：河东先生/千万孤独/长歌之哀/柳州种柳」「孟浩然：幽人自来去/欲济无舟楫/平海夕漫漫/日暮空襄阳」「王勃：大成若缺/三尺微命」「李贺：雄鸡一声/天若有情」，与目录第 4 季（2024，20 集）的 "
+  },
+  {
+    "externalKey": "tmdb:tv:154420",
+    "season": 5,
+    "expected": {
+      "tencent": "mzc00200x8zylq0"
+    },
+    "source": "CR 451e313c-07de-41dc-9c25-4e90db77a974: review agent correction, now a confirmed association",
+    "note": "半熟恋人 tencent mzc00200x8zylq0: 合集标题、年份及分集标题均对应 TMDB 第 5 季，而不是第 1 季。合集现有 28 个条目与第 5 季第 1–28 集逐项对应；第 5 季仍在播出，且后续第 29、30 集已列入目录，因此按规则使用开放区间覆盖该季。"
+  },
+  {
+    "externalKey": "tmdb:tv:154770",
+    "season": 1,
+    "expected": {
+      "mgtv": "412705"
+    },
+    "partial": ["mgtv"],
+    "source": "CR 3f338d07-c661-4a5d-af04-5a964c0c2fe6: review agent correction, now a confirmed association",
+    "note": "你好，星期六 mgtv 412705: 原映射从平台合集第32位才开始对应目录第30集，漏掉了平台第30位与目录第30集之间的正确对应关系，因此后续多处错位。逐项对照正片标题和时长后，平台第30位对应目录第30集；平台第31、34、39、45、47、50位为短企划额外条目，不计入目录正片集数。平台第32–33位对应目录第31–32集，第35位对应第33集，第36–38位对应第34–36集，后续按下列区间对应至目录第46集。"
+  },
+  {
+    "externalKey": "tmdb:tv:17174",
+    "season": 5,
+    "expected": {
+      "bilibili": "ss48582"
+    },
+    "source": "CR 5d74940b-a650-41c3-a442-816c0da4f6bb: review agent correction, now a confirmed association",
+    "note": "古宅老友记 bilibili ss48582: 合集标题明确标为第五季，年份为2023，与目录第5季吻合。原请求错误地把合集映射到第1季。目录第5季有6集，合集前6个位置对应这6集；第7个位置不属于目录第5季的这6集，故不映射。"
+  },
+  {
+    "externalKey": "tmdb:tv:197906",
+    "season": 2,
+    "expected": {
+      "mgtv": "528466"
+    },
+    "source": "CR 8b287310-4709-43a9-8982-acc3a789d7fa: review agent correction, now a confirmed association",
+    "note": "声生不息 mgtv 528466: 原映射把《声生不息·宝岛季》错配到TMDB第3季。平台位置1–14依次对应TMDB第2季1–14集，首尾分期标题均吻合；应改为第2季全14集。"
+  },
+  {
+    "externalKey": "tmdb:tv:203857",
+    "season": 1,
+    "forbidden": {
+      "youku": ["daac7a31651543f4a2f3"]
+    },
+    "source": "CR 4ab88328-f0eb-4e53-87d4-16d5a87073fa: review agent rejected (title_mismatch), never live; its opinion states another work",
+    "note": "头号外交官 youku daac7a31651543f4a2f3: 该合集是二次解说作品，不是《头号外交官》正片，属于一票否决：\n\n1. 标题信号：合集标题为「影视橙解说《头号外交官》」，含「解说」，且带第三方频道名「影视橙」，明确是解说类衍生作品，而非原剧正片。\n2. 时长信号：8 条条目时长仅 131–355 秒（约 2–6 分钟），而 TMDB 第 1 季为正片剧集（通常 45–60 分钟），远短于目录单集时长。\n3. 集名信号："
+  },
+  {
+    "externalKey": "tmdb:tv:208929",
+    "season": 1,
+    "expected": {
+      "bilibili": "ss342479"
+    },
+    "partial": ["bilibili"],
+    "source": "CR c73421c8-aa21-499e-be35-fcafe5863d1a: review agent correction, now a confirmed association",
+    "note": "蓝色星球3 bilibili ss342479: 原映射把同一集的原声版和中配版作为不同集数，导致目录集号跳跃。B站位置1、3、5、7分别对应目录第1至4集；位置2、4、6、8是这些集的中配版。目录第5、6集尚未在集合中出现，因此当前集合只映射已播出的第1至4集。"
+  },
+  {
+    "externalKey": "tmdb:tv:215280",
+    "season": 5,
+    "expected": {
+      "mgtv": "915931"
+    },
+    "source": "CR 14a4c1be-4bd4-4632-97d0-3ed37497516b: review agent correction, now a confirmed association",
+    "note": "南波万的聚会 第五季 mgtv 915931: 合集标题为《南波万的聚会 第五季》，四条分集的标题和顺序也逐一对应 TMDB 第五季第1至4集。原提交映射到第1季错误；TMDB 第五季仍在播出，因此使用开放区间映射。"
+  },
+  {
+    "externalKey": "tmdb:tv:224755",
+    "season": 1,
+    "expected": {
+      "mgtv": "539418"
+    },
+    "source": "CR 1a72a47c-c352-4197-9959-efc512700a07: review agent correction, now a confirmed association",
+    "note": "女子推理社 mgtv 539418: 核对到芒果 TV 集合完整覆盖第1季12期正片：第1至12期各拆为上、下两条，期间穿插便利店、超前彩蛋等内容，开头还有集结篇，末尾有收官之夜；TMDB 第1季则列为24集。因此这是整季内容但平台分集与目录分集方式不同，应按整季非线性映射。已将原来错误的24集、分段目标位置改为完整第1季非线性映射。"
+  },
+  {
+    "externalKey": "tmdb:tv:237313",
+    "season": 1,
+    "expected": {
+      "bilibili": "ss47997"
+    },
+    "partial": ["bilibili"],
+    "source": "CR e92f0ad2-c6eb-4308-9276-a82cc6aa1b04: review agent correction, now a confirmed association",
+    "note": "大自然的女王 bilibili ss47997: 合集共14个位置，是7集原声和对应的7集中配版交替排列。原提交把第1至7集直接映射到合集位置1至7，导致一半映射落在中配版，且目录集序与合集原声集序并不完全一致。合集原声位置与 TMDB 集数应逐集对应：第1集→位置1，第2集→位置5，第3集→位置3，第4集→位置7，第5集→位置11，第6集→位置9，第7集→位置13。"
+  },
+  {
+    "externalKey": "tmdb:tv:259302",
+    "season": 1,
+    "expected": {
+      "mgtv": "641511"
+    },
+    "partial": ["mgtv"],
+    "source": "CR cb19c7a3-2f87-4cda-9001-341241e03236: review agent correction, now a confirmed association",
+    "note": "花儿与少年·好友记 mgtv 641511: 提交的整季非线性映射不成立：合集只有15个条目，末条是“第12期：花少团成‘打卡地’”，没有季终“大结局：花少团雨中漫游巴黎”。合集位置1–13分别对应 TMDB 第1–13集；TMDB第14集“第10期加码放送：宁静李斯丹妮搭档”在合集里缺失，因此合集位置14–15对应 TMDB第15–16集。应提交已核实的有限范围，不能标记为覆盖整季。"
+  },
+  {
+    "externalKey": "tmdb:tv:259700",
+    "season": 1,
+    "forbidden": {
+      "mgtv": ["890333"]
+    },
+    "source": "CR edf67f96-36e8-4cdd-bcb3-758a804d776a: review agent rejected (title_mismatch), never live; its opinion states another work",
+    "note": "忙忙碌碌寻宝藏2 mgtv 890333: 拒绝：合集标题对应《忙忙碌碌寻宝藏2 白昼逆行》，芒果TV页面将其作为《忙忙碌碌寻宝藏2》的衍生节目；合集条目时长约 3–6 分钟，也与主节目正片形态不符。因此这是衍生内容合集，不能映射为目录中的《忙忙碌碌寻宝藏2》正片季。"
+  },
+  {
+    "externalKey": "tmdb:tv:261080",
+    "season": 1,
+    "forbidden": {
+      "mgtv": ["487409"]
+    },
+    "source": "CR 8f39bef8-9f36-4845-a79e-f84c06f0cb98: review agent rejected (year_mismatch), never live; its opinion states another work",
+    "note": "追光者 mgtv 487409: 拒绝该映射。合集本身是 2022 年《追光者》的 40 集正片：第 1–40 位标题和剧情简介对应连续剧集，时长约 45 分钟；目录目标 tv:261080 却是 2024 年、仅 1 集的条目，因此不能把这 40 位映射到该目标季。另查到同名 2022 年目录条目 tv:212267，季信息显示 40 集，但本次目录季查询仍返回目标 tv:261080 的 2024 年季数据，无法按要求核验该替"
+  },
+  {
+    "externalKey": "tmdb:tv:261394",
+    "season": 3,
+    "expected": {
+      "iqiyi": "8465757544548401"
+    },
+    "source": "CR 1568e374-b1da-4aa7-8a35-144be31c0114: review agent correction, now a confirmed association",
+    "note": "音乐缘计划 iqiyi 8465757544548401: 合集标题为“音乐缘计划第3季”，年份为2026；其12个条目从第1期上至第4期下，逐条与目录第3季的12集标题和播出日期吻合。原提交误映射到第1季。目录第3季仍在播出，现有合集覆盖已播出的第12集，因此应映射到第3季并使用开放结尾，而不是固定截止在12。"
+  },
+  {
+    "externalKey": "tmdb:tv:261471",
+    "season": 3,
+    "expected": {
+      "tencent": "mzc00200tzs7ig5"
+    },
+    "source": "CR 7624f4b5-bc46-4e0b-ad77-ad641367751b: review agent correction, now a confirmed association",
+    "note": "脱口秀和Ta的朋友们 第三季 tencent mzc00200tzs7ig5: 合集为《脱口秀和Ta的朋友们》第3季（腾讯，2026年，22个正片条目），与目录第3季完全一一对应：平台第1位=目录第1集（第1期上）、第2位=第2集（第1期中）、第3位=第3集（第1期下）……第22位=第22集（第10期下），各集标题与上线日期逐条吻合（2026-06-26 至 2026-08-29）。提交的映射有两处错误：一是把季度写成第1季（目录第1季"
+  },
+  {
+    "externalKey": "tmdb:tv:289745",
+    "season": 1,
+    "expected": {
+      "bilibili": "ss102707",
+      "tencent": "mzc00200z7xqmg9",
+      "iqiyi": "3474681640157901"
+    },
+    "partial": ["bilibili", "tencent", "iqiyi"],
+    "source": "CR cdb0cd84-b59f-4ad2-8b51-1d6cf1c2918f: review agent correction, now a confirmed association; CR 886a47dd-2349-4629-bff9-d967c3bd1286: review agent correction, now a confirmed association; CR 8f021ba3-1b66-46ff-9c7a-e84839f7f9b2: review agent correction, now a confirmed association",
+    "note": "奥美迦奥特曼 bilibili ss102707: 哔哩哔哩合集共28条，平台第9、18、26位标题分别标明特别总集篇，对应目录第0季特别篇1、2、3。逐项核对：平台1–8位对应第1季1–8集；10–17位对应第1季9–16集；19位对应第1季17集；20–25位对应第1季18–23集；27–28位对应第1季24–25集。原映射忽略了第26位特别篇，导致末段位置错配；正片标题与目录标题一致。 | 奥美迦奥特曼 tencent mzc00200z7xqmg9: 腾讯合集共28条，平台第9、18、26位分别是目录第0季第1、2、3集的特别总集篇。逐项核对：平台1–8位对应第1季1–8集；10–17位对应第1季9–16集；19位对应第1季17集；20–25位对应第1季18–23集；27–28位对应第1季24–25集。原映射把第26位特别篇及后续位置错配进正片季。合集标题中的“[日语版]”是版本标记，年份、类型、正片标题和约25分钟时长 | 奥美迦奥特曼 iqiyi 3474681640157901: 爱奇艺合集共28条，平台第9、18、26位分别是目录第0季第1、2、3集的特别总集篇。逐项核对：平台1–8位对应第1季1–8集；10–17位对应第1季9–16集；19位对应第1季17集；20–25位对应第1季18–23集；27–28位对应第1季24–25集。原映射把第26位特别篇及后续位置错配进正片季。其余条目与目录正片标题、播出日期及约25分钟时长相符。"
+  },
+  {
+    "externalKey": "tmdb:tv:296202",
+    "season": 2,
+    "expected": {
+      "tencent": "mzc002005etgzma"
+    },
+    "source": "CR 9a8b5c66-96d7-4051-b844-88174680ae46: review agent correction, now a confirmed association",
+    "note": "地球超新鲜 第二季 tencent mzc002005etgzma: 提交把腾讯《地球超新鲜 第2季》映射到了 TMDB 第1季，季号错误。合集20条依次对应 TMDB 第2季第1至20集，条目数量、顺序和逐集日期相符，因此更正为第2季第1至20集映射到合集位置1至20。"
+  },
+  {
+    "externalKey": "tmdb:tv:296217",
+    "season": 2,
+    "expected": {
+      "tencent": "mzc00200lk7yd24"
+    },
+    "partial": ["tencent"],
+    "source": "CR 22633970-bf23-4b6f-8941-02d6601f92a7: review agent correction, now a confirmed association",
+    "note": "一饭封神2 tencent mzc00200lk7yd24: 提交的季号错了。该腾讯合集标题为「一饭封神 第2季」，上线年份 2026，41 条正片的标题与播出日期与 TMDB/目录第 2 季（2026，21 集）逐条吻合：第 1 位「第1期上：入局战→大厨首轮下场施压小厨」2026-07-29 = 第2季第1集，第 3 位「第1期下：32强诞生！国宴大厨为儿落泪」= 第3集，第 39 位「第10期下：终极交锋 厨神揭晓」= 第21集。"
+  },
+  {
+    "externalKey": "tmdb:tv:301355",
+    "season": 2,
+    "expected": {
+      "youku": "edbd7b93d4ee4dfebc44"
+    },
+    "partial": ["youku"],
+    "source": "CR c5576e2e-f693-49fb-8c04-63125ba907b0: review agent correction, now a confirmed association",
+    "note": "偏爱之恋 youku edbd7b93d4ee4dfebc44: 这条提交映射错了季。合集标题为《偏爱之恋 第二季》，2026 年播出；目录第二季的分集字幕与合集中的六组正片逐一吻合。合集位置 1 是超前速递，后续正片分别位于 2–3、9–10、16–17、23–24、31–32、39–40；其间穿插日记、纯享、岛民可见等附加内容。因此应映射目录第 2 季第 1–12 集，原提交的第 1 季及位置均不正确。"
+  },
+  {
+    "externalKey": "tmdb:tv:31952",
+    "season": 1,
+    "forbidden": {
+      "tencent": ["406lwppltsf4iyd"]
+    },
+    "source": "CR fdab9d82-a00a-432e-82b5-44b9e4bf9f54: review agent rejected (year_mismatch), never live; its opinion states another work",
+    "note": "倚天屠龙记 tencent 406lwppltsf4iyd: 腾讯条目是2001年TVB版《倚天屠龙记》，42集；目录对应2003年大陆版，40集。虽然题名相近且前40个位置都有编号集，但这是不同版本，不能把该合集映射到目录 tv:31952。未发现可用于更正为该目录季映射的证据，因此拒绝。"
+  },
+  {
+    "externalKey": "tmdb:tv:326904",
+    "season": 1,
+    "expected": {
+      "youku": "dfcb58ae554d4fdd8198"
+    },
+    "source": "CR 049d608c-11a3-47fb-9276-de80fa651ba3: review agent correction, now a confirmed association",
+    "note": "聚宝仙盆之杂灵根才是真BOSS youku dfcb58ae554d4fdd8198: The submitted season 17 mapping is wrong: it covers only one catalog episode, while the collection contains 99 consecutively numbered episodes. The matching catalog run is seas"
+  },
+  {
+    "externalKey": "tmdb:tv:337277",
+    "season": 1,
+    "forbidden": {
+      "bilibili": ["ss5506"]
+    },
+    "source": "CR e66d0713-b8b4-48bd-9355-94317c0c82a5: review agent rejected (year_mismatch), never live; its opinion states another work",
+    "note": "魔法少女育成计划 restart bilibili ss5506: 合集与目标目录不是同一部作品，映射无法成立，予以拒绝。\n\n核对结果：\n1) 目标目录 tmdb:tv:337277 为《魔法少女育成計画restart》(2026)，第 1 季 12 集，第 1 集《你好，黛西》2026-10-06 首播，stillAiring 至第 9 集。\n2) Bilibili 合集 ss5506 标题为《魔法少女育成计划》，年份 2016，12"
+  },
+  {
+    "externalKey": "tmdb:tv:342265",
+    "season": 1,
+    "expected": {
+      "mgtv": "920978"
+    },
+    "source": "CR 1deb1af6-df83-4db6-ae59-e1e3dabc03a7: review agent correction, now a confirmed association",
+    "note": "一起淋场太阳雨 mgtv 920978: 芒果合集第1位是先导片，后续4个正片条目与 TMDB S1 E1–4 的标题和播出日期逐一对应，因此原映射起始位置错了1位，且漏掉合集末尾对应的第4集。应将 TMDB 第1季从合集位置2开始映射。"
+  },
+  {
+    "externalKey": "tmdb:tv:39340",
+    "season": 6,
+    "expected": {
+      "tencent": "6nl6y5e9ci9n4te"
+    },
+    "partial": ["tencent"],
+    "source": "CR bac74812-9c8a-4c3b-abdc-19a79bb2e362: review agent correction, now a confirmed association",
+    "note": "破产姐妹 tencent 6nl6y5e9ci9n4te: 合集身份与破产姐妹第六季一致，但原映射把22个腾讯条目直接对应TMDB的21集，导致超出季集数。TMDB第1集标为43分钟，腾讯第01、02条目各约20分钟，显示平台将首播双集拆成两个条目；因此将TMDB第1集对应位置1，并从位置3开始映射第2至21集，平台位置2作为第1集的拆分部分不另映射。"
+  },
+  {
+    "externalKey": "tmdb:tv:40424",
+    "season": 5,
+    "expected": {
+      "youku": "2a104968e15211e38b3f"
+    },
+    "source": "CR f665b27e-cfb1-4882-b248-87978f586d91: review agent correction, now a confirmed association",
+    "note": "头文字D youku 2a104968e15211e38b3f: 合集为《头文字D》Final Stage（2014，4集），对应 TMDB 第 5 季而非不存在的第 6 季。优酷标题「第六部」是按 First/Second/Third/Fourth/Fifth/Final 六个阶段计数（其中 Third Stage 为剧场版，在 TMDB 归入第 0 季），比 TMDB 的季号多 1。逐集核对：平台第 1–4 位（第01话 Natur"
+  },
+  {
+    "externalKey": "tmdb:tv:41727",
+    "season": 3,
+    "expected": {
+      "tencent": "a5gtgd7x0gubgw3"
+    },
+    "source": "CR c34c9138-0b7e-4808-aa3e-6e6d544ec94a: review agent correction, now a confirmed association",
+    "note": "黑吃黑 tencent a5gtgd7x0gubgw3: 该腾讯合集标题为「黑吃黑 第三季」，年份 2015，共 10 集。与目录比对：合集第 1 位时长 2898 秒（约 48 分钟）对应第 3 季第 1 集（48 分钟），而第 1 季第 1 集为 57 分钟；合集第 3 位 3294 秒（约 55 分钟）对应第 3 季第 3 集（56 分钟），第 1 季第 3 集为 48 分钟。各集时长与第 3 季逐集吻合，且合集标题明确写着「第三"
+  },
+  {
+    "externalKey": "tmdb:tv:43982",
+    "season": 6,
+    "expected": {
+      "tencent": "x64yq2mni9h5qft"
+    },
+    "source": "CR 6d2d32db-ffa4-4dd3-b1b0-6640334f747a: review agent correction, now a confirmed association",
+    "note": "重任在肩 第三季 tencent x64yq2mni9h5qft: 提交的映射把该合集当成第2季（2014年，6集），但合集本身是《重任在肩 第六季》（2021年），共7个正片条目（第01集至第07集，片长约56–58分钟），与 TMDB 第6季完全对应：第6季共7集，2021-03-21至2021-05-02播出，每集57–59分钟。按平台位置逐条核对：第1–7位分别是第01至第07集，顺序正常，无花絮、章节或合集拆分插入，因此第1–"
+  },
+  {
+    "externalKey": "tmdb:tv:46410",
+    "season": 2,
+    "expected": {
+      "bilibili": "ss261745"
+    },
+    "source": "CR 89f24d65-0972-418b-9196-35793d5a40f9: review agent correction, now a confirmed association",
+    "note": "猜猜我有多爱你 bilibili ss261745: 该合集是《猜猜我有多爱你》第二季中文配音版，共 26 集，逐集标题与目录第 2 季第 1–26 集完全一致（第1位「小青虫」= 第2季第1集，第2位「做个彩虹」= 第2季第2集，……第26位「我的橡子哪儿去了」= 第2季第26集），时长约 11 分钟也与目录一致。原提交映射到第 1 季是错误的：第 1 季第 1 集是「寻宝游戏」，与合集第 1 集「小青虫」不符。故改映射为第 2 季第"
+  },
+  {
+    "externalKey": "tmdb:tv:57041",
+    "season": 1,
+    "expected": {
+      "bilibili": "ss38157"
+    },
+    "partial": ["bilibili"],
+    "source": "CR e7850357-7e18-472f-892b-9c579223daee: review agent correction, now a confirmed association",
+    "note": "银魂 bilibili ss38157: 提交季别错误。B站合集第1位标为“01-02”，实际把 TMDB 第1季第1、2集并在一个合集位置；按规则每个位置只能映射一集，因此第1集对应位置1，第2集留空。合集第2位从03开始，对应第3集，之后顺至第49集在位置48。纠正映射通过位置核对。"
+  },
+  {
+    "externalKey": "tmdb:tv:57775",
+    "season": 2,
+    "expected": {
+      "youku": "66e31362bf9611de97c0"
+    },
+    "partial": ["youku"],
+    "source": "CR 49ac4126-8c20-4bd6-bc3a-be943868e376: review agent correction, now a confirmed association",
+    "note": "樱桃小丸子 youku 66e31362bf9611de97c0: 原提交把平台位置36–37与目录集数错开：平台第36位标题“受诅咒的出租书”对应目录第37集，第37位“吵死人的铃虫”对应目录第38集；目录第36集“爱讲电话的小丸子”缺失。其后平台第1139位对应目录第1140集。原映射将平台第37位写为目录第36集，后续也整体早一集。更正为平台第1–35位对应目录第1–35集，平台第36–1139位对应目录第37–1140集。"
+  },
+  {
+    "externalKey": "tmdb:tv:57911",
+    "season": 25,
+    "forbidden": {
+      "bilibili": ["ss42289"]
+    },
+    "source": "CR 127b2d76-f926-490c-9152-26a412d45493: review agent rejected (year_mismatch), never live; its opinion states another work",
+    "note": "哆啦A梦 bilibili ss42289: 拒绝。合集第1位是「七夕的天空掉下来（上）」，第2位是「七夕的天空掉下来（下）」，第3位是「野比家的巨大鲔鱼」；它们与目录第25季第1–3集（「超值贴纸」「快速发条器」「分身的大雄」）逐项不符。合集所列条目是2011年播出的水田版《哆啦A梦》内容，而目标目录是1979年开播的《哆啦A梦》系列；因此不能把这99条目映射到目标剧集的第25季。合集2011年年份对应其内容的播出时期，但这无法消解作"
+  },
+  {
+    "externalKey": "tmdb:tv:60863",
+    "season": 2,
+    "expected": {
+      "youku": "8cc9553c560d11e5b432",
+      "iqiyi": "204315801"
+    },
+    "source": "CR cd60a89f-0cb6-412b-96a1-2b435393e28c: review agent correction, now a confirmed association; CR cfe70570-7fd8-4b75-81de-9367a2725843: review agent correction, now a confirmed association",
+    "note": "排球少年！！ youku 8cc9553c560d11e5b432: 该合集是《排球少年!!》第二季：标题明确标为第二季，25集标题顺序与 TMDB 第2季逐集对应，末集“宣战公告”也吻合。原请求错把它映射到第1季。 | 排球少年！！ iqiyi 204315801: 该合集是《排球少年!!》第2季：标题明确标为第2季，平台列出25集，与 TMDB 第2季的25集逐集对应，末集标题也吻合。原请求错把它映射到第1季。"
+  },
+  {
+    "externalKey": "tmdb:tv:69500",
+    "season": 4,
+    "expected": {
+      "youku": "fb5dc676368711e1b318",
+      "tencent": "9u9pl7dbnoclzhd"
+    },
+    "source": "CR 18d6ac92-b406-4568-93d1-fd67931be20f: review agent correction, now a confirmed association; CR cf81208c-3450-46fa-ba84-f17d5b386a09: review agent correction, now a confirmed association",
+    "note": "夏目友人帐 第四季 youku fb5dc676368711e1b318: 优酷集合对应目录第 4 季，不是第 1 季。第 1 集「夏目被抓」等标题与第 4 季吻合，13 集位置完整对应第 4 季 1–13 集。 | 夏目友人帐 第四季 tencent 9u9pl7dbnoclzhd: 腾讯集合对应目录第 4 季，不是第 1 季。集合标题标明第 4 季，13 集特征时长及顺序均对应目录第 4 季 1–13 集。"
+  },
+  {
+    "externalKey": "tmdb:tv:73223",
+    "season": 1,
+    "expected": {
+      "iqiyi": "214955601"
+    },
+    "partial": ["iqiyi"],
+    "source": "CR ccfaed67-7ec5-4f7f-8242-8009cdf56637: review agent correction, now a confirmed association",
+    "note": "黑色五叶草 iqiyi 214955601: 合集对应 TMDB 第 1 季，但原映射漏掉了第 70 个平台条目中的 Jump Festa 2018 特别篇。该特别篇插在平台第 69 集之后，因此目录第 1–69 集对应平台位置 1–69，第 70–170 集对应位置 71–171。末条平台位置 171 标为第 170 集，日期与目录第 170 集相符。"
+  },
+  {
+    "externalKey": "tmdb:tv:74280",
+    "season": 3,
+    "expected": {
+      "iqiyi": "251345201"
+    },
+    "partial": ["iqiyi"],
+    "source": "CR 7a08d7ac-d53e-465a-bea2-8ff7d0fbcf03: review agent correction, now a confirmed association",
+    "note": "嗨！道奇 iqiyi 251345201: 爱奇艺 52 个条目的分集标题与 TMDB 第 3 季对应，但原提交把第 1、3、6 集的位置错配。已按平台位置修正：TMDB 第 1 集对应位置 6，第 2 集对应位置 2，第 3 集对应位置 1，第 4–5 集对应位置 4–5，第 6 集对应位置 3，第 7–52 集位置保持一致。"
+  },
+  {
+    "externalKey": "tmdb:tv:74561",
+    "season": 4,
+    "expected": {
+      "mgtv": "325963"
+    },
+    "source": "CR 12aec5d8-fe1c-4cf3-a3fa-f26badd8cd0d: review agent correction, now a confirmed association",
+    "note": "明星大侦探 第四季 mgtv 325963: 当前映射错误：合集《明星大侦探 第四季》是2018年的第4季，不是第11季。合集27条分集与TMDB第4季的27集顺序吻合：先导片、互动微剧、01案至12案及收官篇均对应，故应将整段改映射到第4季第1–27集。"
+  },
+  {
+    "externalKey": "tmdb:tv:76968",
+    "season": 4,
+    "expected": {
+      "bilibili": "ss43272",
+      "youku": "dada14993dd54a959fe3",
+      "iqiyi": "8887696780437501"
+    },
+    "source": "CR 424f3499-d684-4a44-b21e-ef188e5afc30: review agent correction, now a confirmed association; CR 9222d392-c60d-4c2d-9e85-7c934889955d: review agent correction, now a confirmed association; CR 7bb43e0c-472a-42c8-9130-675c66abbf11: review agent correction, now a confirmed association",
+    "note": "航拍中国 第四季 bilibili ss43272: 合集是《航拍中国》第四季，11个分集标题依次对应目录第4季北京、广西、青海、湖北、香港、西藏、澳门、重庆、河南、辽宁、台湾。原请求错把它映射到第1季并超出第1季集数；改为第4季1–11集对应平台位置1–11。 | 航拍中国 第四季 youku dada14993dd54a959fe3: 合集是《航拍中国》第四季，11个分集标题依次对应目录第4季北京、广西、青海、湖北、香港、西藏、澳门、重庆、河南、辽宁、台湾。原请求错把它映射到第1季并超出第1季集数；改为第4季1–11集对应平台位置1–11。 | 航拍中国 第四季 iqiyi 8887696780437501: 合集是《航拍中国》第四季，11个分集标题依次对应目录第4季北京、广西、青海、湖北、香港、西藏、澳门、重庆、河南、辽宁、台湾。原请求错把它映射到第1季并超出第1季集数；改为第4季1–11集对应平台位置1–11。"
+  },
+  {
+    "externalKey": "tmdb:tv:790",
+    "season": 9,
+    "expected": {
+      "tencent": "4fvdd91gajo7wkt"
+    },
+    "source": "CR 92e7be7e-aa24-4fd0-8113-7e07994dea15: review agent correction, now a confirmed association",
+    "note": "大侦探波洛 第九季 tencent 4fvdd91gajo7wkt: 腾讯合集标题明确为《大侦探波洛 第九季》，4个分集位置与目录第九季的4集一一对应。原提交误映射到第一季；应改为第九季第1–4集映射合集位置1–4。"
+  },
+  {
+    "externalKey": "tmdb:tv:79330",
+    "season": 1,
+    "expected": {
+      "youku": "efbfbd1874efbfbdefbf"
+    },
+    "partial": ["youku"],
+    "source": "CR 18e35d6c-27d7-460e-b5a9-a7afd5b80fef: review agent correction, now a confirmed association",
+    "note": "这！就是街舞 第一季 youku efbfbd1874efbfbdefbf: 原映射错误地把第 2 至 12 集按连续平台位置映射，且漏掉第 1 季其余对应条目。合集共 24 个位置，TMDB 第 1 季有 12 集；目录集标题与合集第 1、3、5……23 位的内容标题及播出顺序对应，合集偶数位是穿插发布的其他内容，导致后续正片位置逐次后移。修正为第 1 至 12 集分别对应位置 1、3、5……23；第 24 位不对应目录中的季集。"
+  },
+  {
+    "externalKey": "tmdb:tv:79481",
+    "season": 1,
+    "forbidden": {
+      "mgtv": ["364760"]
+    },
+    "source": "CR 9491059e-5ca2-451b-99dd-9bff74629cf1: review agent rejected (title_mismatch), never live; its opinion states another work",
+    "note": "斗破苍穹 mgtv 364760: 该提交把芒果TV的《斗破苍穹 动态漫画 第一季》26集映射到 TMDB《斗破苍穹》第1季12集。合集条目1–26连续且标题、简介显示为动态漫画内容；目录第1季则为2017年播出的12集，题名及篇幅对不上，不能确认这些条目对应目录中的其他季或具体集数。因此原映射不成立，现有证据也不足以给出可通过分段校验的正确季映射。"
+  },
+  {
+    "externalKey": "tmdb:tv:81723",
+    "season": 3,
+    "expected": {
+      "tencent": "mzc00200qq3vdpc",
+      "bilibili": "ss127450"
+    },
+    "source": "CR aa262d27-8723-4b8e-b17b-70596a122261: review agent correction, now a confirmed association; CR e06536b2-bb67-4acd-a321-287902e18379: review agent correction, now a confirmed association",
+    "note": "镀金时代 tencent mzc00200qq3vdpc: 该合集标题为《镀金时代 第三季》，2025 年，共 8 个条目，与目录第 3 季相符。原提交误映射到第 1 季；目录第 3 季仍在播出，因此改为从第 1 集开始的开放区间。 | 镀金时代 bilibili ss127450: 该合集标题为《镀金时代 第三季》，2025 年，共 8 个条目，与目录第 3 季相符。原提交误映射到第 1 季；目录第 3 季仍在播出，因此改为从第 1 集开始的开放区间。"
+  },
+  {
+    "externalKey": "tmdb:tv:85937",
+    "season": 4,
+    "expected": {
+      "bilibili": "ss44860"
+    },
+    "partial": ["bilibili"],
+    "source": "CR dbedd7b5-d9a0-4621-b966-7a69895ec57a: review agent correction, now a confirmed association",
+    "note": "鬼灭之刃 bilibili ss44860: 第2份提交把合集映射到目录第3季，但合集条目标题与目录第4季《刀匠村篇》吻合：第1、2位为第1集上下篇，第3–11位为第2–10集，第12、13位为第11集上下篇。应改为目录第4季，起始位置依次为1、3、12。"
+  },
+  {
+    "externalKey": "tmdb:tv:86031",
+    "season": 4,
+    "expected": {
+      "iqiyi": "1466058357515201",
+      "bilibili": "ss80512"
+    },
+    "source": "CR 6b67e594-ba62-4da9-abaf-2b3f542b21f9: review agent correction, now a confirmed association; CR 8f73f867-cfa4-4868-93df-216f8fb648a9: review agent correction, now a confirmed association",
+    "note": "石纪元 iqiyi 1466058357515201: Collection is Dr. Stone season 4, matching TMDB season 4. Its 24 feature entries map in order to episodes 1–24; the season is still airing, so the segment must remain open-ended to grow with t | 石纪元 bilibili ss80512: 该合集是《石纪元》第四季前24集，平台第1至24位分别对应 TMDB 第四季第1至24集。原提交错标为第一季，且把平台第1集映射到目标第13集。"
+  },
+  {
+    "externalKey": "tmdb:tv:88580",
+    "season": 2,
+    "expected": {
+      "bilibili": "ss34098"
+    },
+    "source": "CR 51ed6d7e-1992-47d9-8bb8-cace55f25f31: review agent correction, now a confirmed association",
+    "note": "王牌对王牌 bilibili ss34098: 合集有13个正片条目，目录第2季有15集，且平台条目跳过“第12期”，之后以“第13期”“第14期”标号。当前证据无法确认这些平台位置与目录集号如何对应，因此不能把前12个位置直接视为目录第1至12集；按非线性整季映射提交复核。"
+  },
+  {
+    "externalKey": "tmdb:tv:90282",
+    "season": 4,
+    "forbidden": {
+      "bilibili": ["ss47295"]
+    },
+    "source": "CR 3bf98263-ab33-4958-a71d-278c49e88e00: review agent rejected (year_mismatch), never live; its opinion states another work",
+    "note": "The Morning Show bilibili ss47295: 该合集与目标目录不是同一部作品，无法通过调整季/段来修正。\n\n核实结果：\n1. Bilibili ss47295 标题为「新闻编辑室 第一季」，年份 2012，共 10 集（单集时长 51–70 分钟，标题仅为 1–10）。\n2. 目标目录 tmdb:tv:90282 是《The Morning Show》（2019 年起，Apple TV+ 剧集），第 4 季于 2"
+  },
+  {
+    "externalKey": "tmdb:tv:91914",
+    "season": 10,
+    "expected": {
+      "mgtv": "877914"
+    },
+    "source": "CR c3910209-5559-4db4-bfec-cd46d7e0e5a3: review agent correction, now a confirmed association",
+    "note": "中餐厅 第十季 mgtv 877914: 合集12个位置依次对应《中餐厅》第十季的12期，目录该季仍在播出，且本合集已覆盖当前最后播出集。原提交把合集映射到第1季并写入第12集，均不正确；应映射第10季，episodeEnd设为null以表示进行中的整季。"
+  },
+  {
+    "externalKey": "tmdb:tv:93509",
+    "season": 5,
+    "expected": {
+      "tencent": "mzc0020016b6v6q"
+    },
+    "source": "CR df70ac38-2fb3-4849-8dfc-43709265aa66: review agent correction, now a confirmed association",
+    "note": "脱口秀大会 tencent mzc0020016b6v6q: 提交映射错用了第1季：合集明确标为《脱口秀大会 第5季》，20条内容与 TMDB 第5季20集的标题、日期和时长逐条吻合。将其修正为第5季1–20集对应平台位置1–20。"
+  },
+  {
+    "externalKey": "tmdb:tv:94772",
+    "season": 2,
+    "expected": {
+      "tencent": "mzc002004b6tcdz"
+    },
+    "source": "CR fa63ee4b-35d5-4a3a-be8e-1cdd9f894937: review agent correction, now a confirmed association",
+    "note": "演员请就位 第二季 tencent mzc002004b6tcdz: 集合标题明确为《演员请就位 第2季》，19个正片位置逐一对应 TMDB 第2季第1–19集，最后一项为“第二季 终极就位盛典”。原提交错误映射到第1季；更正为第2季全季线性映射，位置与集数一一吻合。"
+  },
+  {
+    "externalKey": "tmdb:tv:94773",
+    "season": 3,
+    "expected": {
+      "mgtv": "899811"
+    },
+    "source": "CR 8f8ef588-4ae9-4b61-89a9-b7b14bfbe646: review agent correction, now a confirmed association",
+    "note": "舞蹈新风暴 mgtv 899811: 合集第1至14位依次对应TMDB第3季第1至14集；14条标题和播出顺序相符。提交映射误指向2019年第1季，应改为第3季。第3季标记为仍在播出，故采用开放结尾。"
+  }
+]

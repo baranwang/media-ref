@@ -1555,6 +1555,41 @@ describe("Evidence Gate Step 2", () => {
   });
 });
 
+describe("a collection whose title marks a dub or recut", () => {
+  const segments = [
+    {
+      season: 1,
+      episodeStart: 1,
+      episodeEnd: 24,
+      targetEpisodeStart: 1,
+      baseline: "tmdb" as const,
+      nonLinear: false,
+      needsReview: false,
+    },
+  ];
+  const codes = (title: string, variantDescription: string | null, workTitle = "咒术回战") =>
+    evaluateEvidenceGate({
+      catalog: makeTvCatalog({ title: workTitle }),
+      collection: makeBilibiliCollection({ title }),
+      segments,
+      variantDescription,
+      setDefaultVariant: true,
+    }).conflicts.map((c) => c.code);
+
+  test("is held for review when submitted as the original (降世神通 第二季 中文配音 went live as 原声)", () => {
+    expect(codes("咒术回战 中文配音", "原声")).toContain("non_original_collection_title");
+    expect(codes("咒术回战 精编版", null)).toContain("non_original_collection_title");
+  });
+
+  test("passes as the dub it is, and when the marker is the work's own title", () => {
+    expect(codes("咒术回战", "原声")).not.toContain("non_original_collection_title");
+    expect(codes("咒术回战 中文配音", "中文配音")).not.toContain("non_original_collection_title");
+    expect(codes("我是配音演员", "原声", "我是配音演员")).not.toContain(
+      "non_original_collection_title",
+    );
+  });
+});
+
 describe("Evidence Gate rules from the needs_review queue", () => {
   test("诛仙 最终季 matches catalog title 诛仙", () => {
     const result = evaluateEvidenceGateStep1(

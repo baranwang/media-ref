@@ -1117,24 +1117,29 @@ describe("review agent (#75)", () => {
     ).toEqual([]);
   });
 
-  test("fetches in the same turn as the approval do not count: the model never saw them", async () => {
+  test("fetches in the same turn as the approval do not count: the approval comes back once, then counts", async () => {
     const model: ScriptedModel = (request) =>
       reply(turnOf(request), [
         ["get_collection", { namespace: "bilibili", id: "ss28888" }],
         ["get_catalog_season", { season: 1 }],
         ["approve", { reasons: reasonsFor(request) }],
       ]);
-    const { submit, drain, changeRequest } = track(await setup(model));
+    const { submit, drain, changeRequest, outbound } = track(await setup(model));
     const id = await submit();
 
     await drain();
 
-    const cr = await changeRequest(id);
-    expect(cr.status).toBe("rejected");
-    expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({
-      verdict: "reject",
-      fallback: "collection_not_fetched",
+    // The model never saw what it fetched in the approval's turn: the check sends it back.
+    const refused = outbound.modelRequests[1]!.messages.find(
+      (m) => m.role === "tool" && m.name === "approve",
+    )!;
+    expect(JSON.parse(refused.content)).toMatchObject({
+      ok: false,
+      error: "CODE_CHECK_FAILED",
+      message: expect.stringContaining("collection_not_fetched"),
     });
+    // Its next approval rests on what it had seen by then.
+    expect((await changeRequest(id)).status).toBe("approved");
   });
 
   test("a fetch answered TIME_UP does not count, even when it finishes before the approval", async () => {
@@ -1678,7 +1683,8 @@ const correctsTo =
         ["get_catalog_season", { season }],
       ]);
     }
-    if (turn === 1) {
+    // Turn 2: a model that insists after the code checks sent its correction back once.
+    if (turn === 1 || turn === 2) {
       return reply(turn, [
         ["reject_with_correction", { opinion: WIFE_OPINION, ...correctionFor(season), reasons }],
       ]);
@@ -2460,7 +2466,8 @@ describe("review agent: reject with correction (#76)", () => {
           ["get_catalog_season", { season: 1 }],
         ]);
       }
-      if (turn === 1) {
+      // Turn 2: a model that insists after the code checks sent its correction back once.
+      if (turn === 1 || turn === 2) {
         return reply(turn, [
           ["reject_with_correction", { opinion: "中章夹在第 6、7 集之间", season: 1, segments }],
         ]);

@@ -51,6 +51,7 @@ import { ensureDemandExplorableNowInTx, reopenDemandsAfterRevokeInTx } from "./d
 import {
   evaluateEvidenceGateStep1,
   evaluateEvidenceGateStep2,
+  NON_OVERRIDABLE_CONFLICT_CODES,
   type CatalogEvidence,
 } from "./evidence-gate.ts";
 import {
@@ -105,13 +106,6 @@ const LEASE_MARGIN_MS = 30_000;
 /** Sessions comments may drive per change request and UTC day (ADR 0003 amendment 2). */
 export const COMMENT_SESSIONS_PER_DAY = 3;
 
-/** Gate conflicts the review agent may never approve over (ADR 0003 §1). */
-const NON_OVERRIDABLE_CONFLICT_CODES: ReadonlySet<string> = new Set([
-  "shared_id_conflict",
-  "media_type_mismatch",
-  "segment_episode_out_of_range",
-  "segment_season_not_found",
-]);
 /** Wait before retrying a review that failed on an outage (model gateway, catalog). */
 const OUTAGE_RETRY_MS = 60 * 60 * 1000;
 /** Platform search finds other collections; a review judges the submitted one (ADR 0003 §6). */
@@ -1350,6 +1344,75 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
     }> = [];
     const queries: Array<{ tool: string; arguments: Record<string, unknown> }> = [];
 
+    /** Only what the model saw before the turn it concluded in counts. */
+    const fetchedBefore = (conclusionStep: number): SessionFetches => {
+      const seasonEpisodes: Record<number, SeasonEpisode[]> = {};
+      const lastAired: Record<number, number> = {};
+      const seasons = new Set<number>();
+      const seasonsWithoutEpisodeList = new Set<number>();
+      for (const window of seasonWindows) {
+        const { season, step, episodes, lastAired: aired } = window;
+        if (step >= conclusionStep) continue;
+        seasons.add(season);
+        if (window.withoutEpisodeList) seasonsWithoutEpisodeList.add(season);
+        // From the whole TMDB list, as the model was told, not only the windows it read.
+        if (aired !== null) lastAired[season] = aired;
+        const byEpisode = new Map((seasonEpisodes[season] ?? []).map((e) => [e.episode, e]));
+        for (const episode of episodes) byEpisode.set(episode.episode, episode);
+        seasonEpisodes[season] = [...byEpisode.values()];
+      }
+      return {
+        fetchedCollections: new Map(
+          [...fetchedCollections]
+            .filter(([, f]) => f.step < conclusionStep)
+            .map(([key, f]) => [key, f.info]),
+        ),
+        seasons,
+        seasonsWithoutEpisodeList,
+        seasonEpisodes,
+        lastAired,
+      };
+    };
+    /**
+     * The code checks an approval or a correction must pass, on what the model fetched before the
+     * turn it concluded in: a failing one turns the conclusion into a plain reject.
+     */
+    const checkConclusion = async (
+      member: ReviewMember,
+      concluded: ReviewConclusion,
+      fetched: SessionFetches,
+    ): Promise<{ fallback: string | null; endorsed: boolean }> => {
+      const correction = concluded.correction;
+      // A "correction" that keeps the submitted seasons as submitted confirms the submission.
+      const endorsed =
+        concluded.verdict === "reject_with_correction" &&
+        correction !== null &&
+        keepsSubmission(member.cr, correction);
+      if (concluded.verdict === "approve") {
+        return {
+          fallback: approvalBlocker(member.cr, member.conflictCodes, concluded.reasons, fetched),
+          endorsed,
+        };
+      }
+      if (concluded.verdict !== "reject_with_correction") return { fallback: null, endorsed };
+      const fallback = endorsed
+        ? (nonOverridableBlocker(member.conflictCodes) ??
+          (await correctionBlocker(
+            ctx.db,
+            member.mediaId,
+            member.cr,
+            { season: member.cr.segments[0]!.season, segments: member.cr.segments },
+            fetched,
+            { submittedCodes: member.conflictCodes, reasons: concluded.reasons },
+            { endorsing: true },
+          )))
+        : await correctionBlocker(ctx.db, member.mediaId, member.cr, correction, fetched, {
+            submittedCodes: member.conflictCodes,
+            reasons: concluded.reasons,
+          });
+      return { fallback, endorsed };
+    };
+
     const budget = createSessionBudget(ctx.outbound, clockMs() + config.maxDurationMs, clockMs);
     const usage: SessionUsage = { tokens: 0, byModel: new Map() };
     let stop: SessionStop;
@@ -1378,6 +1441,8 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
 
       // Requests whose approval already came back once for missing reasons (#289).
       const reasonsAsked = new Set<ReviewMember>();
+      // Requests whose conclusion already came back once for failing the code checks below.
+      const checksAsked = new Set<ReviewMember>();
       const conclude = async (call: ModelToolCall, step: number): Promise<unknown> => {
         const args = call.arguments ?? {};
         const member = single ? members[0] : members[Number(args.request) - 1];
@@ -1403,16 +1468,30 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
             };
           }
         }
-        member.conclusionStep = step;
         const text = (value: unknown) =>
           typeof value === "string" && value.trim() ? value.trim() : null;
-        member.conclusion = {
+        const conclusion: ReviewConclusion = {
           verdict: call.name as ReviewVerdict,
           reasons: parseReasons(args.reasons),
           opinion: text(args.opinion),
           reply: text(args.reply),
           correction: call.name.endsWith("_with_correction") ? parseCorrection(args) : null,
         };
+        // A conclusion the code checks would overturn comes back once with the reason, so the
+        // model can fetch what is missing or fix it (54 overturned in two days, 2026-12).
+        if (!checksAsked.has(member)) {
+          const { fallback } = await checkConclusion(member, conclusion, fetchedBefore(step));
+          if (fallback !== null) {
+            checksAsked.add(member);
+            return {
+              ok: false,
+              error: "CODE_CHECK_FAILED",
+              message: `This ${call.name} would fail the code check: ${fallback}. Fetch what the check needs, fix the conclusion, or conclude differently; a conclusion that fails again counts as reject.`,
+            };
+          }
+        }
+        member.conclusionStep = step;
+        member.conclusion = conclusion;
         return { ok: true };
       };
 
@@ -1547,35 +1626,6 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
         errorMessage: stopReason(stop),
       };
     }
-    /** Only what the model saw before the turn it concluded in counts. */
-    const fetchedBefore = (conclusionStep: number): SessionFetches => {
-      const seasonEpisodes: Record<number, SeasonEpisode[]> = {};
-      const lastAired: Record<number, number> = {};
-      const seasons = new Set<number>();
-      const seasonsWithoutEpisodeList = new Set<number>();
-      for (const window of seasonWindows) {
-        const { season, step, episodes, lastAired: aired } = window;
-        if (step >= conclusionStep) continue;
-        seasons.add(season);
-        if (window.withoutEpisodeList) seasonsWithoutEpisodeList.add(season);
-        // From the whole TMDB list, as the model was told, not only the windows it read.
-        if (aired !== null) lastAired[season] = aired;
-        const byEpisode = new Map((seasonEpisodes[season] ?? []).map((e) => [e.episode, e]));
-        for (const episode of episodes) byEpisode.set(episode.episode, episode);
-        seasonEpisodes[season] = [...byEpisode.values()];
-      }
-      return {
-        fetchedCollections: new Map(
-          [...fetchedCollections]
-            .filter(([, f]) => f.step < conclusionStep)
-            .map(([key, f]) => [key, f.info]),
-        ),
-        seasons,
-        seasonsWithoutEpisodeList,
-        seasonEpisodes,
-        lastAired,
-      };
-    };
     const recordFor =
       (member: ReviewMember) =>
       (verdict: ReviewVerdict, fallback: string | null, extra: JsonObject = {}) =>
@@ -1690,34 +1740,12 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
       }
       const fetched = fetchedBefore(member.conclusionStep);
       let correction = concluded?.correction ?? null;
-      let fallback: string | null = concluded ? null : stopReason(stop);
-      // A "correction" that keeps the submitted seasons as submitted confirms the submission.
-      const endorsed =
-        concluded?.verdict === "reject_with_correction" &&
-        correction !== null &&
-        keepsSubmission(member.cr, correction);
-      if (concluded?.verdict === "approve") {
-        fallback = approvalBlocker(member.cr, member.conflictCodes, concluded.reasons, fetched);
-      }
-      if (concluded?.verdict === "reject_with_correction") {
-        fallback = endorsed
-          ? (nonOverridableBlocker(member.conflictCodes) ??
-            (await correctionBlocker(
-              ctx.db,
-              member.mediaId,
-              member.cr,
-              { season: member.cr.segments[0]!.season, segments: member.cr.segments },
-              fetched,
-              { submittedCodes: member.conflictCodes, reasons: concluded.reasons },
-              { endorsing: true },
-            )))
-          : await correctionBlocker(ctx.db, member.mediaId, member.cr, correction, fetched, {
-              submittedCodes: member.conflictCodes,
-              reasons: concluded.reasons,
-            });
-        if (fallback === null && !endorsed) {
-          correction = boundToCollection(member.cr, correction!, fetched);
-        }
+      const checked = concluded
+        ? await checkConclusion(member, concluded, fetched)
+        : { fallback: stopReason(stop), endorsed: false };
+      const { fallback, endorsed } = checked;
+      if (concluded?.verdict === "reject_with_correction" && fallback === null && !endorsed) {
+        correction = boundToCollection(member.cr, correction!, fetched);
       }
       decisions.push({ member, concluded, correction, fallback, endorsed });
     }

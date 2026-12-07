@@ -298,6 +298,9 @@ export type PlatformExplorationOutcome =
 export interface ExplorationExecutionResult {
   platformOutcomes: readonly PlatformExplorationOutcome[];
   durationMs?: number;
+  /** Model tokens (cache reads included) and turns this run used. */
+  tokens?: number;
+  steps?: number;
 }
 
 export type ExplorationExecutor = (
@@ -2341,6 +2344,7 @@ export function createExplorationJobHandler(
         demandOutcome,
         platformOutcomes: outcomes,
         durationMs,
+        ...runUsage(execResult),
       },
       async onCommit(trx) {
         const canonicalMediaId = await lockCanonicalMediaInTx(trx, targetMedia.id);
@@ -2368,6 +2372,8 @@ interface SeasonRun {
   outcomes: readonly PlatformExplorationOutcome[];
   demandOutcome: ReturnType<typeof classifyPlatformOutcomes>["demandOutcome"];
   durationMs: number;
+  tokens?: number;
+  steps?: number;
 }
 
 /** A media merge deletes the source media's demands; a run still writing for one hits this key. */
@@ -2470,6 +2476,7 @@ async function runSeasonBatch(
     const runStartMs = Date.now();
     let outcomes: readonly PlatformExplorationOutcome[];
     let durationMs: number | undefined;
+    let usage: ReturnType<typeof runUsage> = {};
     try {
       const execResult = await options.executor({
         db: ctx.db,
@@ -2490,6 +2497,7 @@ async function runSeasonBatch(
       });
       outcomes = execResult.platformOutcomes;
       durationMs = execResult.durationMs;
+      usage = runUsage(execResult);
     } catch (error) {
       if (isMergedDemandError(error)) {
         stale.push(ref);
@@ -2514,6 +2522,7 @@ async function runSeasonBatch(
       outcomes,
       demandOutcome: classifyPlatformOutcomes(outcomes).demandOutcome,
       durationMs: durationMs ?? Math.max(0, Date.now() - runStartMs),
+      ...usage,
     });
   }
 
@@ -2589,6 +2598,7 @@ async function runSeasonBatch(
         demandOutcome: run.demandOutcome,
         platformOutcomes: run.outcomes,
         durationMs: run.durationMs,
+        ...runUsage(run),
       })),
       ...skippedSeasons,
       durationMs: Math.max(0, Date.now() - batchStartMs),
@@ -2633,6 +2643,13 @@ async function runSeasonBatch(
       }
       await settleSkipped(trx);
     },
+  };
+}
+
+function runUsage(r: Pick<ExplorationExecutionResult, "tokens" | "steps">) {
+  return {
+    ...(r.tokens !== undefined ? { tokens: r.tokens } : {}),
+    ...(r.steps !== undefined ? { steps: r.steps } : {}),
   };
 }
 
