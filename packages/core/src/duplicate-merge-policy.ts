@@ -392,12 +392,20 @@ export function isSplitEpisodeCount(entryCount: number, tmdbCount: number): bool
 /**
  * Whether media holds one of its show's catalog entries mapped whole, non-linear, onto a season of
  * its own baseline: the mapping a `split_episodes` placement writes (#225, #338). Its show is then
- * known to count each of the entry's episodes in parts.
+ * known to count each of the entry's episodes in parts. The segment must cover its whole season:
+ * open-ended, or ending at the season's last episode. A non-linear prefix (one cour's E1–2) says
+ * nothing about how the season is counted.
  */
 export function holdsCatalogEntryInParts(
   associations: readonly { namespace: string; segments: readonly NormalizedSegment[] }[],
   baseline: BaselineSource | null,
+  seasons: readonly SeasonSnapshot[],
 ): boolean {
+  const wholeSeason = (s: NormalizedSegment): boolean => {
+    if (s.episodeEnd === null) return true;
+    const count = seasons.find((x) => x.season === s.season)?.episodeCount;
+    return count !== undefined && count > 0 && s.episodeEnd === count;
+  };
   return associations.some(
     (a) =>
       isCatalogNamespace(a.namespace) &&
@@ -408,7 +416,8 @@ export function holdsCatalogEntryInParts(
           s.nonLinear === true &&
           s.needsReview !== true &&
           s.episodeStart === 1 &&
-          s.targetEpisodeStart === 1,
+          s.targetEpisodeStart === 1 &&
+          wholeSeason(s),
       ),
   );
 }
@@ -1619,7 +1628,14 @@ export async function verifyAutoMergeEligibilityInTx(
     // mergeMediaInTx applies the same rebase, so the checks below see the positions it will write.
     const placed = placeCatalogEntrySeasonWithTmdb(
       picked.source,
-      { ...target, countsInParts: holdsCatalogEntryInParts(target.associations, target.baseline) },
+      {
+        ...target,
+        countsInParts: holdsCatalogEntryInParts(
+          target.associations,
+          target.baseline,
+          target.seasons,
+        ),
+      },
       heldTmdbSeasons(target.externalIds, input.targetTmdbSeasons),
     );
     placement = placed.placement;

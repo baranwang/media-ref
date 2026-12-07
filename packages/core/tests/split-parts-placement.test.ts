@@ -121,6 +121,7 @@ describe("variety seasons TMDB splits into two or three parts per 期 (#338)", (
   });
 
   test("only a catalog entry mapped whole and non-linear in the media's baseline is one in parts", () => {
+    const seasons = [{ season: 3, episodeCount: 22, airYear: 2026 }];
     const seg = {
       season: 3,
       episodeStart: 1,
@@ -130,26 +131,43 @@ describe("variety seasons TMDB splits into two or three parts per 期 (#338)", (
       nonLinear: true,
       needsReview: false,
     };
-    expect(holdsCatalogEntryInParts([{ namespace: "douban", segments: [seg] }], "douban")).toBe(
-      true,
-    );
+    expect(
+      holdsCatalogEntryInParts([{ namespace: "douban", segments: [seg] }], "douban", seasons),
+    ).toBe(true);
     // A platform collection, another baseline, a linear map, a part flagged for review.
-    expect(holdsCatalogEntryInParts([{ namespace: "tencent", segments: [seg] }], "douban")).toBe(
-      false,
-    );
-    expect(holdsCatalogEntryInParts([{ namespace: "douban", segments: [seg] }], "tmdb")).toBe(
-      false,
-    );
+    expect(
+      holdsCatalogEntryInParts([{ namespace: "tencent", segments: [seg] }], "douban", seasons),
+    ).toBe(false);
+    expect(
+      holdsCatalogEntryInParts([{ namespace: "douban", segments: [seg] }], "tmdb", seasons),
+    ).toBe(false);
     expect(
       holdsCatalogEntryInParts(
         [{ namespace: "douban", segments: [{ ...seg, nonLinear: false }] }],
         "douban",
+        seasons,
       ),
     ).toBe(false);
     expect(
       holdsCatalogEntryInParts(
         [{ namespace: "douban", segments: [{ ...seg, needsReview: true }] }],
         "douban",
+        seasons,
+      ),
+    ).toBe(false);
+    // A finite end covering the whole season counts; a non-linear prefix of it does not (#340).
+    expect(
+      holdsCatalogEntryInParts(
+        [{ namespace: "douban", segments: [{ ...seg, episodeEnd: 22 }] }],
+        "douban",
+        seasons,
+      ),
+    ).toBe(true);
+    expect(
+      holdsCatalogEntryInParts(
+        [{ namespace: "douban", segments: [{ ...seg, episodeEnd: 2 }] }],
+        "douban",
+        seasons,
       ),
     ).toBe(false);
   });

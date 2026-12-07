@@ -2552,9 +2552,10 @@ export async function mergeMediaInTx(
     .where("associations.status", "in", ["confirmed", "seed_unconfirmed"])
     .where("segments.non_linear", "=", true)
     .execute();
+  const targetSeasons = seasonsOf(canonicalTarget.id);
   const targetSide = {
     baseline: canonicalTarget.baseline,
-    seasons: seasonsOf(canonicalTarget.id),
+    seasons: targetSeasons,
     title: canonicalTarget.title,
     countsInParts: holdsCatalogEntryInParts(
       targetEntrySegments.map((row) => ({
@@ -2572,6 +2573,7 @@ export async function mergeMediaInTx(
         ],
       })),
       canonicalTarget.baseline,
+      targetSeasons,
     ),
   };
   let placement: CatalogEntrySeasonPlacement | null;
