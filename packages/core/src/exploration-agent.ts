@@ -1712,7 +1712,11 @@ async function runAgentSession(
     // approve over is refused outright, and the others come back once so the model can fix the
     // segments; resubmitted unchanged, the request goes to the review agent with them.
     const conflicts = run.gateConflicts(candidate.info, segments);
-    const blocking = conflicts.filter((c) => NON_OVERRIDABLE_CONFLICT_CODES.has(c.code));
+    // A type mismatch can still be explained by runtimes the evidence check loads and this catalog
+    // lacks (a three-film collection of 我们的父辈): it comes back once like the others instead.
+    const blocking = conflicts.filter(
+      (c) => NON_OVERRIDABLE_CONFLICT_CODES.has(c.code) && c.code !== "media_type_mismatch",
+    );
     const describe = (list: EvidenceGateConflict[]) =>
       list.map((c) => ({ code: c.code, message: c.message }));
     if (blocking.length > 0) {

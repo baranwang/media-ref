@@ -1528,10 +1528,18 @@ describe("Exploration agent: discover → judge → gate", () => {
   test.each([
     {
       name: "a conflict no review may approve over is refused outright",
+      id: "45574",
+      segments: [{ season: 7, episodeStart: 1, episodeEnd: 12, targetEpisodeStart: 1 }],
+      first: { error: "GATE_NON_OVERRIDABLE", code: "segment_season_not_found" },
+      requests: 0,
+    },
+    {
+      // Runtimes the evidence check loads (and exploration lacks) may still explain a type mismatch.
+      name: "a type mismatch comes back once; resubmitted, the evidence check decides",
       id: "34600",
       segments: [{ season: 1, episodeStart: 1, episodeEnd: 1, targetEpisodeStart: 1 }],
-      first: { error: "GATE_NON_OVERRIDABLE", code: "media_type_mismatch" },
-      requests: 0,
+      first: { error: "GATE_CONFLICTS", code: "media_type_mismatch" },
+      requests: 1,
     },
     {
       name: "the others come back once; resubmitted unchanged, the request goes to review",
