@@ -29,6 +29,11 @@ export interface TmdbMediaFetchResult {
   externalIds: TmdbExternalIdsSync;
   /** A movie's TMDB `runtime` in minutes, when listed. */
   runtimeMinutes?: number | null;
+  /**
+   * A series' own season names (`seasons[].name`) by season number, when TMDB lists any: kept
+   * apart from `snapshot.seasons`, which media store, to place a season by its name (#347).
+   */
+  seasonNames?: Readonly<Record<number, string>>;
 }
 
 export interface TmdbIdentityDetails extends TmdbMediaFetchResult {
@@ -229,6 +234,19 @@ function parseSeasons(rawSeasons: unknown): SeasonSnapshot[] {
 
   seasons.sort((a, b) => a.season - b.season);
   return seasons;
+}
+
+/** Each season's TMDB `name` by its number (`seasons[].name`), skipping seasons without one. */
+function parseSeasonNames(rawSeasons: unknown): Record<number, string> {
+  const names: Record<number, string> = {};
+  for (const entry of Array.isArray(rawSeasons) ? rawSeasons : []) {
+    const record = entry && typeof entry === "object" ? (entry as Record<string, unknown>) : null;
+    const season = record?.season_number;
+    const name = nonEmptyString(record?.name);
+    if (typeof season === "number" && Number.isInteger(season) && season >= 0 && name)
+      names[season] = name;
+  }
+  return names;
 }
 
 function extractExternalIdsBlock(
@@ -650,6 +668,7 @@ export function createTmdbGateway(
     const year =
       tmdbType === "movie" ? parseYear(data.release_date) : parseYear(data.first_air_date);
     const seasons = tmdbType === "tv" ? parseSeasons(data.seasons) : [];
+    const seasonNames = tmdbType === "tv" ? parseSeasonNames(data.seasons) : {};
 
     let externalBlock: unknown = data.external_ids;
     if (externalBlock === undefined) {
@@ -688,6 +707,7 @@ export function createTmdbGateway(
       base: {
         type: tmdbType,
         ...(runtimeMinutes !== null ? { runtimeMinutes } : {}),
+        ...(Object.keys(seasonNames).length > 0 ? { seasonNames } : {}),
         snapshot: {
           title,
           originalTitle,

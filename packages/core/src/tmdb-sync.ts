@@ -30,6 +30,7 @@ import { backfillMissingExternalIdsInTx } from "./external-ids.ts";
 import {
   boundedTargetCatalogEntryEnd,
   boundsOpenEndAtEntryCount,
+  heldTmdbSeasonNames,
   heldTmdbSeasons,
   holdsCatalogEntryInParts,
   parseMediaSeasonsJson,
@@ -2622,6 +2623,7 @@ export async function mergeMediaInTx(
       sourceSide,
       targetSide,
       heldTmdbSeasons(tmdbIds, input.targetTmdbSeasons),
+      heldTmdbSeasonNames(tmdbIds, input.targetTmdbSeasons),
     );
     placement = placed.placement;
     adoptedSeasons = placed.seasons;

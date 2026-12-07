@@ -22,6 +22,7 @@ import type {
 import type { Transaction } from "kysely";
 import { normalizeTitleForComparison } from "./evidence-gate.ts";
 import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
+import type { TmdbMediaFetchResult } from "./tmdb.ts";
 
 type DbExecutor = Transaction<Database>;
 
@@ -193,6 +194,26 @@ export interface VerifyAutoMergeEligibilityInput {
 export interface TmdbSeasonStructure {
   nativeId: string;
   seasons: readonly SeasonSnapshot[];
+  /** TMDB's own season names by season number (`seasons[].name`, #347). */
+  seasonNames?: Readonly<Record<number, string>>;
+  /** The series' TMDB titles, which a season name may start with (「大军师司马懿之军师联盟」). */
+  titles?: readonly (string | null | undefined)[];
+}
+
+/** The season structure, season names and titles of a series fetched from TMDB. */
+export function tmdbSeasonStructure(fetched: TmdbMediaFetchResult): TmdbSeasonStructure {
+  return {
+    nativeId: fetched.externalIds.tmdb,
+    seasons: fetched.snapshot.seasons,
+    ...(fetched.seasonNames ? { seasonNames: fetched.seasonNames } : {}),
+    titles: [fetched.snapshot.title, fetched.snapshot.originalTitle],
+  };
+}
+
+/** A held TMDB series' season names and titles, for `tmdbSeasonNamePlacement` (#347). */
+export interface TmdbSeasonNames {
+  names: Readonly<Record<number, string>>;
+  seriesTitles: readonly (string | null | undefined)[];
 }
 
 /** A per-season catalog entry (`mediaId`) placed on `season` of the other media from `firstEpisode`. */
@@ -574,6 +595,106 @@ function tmdbSeasonsExtend(
   );
 }
 
+/** Media built from one Douban/Bangumi entry: its baseline's only regular season is that entry's. */
+function isOneCatalogEntry(side: SeasonPlacementSide): boolean {
+  if (side.baseline !== "douban" && side.baseline !== "bangumi") return false;
+  const regular = side.seasons.filter((s) => s.season > 0);
+  return regular.length === 1 && regular[0]!.season === 1;
+}
+
+// A structural delimiter between a title and its subtitle; a bare space is none (「Example: Another
+// World」's subtitle is 「Another World」, not 「World」).
+const SUBTITLE_DELIMITER = /\s*(?:[：:·・—–]+|\s-\s)\s*/u;
+
+/**
+ * The comparable forms of a TMDB season name: the name, and the name without the series' title in
+ * front of it (「大军师司马懿之军师联盟：虎啸龙吟」 → 「虎啸龙吟」). A generic name (「第 2 季」,
+ * 「Season 2」, 「特别篇」) names no season by itself.
+ */
+function seasonNameKeys(name: string, seriesTitles: readonly string[]): string[] {
+  if (titleSeasonNumber(name) !== null || /^(?:specials?|特别篇|特別篇)$/iu.test(name.trim()))
+    return [];
+  const full = normalizeTitleForComparison(name);
+  const keys = new Set([full]);
+  for (const series of seriesTitles) {
+    if (full.length > series.length && full.startsWith(series)) keys.add(full.slice(series.length));
+  }
+  return [...keys].filter((k) => k.length >= 2);
+}
+
+/**
+ * The comparable forms of an entry's title: the title, the whole subtitle after its first
+ * structural delimiter (「大军师司马懿：虎啸龙吟」 → 「虎啸龙吟」, 「Example: Another World」 →
+ * 「Another World」), and what follows the series' title when the title starts with it. Never a
+ * last word alone, and each must equal a season's name in full: 「军师联盟 精华版」 is not 「军师联盟」.
+ */
+function entryTitleKeys(
+  title: string | null | undefined,
+  seriesTitles: readonly string[],
+): string[] {
+  const trimmed = title?.trim();
+  if (!trimmed) return [];
+  const full = normalizeTitleForComparison(trimmed);
+  const keys = new Set([full]);
+  const delimiter = SUBTITLE_DELIMITER.exec(trimmed);
+  if (delimiter && delimiter.index > 0)
+    keys.add(normalizeTitleForComparison(trimmed.slice(delimiter.index + delimiter[0].length)));
+  for (const series of seriesTitles) {
+    if (full.length > series.length && full.startsWith(series)) keys.add(full.slice(series.length));
+  }
+  return [...keys].filter((k) => k.length >= 2);
+}
+
+/**
+ * The TMDB season whose own name (`seasons[].name`) is a Douban/Bangumi entry's title or its
+ * subtitle, in the entry's air year (#347). Douban lists some shows one entry per season under the
+ * season's subtitle, as TMDB names its seasons: tv:72311's S1 「军师联盟」 (2017, 42 集) and S2
+ * 「虎啸龙吟」 (2017, 44 集); tv:243691's S1 「何百芮的地狱毒白」 (2024, 13) and S2 「何百芮的地狱恋曲」
+ * (2026, 12). The season must have the entry's episode count, or fewer when it is the series' last
+ * regular season, still airing. A name that is only part of the title, two seasons of one name,
+ * another year or another count place nothing: a same-titled film, special or remake is not that
+ * season.
+ */
+export function tmdbSeasonNamePlacement(
+  entry: SeasonPlacementSide,
+  tmdbSeasons: readonly SeasonSnapshot[],
+  tmdbNames: TmdbSeasonNames,
+): CatalogEntrySeasonPlacement | null {
+  if (!isOneCatalogEntry(entry)) return null;
+  const only = entry.seasons.find((s) => s.season === 1)!;
+  if (only.airYear == null || only.episodeCount <= 0) return null;
+  const series = tmdbNames.seriesTitles.flatMap((t) => {
+    const n = t ? normalizeTitleForComparison(t) : "";
+    return n ? [n] : [];
+  });
+  const titles = new Set(entryTitleKeys(entry.title, series));
+  if (titles.size === 0) return null;
+  const regular = tmdbSeasons.filter((s) => s.season > 0);
+  // Seasons matching any of the title's forms: more than one, by whichever form, places nothing.
+  const named = regular.filter((s) => {
+    const name = tmdbNames.names[s.season];
+    return name !== undefined && seasonNameKeys(name, series).some((k) => titles.has(k));
+  });
+  if (named.length !== 1) return null;
+  const season = named[0]!;
+  if (season.airYear !== only.airYear) return null;
+  if (season.episodeCount === only.episodeCount)
+    return { season: season.season, rule: "same_year_and_count" };
+  const last = Math.max(...regular.map((s) => s.season));
+  return season.season === last && season.episodeCount < only.episodeCount
+    ? { season: season.season, rule: "airing_same_year" }
+    : null;
+}
+
+/** `structure`'s season names when the media's external IDs hold its TMDB ID, confirmed; else null. */
+export function heldTmdbSeasonNames(
+  externalIds: readonly { namespace: string; nativeId: string; status: AssociationStatusRow }[],
+  structure: TmdbSeasonStructure | null | undefined,
+): TmdbSeasonNames | null {
+  if (!structure?.seasonNames || !heldTmdbSeasons(externalIds, structure)) return null;
+  return { names: structure.seasonNames, seriesTitles: structure.titles ?? [] };
+}
+
 /**
  * The TMDB season a target built from one later season's Douban/Bangumi entry is itself (#272).
  * 「福尔摩斯：基本演绎法 第七季」 holds the whole series' TMDB ID (tv:1415), but its seasons list
@@ -590,12 +711,14 @@ function tmdbSeasonsExtend(
 export function placeTargetCatalogEntryOnTmdb(
   target: SeasonPlacementSide,
   tmdbSeasons: readonly SeasonSnapshot[],
+  tmdbNames: TmdbSeasonNames | null = null,
 ): CatalogEntrySeasonPlacement | null {
   const only = catalogEntryOwnSeason(target, { baseline: "tmdb", seasons: tmdbSeasons });
   if (!only || only.airYear == null || only.episodeCount <= 0) return null;
   const explicit = titleSeasonNumber(target.title);
   const named = explicit ?? titleSeasonSuffix(target.title)?.season ?? null;
-  if (!named) return null;
+  // A title naming no season may still be one season's TMDB name (「何百芮的地狱恋曲」, #347).
+  if (!named) return tmdbNames ? tmdbSeasonNamePlacement(target, tmdbSeasons, tmdbNames) : null;
   const tmdb = tmdbSeasons.find((s) => s.season === named);
   if (!tmdb || tmdb.airYear !== only.airYear) return null;
   if (tmdb.episodeCount === only.episodeCount)
@@ -649,22 +772,47 @@ export interface TmdbCatalogEntryPlacement {
  * 「快乐的大人 第二季」 (2025, 10) is TMDB's S2 (2025, 10). That season must be none the target
  * lists or its title names, where the target's own entry is, in its own count. The target keeps
  * its own seasons as they are and gains TMDB's others.
+ *
+ * TMDB's season names (`tmdbNames`) come first (#347): an entry named as one TMDB season is, in its
+ * year and count (`tmdbSeasonNamePlacement`), goes there over anything the target's own seasons
+ * infer, and a target entry whose title names no season moves to the season named as it is.
+ * 「虎啸龙吟」 (2017, 44) is tv:72311's S2 beside the parent's 「军师联盟」 (2017, 42) on S1, and
+ * 「何百芮的地狱恋曲」, listing itself as season 1, moves to tv:243691's S2, leaving S1 to
+ * 「何百芮的地狱毒白」. Nor is a target that is one Douban/Bangumi entry a season still airing
+ * (`airing_same_year`) for a longer entry of its year: its count is the entry's whole count, not
+ * the episodes aired so far.
  */
 export function placeCatalogEntrySeasonWithTmdb(
   source: SeasonPlacementSide,
   target: SeasonPlacementSide,
   tmdbSeasons: readonly SeasonSnapshot[] | null,
+  tmdbNames: TmdbSeasonNames | null = null,
 ): TmdbCatalogEntryPlacement {
   const none = { placement: null, seasons: null, targetPlacement: null };
-  const own = placeCatalogEntrySeason(source, target);
-  if (!tmdbSeasons) return { ...none, placement: own };
+  const placedOwn = placeCatalogEntrySeason(source, target);
+  if (!tmdbSeasons) return { ...none, placement: placedOwn };
+  // A target that is one Douban/Bangumi entry lists that entry's whole count, not the episodes
+  // aired so far: a longer same-year entry is not that season still airing (#347). TMDB decides.
+  const own =
+    placedOwn?.rule === "airing_same_year" && isOneCatalogEntry(target) ? null : placedOwn;
   const extended = tmdbSeasonsExtend(target.seasons, tmdbSeasons);
-  const onTmdb = placeTargetCatalogEntryOnTmdb(target, tmdbSeasons);
+  const onTmdb = placeTargetCatalogEntryOnTmdb(target, tmdbSeasons, tmdbNames);
   // A later season's entry whose own season 1 TMDB's S1 happens to match in year and count (#325):
   // its own season 1 is not where the source goes.
   const later = onTmdb && onTmdb.season > 1 ? onTmdb : null;
-  if (own && !later) return { ...none, placement: own };
+  // The TMDB season named as the source is, in its year and count (#347), over any other rule.
+  const byName = tmdbNames ? tmdbSeasonNamePlacement(source, tmdbSeasons, tmdbNames) : null;
+  if (own && !later && (!byName || byName.season === own.season))
+    return { ...none, placement: own };
   const targetPlacement = extended ? later : onTmdb;
+  if (byName) {
+    if (targetPlacement?.season === byName.season) return none;
+    if (extended || targetPlacement)
+      return { placement: byName, seasons: tmdbSeasons, targetPlacement };
+    return byName.rule === "same_year_and_count"
+      ? besideTargetOwnSeasons(byName, target, tmdbSeasons)
+      : none;
+  }
   // On TMDB's seasons the target counts in parts when its own entry moves there split (#338), or
   // when its seasons are TMDB's and it already held an entry in parts.
   const onTmdbTarget = {
@@ -679,6 +827,14 @@ export function placeCatalogEntrySeasonWithTmdb(
       ? placeBesideTargetEntry(source, onTmdbTarget, tmdbSeasons, targetPlacement)
       : null);
   if (!placement) return none;
+  // Nor is the TMDB season the target's own entry stays on, at its own count: a longer entry of
+  // that year is another season TMDB doesn't list, or another series (#347).
+  if (
+    placement.rule === "airing_same_year" &&
+    isOneCatalogEntry(target) &&
+    placement.season === (targetPlacement?.season ?? 1)
+  )
+    return none;
   if (extended || targetPlacement) return { placement, seasons: tmdbSeasons, targetPlacement };
   return placement.rule === "same_year_and_count" || placement.rule === "split_episodes"
     ? besideTargetOwnSeasons(placement, target, tmdbSeasons)
@@ -1637,6 +1793,7 @@ export async function verifyAutoMergeEligibilityInTx(
         ),
       },
       heldTmdbSeasons(target.externalIds, input.targetTmdbSeasons),
+      heldTmdbSeasonNames(target.externalIds, input.targetTmdbSeasons),
     );
     placement = placed.placement;
     // The merge gives the target TMDB's seasons too: check against them (#262), with the target's

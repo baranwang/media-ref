@@ -19,6 +19,7 @@ import {
   titlesWithoutPlacedSeasonNumber,
   verifyAndAutoMergeDuplicateMedia,
   type TmdbGateway,
+  type TmdbSeasonStructure,
 } from "@media-ref/core";
 import type { Db } from "@media-ref/db";
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
@@ -2206,7 +2207,8 @@ describe("Douban per-season entries of a parent whose seasons predate its TMDB I
       "season_episode_count_mismatch",
     ],
     // TMDB lists the parent's season 1 with another count: the entry fitting TMDB's count there is
-    // not the parent's own season 1 (#291).
+    // not the parent's own season 1 (#291). Nor is the parent's own 9-集 entry that season still
+    // airing (#347): the entry places on no season.
     [
       "the parent's own season TMDB contradicts",
       HANADAN,
@@ -2215,7 +2217,7 @@ describe("Douban per-season entries of a parent whose seasons predate its TMDB I
         { season: 2, episodeCount: 11, airYear: 2007 },
       ],
       { title: "花样男子", year: 2005, episodes: 10 },
-      "conflicting_catalog_association:douban",
+      "season_episode_count_mismatch",
     ],
   ] as const)(
     "an entry for %s stays apart",
@@ -3739,5 +3741,169 @@ describe("variety seasons TMDB splits into two or three parts per 期 (#338)", (
     expect(await segmentsOf(db, seeded.parentDouban)).toMatchObject([
       { season: 1, baseline: "douban" },
     ]);
+  });
+});
+
+describe("Douban per-season entries named by their subtitle, as TMDB names the season (#347)", () => {
+  const handles: TestDbHandle[] = [];
+  afterEach(async () => {
+    while (handles.length > 0) await handles.pop()?.cleanup();
+  });
+  async function freshDb() {
+    const testDb = await createTestDb();
+    handles.push(testDb);
+    return testDb.writeDb;
+  }
+  async function seasonsOf(db: Db, mediaId: string) {
+    const row = await db
+      .selectFrom("media")
+      .select("seasons")
+      .where("id", "=", mediaId)
+      .executeTakeFirstOrThrow();
+    return row.seasons;
+  }
+  async function parentDoubanOf(db: Db, mediaId: string) {
+    const row = await db
+      .selectFrom("associations")
+      .select("id")
+      .where("media_id", "=", mediaId)
+      .where("namespace", "=", "douban")
+      .executeTakeFirstOrThrow();
+    return row.id;
+  }
+  const whole = (season: number, episodes: number) => ({
+    season,
+    episode_start: 1,
+    episode_end: episodes,
+    target_episode_start: 1,
+    baseline: "douban",
+    non_linear: false,
+    needs_review: false,
+  });
+
+  // tmdb:tv:72311: S1 「军师联盟」 (2017, 42 集), S2 「虎啸龙吟」 (2017, 44 集).
+  const JUNSHI: DoubanParent = {
+    title: "大军师司马懿之军师联盟",
+    year: 2017,
+    seasons: [{ season: 1, episodeCount: 42, airYear: 2017 }],
+    tmdb: "tv:72311",
+    douban: [{ id: "26365322", season: 1, episodeEnd: 42 }],
+  };
+  const JUNSHI_TMDB: Season[] = [
+    { season: 1, episodeCount: 42, airYear: 2017 },
+    { season: 2, episodeCount: 44, airYear: 2017 },
+  ];
+  const JUNSHI_STRUCTURE = {
+    nativeId: "tv:72311",
+    seasons: JUNSHI_TMDB,
+    seasonNames: { 1: "军师联盟", 2: "虎啸龙吟" },
+    titles: ["大军师司马懿之军师联盟"],
+  };
+  // tmdb:tv:243691: S1 「何百芮的地狱毒白」 (2024, 13), S2 「何百芮的地狱恋曲」 (2026, 12). The parent
+  // holding it is the Douban entry of S2, listing itself as season 1.
+  const LIANQU: DoubanParent = {
+    title: "何百芮的地狱恋曲",
+    year: 2026,
+    seasons: [{ season: 1, episodeCount: 12, airYear: 2026 }],
+    tmdb: "tv:243691",
+    douban: [{ id: "37000001", season: 1, episodeEnd: 12 }],
+  };
+  const HE_TMDB: Season[] = [
+    { season: 1, episodeCount: 13, airYear: 2024 },
+    { season: 2, episodeCount: 12, airYear: 2026 },
+  ];
+  const HE_STRUCTURE = {
+    nativeId: "tv:243691",
+    seasons: HE_TMDB,
+    seasonNames: { 1: "何百芮的地狱毒白", 2: "何百芮的地狱恋曲" },
+    titles: ["何百芮的地狱恋曲"],
+  };
+
+  // As exploration merges an entry it matched to the series: with the series' TMDB titles for it.
+  const merge = (db: Db, orphanId: string, parentId: string, structure: TmdbSeasonStructure) =>
+    verifyAndAutoMergeDuplicateMedia(db, {
+      mediaIdA: orphanId,
+      mediaIdB: parentId,
+      actorUserId: null,
+      reason: "test_347",
+      extraTitlesByMediaId: new Map([[orphanId, structure.titles ?? []]]),
+      targetTmdbSeasons: structure,
+    });
+
+  test("虎啸龙吟 merges onto TMDB S2 beside the parent's 军师联盟 on S1", async () => {
+    const db = await freshDb();
+    const { parentId, orphanId, orphanDouban } = await seedDoubanParent(db, JUNSHI, {
+      title: "虎啸龙吟",
+      year: 2017,
+      douban: "27087788",
+      episodes: 44,
+    });
+    const parentDouban = await parentDoubanOf(db, parentId);
+    expect(await merge(db, orphanId, parentId, JUNSHI_STRUCTURE)).toMatchObject({
+      merged: true,
+      sourceMediaId: orphanId,
+      targetMediaId: parentId,
+    });
+    expect(await seasonsOf(db, parentId)).toEqual(JUNSHI_TMDB);
+    expect(await segmentsOf(db, parentDouban)).toEqual([whole(1, 42)]);
+    expect(await segmentsOf(db, orphanDouban)).toEqual([whole(2, 44)]);
+  });
+
+  test("何百芮的地狱毒白 merges onto TMDB S1; the parent's own 地狱恋曲 moves to S2", async () => {
+    const db = await freshDb();
+    const { parentId, orphanId, orphanDouban } = await seedDoubanParent(db, LIANQU, {
+      title: "何百芮的地狱毒白",
+      year: 2024,
+      douban: "36281692",
+      episodes: 13,
+    });
+    const parentDouban = await parentDoubanOf(db, parentId);
+    // Without TMDB's season names the parent's title names no season, as before.
+    expect(
+      await merge(db, orphanId, parentId, { ...HE_STRUCTURE, seasonNames: undefined }),
+    ).toMatchObject({ merged: false, blockReason: "season_episode_count_mismatch" });
+    expect(await merge(db, orphanId, parentId, HE_STRUCTURE)).toMatchObject({
+      merged: true,
+      sourceMediaId: orphanId,
+      targetMediaId: parentId,
+    });
+    expect(await seasonsOf(db, parentId)).toEqual(HE_TMDB);
+    expect(await segmentsOf(db, parentDouban)).toEqual([whole(2, 12)]);
+    expect(await segmentsOf(db, orphanDouban)).toEqual([whole(1, 13)]);
+  });
+
+  test.each([
+    ["a remake of another year", JUNSHI, JUNSHI_STRUCTURE, "虎啸龙吟", 2019, 44],
+    ["a film or special of that year", JUNSHI, JUNSHI_STRUCTURE, "虎啸龙吟", 2017, 2],
+    ["a title only partly a season's name", JUNSHI, JUNSHI_STRUCTURE, "军师联盟 精华版", 2017, 20],
+    [
+      "a sequel TMDB lists as a series of its own",
+      JUNSHI,
+      { ...JUNSHI_STRUCTURE, seasons: [JUNSHI_TMDB[0]!], seasonNames: { 1: "军师联盟" } },
+      "虎啸龙吟",
+      2017,
+      44,
+    ],
+    [
+      "a parent TMDB lists no season of",
+      LIANQU,
+      { ...HE_STRUCTURE, seasons: [HE_TMDB[0]!], seasonNames: { 1: "何百芮的地狱毒白" } },
+      "何百芮的地狱毒白",
+      2024,
+      13,
+    ],
+  ] as const)("%s stays apart", async (_, parent, structure, title, year, episodes) => {
+    const db = await freshDb();
+    const { parentId, orphanId, orphanDouban } = await seedDoubanParent(
+      db,
+      { ...parent, seasons: [...parent.seasons], douban: [...parent.douban] },
+      { title, year, douban: "1000", episodes },
+    );
+    expect(
+      await merge(db, orphanId, parentId, { ...structure, seasons: [...structure.seasons] }),
+    ).toMatchObject({ merged: false, blockReason: "season_episode_count_mismatch" });
+    expect(await mergedInto(db, orphanId)).toBeNull();
+    expect(await seasonsOf(db, parentId)).toEqual(parent.seasons);
+    expect(await segmentsOf(db, orphanDouban)).toMatchObject([{ season: 1, baseline: "douban" }]);
   });
 });
