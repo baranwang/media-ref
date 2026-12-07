@@ -953,11 +953,12 @@ describe("Tencent Video Tier 1 & Tier 2 adapter (#13)", () => {
 
   describe("range tabs over a list its cursor also walks (传奇故事 mzc00200qmqu2s6, #352)", () => {
     // Live shape: every tab ("1-30" … "1981-2008") jumps to a page by page_num, while each page's
-    // module also carries has_next and a next_page_context (list_page_context pg=N) to the next one.
+    // module also carries has_next and a next_page_context (list_page_context pg=N) to the next one;
+    // page_num=N and pg=N return the same items.
     const tabContext = (page: number) =>
-      `lid=&cid=mzc00200qmqu2s6&page_num=${page}&page_size=30&id_type=1&req_type=6`;
-    const cursorContext = (page: number) =>
-      `cid=mzc00200qmqu2s6&list_page_context=page_context%3Apg%3D${page}%3B&page_size=30&req_type=0`;
+      `lid=&cid=mzc00200qmqu2s6&page_num=${page}&page_size=30&id_type=1&req_type=6&req_from=web_vsite&req_from_second_type=&detail_page_type=1&year=&tab_type=&chapter_name=&is_nocopyright=false`;
+    const cursorContext = (page: number, extra = "") =>
+      `chapter_name=&cid=mzc00200qmqu2s6&detail_page_type=1&filter_rule_id=&id_type=1&is_nocopyright=false&is_skp_style=false&lid=&list_page_context=page_context%3Apg%3D${page}%3B&order=&page_size=30&req_from=web_vsite&req_type=0&sub_chapter_name=&tab_type=&year=${extra}`;
     type ListPage = { items: number[]; hasNext: boolean };
     const tabsOf = (ranges: Array<[number, number]>, selected: number) =>
       JSON.stringify(
@@ -978,13 +979,15 @@ describe("Tencent Video Tier 1 & Tier 2 adapter (#13)", () => {
       list: ListPage[];
       /** Pages a cursor reaches; tabs reach every page. */
       cursorPages?: number;
+      /** Appended to the cursor's contexts, to set it apart from the tabs' list. */
+      cursorExtra?: string;
     }) => {
-      const { ranges, selected, list } = options;
+      const { ranges, selected, list, cursorExtra } = options;
       const cursorPages = options.cursorPages ?? list.length;
       const tabs = tabsOf(ranges, selected);
       const payload = (page: number) => {
         const { items, hasNext } = list[page]!;
-        const next = hasNext && page + 1 < cursorPages ? cursorContext(page + 1) : "";
+        const next = hasNext && page + 1 < cursorPages ? cursorContext(page + 1, cursorExtra) : "";
         return {
           ret: 0,
           data: {
@@ -1055,7 +1058,7 @@ describe("Tencent Video Tier 1 & Tier 2 adapter (#13)", () => {
       ]);
     const titles = (count: number) => Array.from({ length: count }, (_, i) => String(i + 1));
 
-    test("follows the cursor to the end once and fetches no tab it already read past", async () => {
+    test("follows the cursor to the end once and fetches no tab whose page it already read", async () => {
       // 60 pages: reading each by both its tab and the cursor took 118 fetches, past the page limit.
       const { result, requested } = await run({
         ranges: rangesOf(60, 2),
@@ -1072,7 +1075,7 @@ describe("Tencent Video Tier 1 & Tier 2 adapter (#13)", () => {
       ]);
     });
 
-    test("reads earlier tabs when the newest is selected, then skips the rest", async () => {
+    test("reads earlier tabs when the newest is selected, and no page twice", async () => {
       const { result, requested } = await run({
         ranges: rangesOf(60, 2),
         selected: 59,
@@ -1082,10 +1085,11 @@ describe("Tencent Video Tier 1 & Tier 2 adapter (#13)", () => {
       if (result.status !== "found") return;
       expect(result.info.featureEpisodeCount).toBe(120);
       expect(result.info.featureEpisodes.map((e) => e.title)).toEqual(titles(120));
+      // The cursor stops short of pg=59: the opening page was that page.
       expect(requested).toEqual([
         "",
         tabContext(0),
-        ...Array.from({ length: 59 }, (_, i) => cursorContext(i + 1)),
+        ...Array.from({ length: 58 }, (_, i) => cursorContext(i + 1)),
       ]);
     });
 
@@ -1121,16 +1125,60 @@ describe("Tencent Video Tier 1 & Tier 2 adapter (#13)", () => {
       expect(result.status).toBe("found");
       if (result.status === "found")
         expect(result.info.featureEpisodes.map((e) => e.title)).toEqual(titles(8));
+      expect(requested).toEqual(["", cursorContext(1), tabContext(2), tabContext(3)]);
+    });
+
+    test("fetches every tab whose page the cursor did not read, however many items it listed", async () => {
+      // Pages longer than their tab's range: [1,2,7,8] then [3,4] list as many items as the three
+      // tabs number, but the "5-6" tab's page was never read.
+      const { result, requested } = await run({
+        ranges: [
+          [1, 2],
+          [3, 4],
+          [5, 6],
+        ],
+        selected: 0,
+        list: [
+          { items: [1, 2, 7, 8], hasNext: true },
+          { items: [3, 4], hasNext: false },
+          { items: [5, 6], hasNext: false },
+        ],
+      });
+      expect(result.status).toBe("found");
+      if (result.status === "found")
+        expect(result.info.featureEpisodes.map((e) => e.title)).toEqual([
+          "1",
+          "2",
+          "7",
+          "8",
+          "3",
+          "4",
+          "5",
+          "6",
+        ]);
+      expect(requested).toEqual(["", cursorContext(1), tabContext(2)]);
+    });
+
+    test("does not merge a cursor over a reordered list with the tabs' pages", async () => {
+      const { result, requested } = await run({
+        ranges: rangesOf(3, 2),
+        selected: 0,
+        list: pagesOf(3, 2),
+        cursorExtra: "&order=desc",
+      });
+      expect(result.status).toBe("found");
+      if (result.status === "found")
+        expect(result.info.featureEpisodes.map((e) => e.title)).toEqual(titles(6));
       expect(requested).toEqual([
         "",
-        cursorContext(1),
+        cursorContext(1, "&order=desc"),
+        cursorContext(2, "&order=desc"),
         tabContext(1),
         tabContext(2),
-        tabContext(3),
       ]);
     });
 
-    test("counts an item the cursor repeats once when deciding it read past the tabs", async () => {
+    test("reads each page once when overlapping cursor pages repeat items", async () => {
       // Overlapping cursor pages list six items but only four distinct ones: 5 and 6 are unread.
       const { result, requested } = await run({
         ranges: [
@@ -1148,7 +1196,7 @@ describe("Tencent Video Tier 1 & Tier 2 adapter (#13)", () => {
       expect(result.status).toBe("found");
       if (result.status === "found")
         expect(result.info.featureEpisodes.map((e) => e.title)).toEqual(titles(6));
-      expect(requested).toEqual(["", cursorContext(1), tabContext(1), tabContext(2)]);
+      expect(requested).toEqual(["", cursorContext(1), tabContext(2)]);
     });
 
     test("stays bounded when the list needs more pages than the limit", async () => {

@@ -438,13 +438,6 @@ function appendFilteredFeatureEpisodes(
 interface ParsedEpisodeTab {
   selected: boolean;
   pageContext: string;
-  /** The 1-based list positions a range tab ("1-30", "31-60") jumps to. */
-  range?: { begin: number; end: number };
-}
-
-function parseTabPosition(raw: unknown): number | null {
-  const value = typeof raw === "string" && /^\d+$/.test(raw.trim()) ? Number(raw) : raw;
-  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
 function isTruthyRpcFlag(value: unknown): boolean {
@@ -464,16 +457,7 @@ function extractEpisodeTabs(params: Record<string, unknown> | null): ParsedEpiso
   return entries.flatMap((entry) => {
     const tab = asRecord(entry);
     const pageContext = nonEmptyString(tab?.page_context);
-    if (!pageContext) return [];
-    const begin = parseTabPosition(tab?.begin);
-    const end = parseTabPosition(tab?.end);
-    return [
-      {
-        pageContext,
-        selected: isTruthyRpcFlag(tab?.selected),
-        ...(begin !== null && end !== null && begin <= end ? { range: { begin, end } } : {}),
-      },
-    ];
+    return pageContext ? [{ pageContext, selected: isTruthyRpcFlag(tab?.selected) }] : [];
   });
 }
 
@@ -481,6 +465,38 @@ function nextPageContext(params: Record<string, unknown> | null, current: string
   if (!isTruthyRpcFlag(params?.has_next)) return null;
   const next = nonEmptyString(params?.next_page_context);
   return next && next !== current ? next : nonEmptyString(params?.page_context);
+}
+
+/**
+ * The page an episode-list context asks for, when it says so: a range tab names it by
+ * `page_num=N`, the list's cursor by `list_page_context=page_context:pg=N;`, both counted from 0
+ * over the same list (传奇故事 mzc00200qmqu2s6: `page_num=1` and `pg=1` return the same 30 items).
+ * Contexts that name no page, or filter or reorder the list, get no key and are never merged.
+ */
+function episodePageKey(context: string): string | null {
+  const params = new URLSearchParams(context);
+  // A name given twice could mean either value: such a context gets no key.
+  const one = (name: string) => {
+    const values = params.getAll(name);
+    return values.length > 1 ? undefined : (values[0] ?? null);
+  };
+  const tabIndex = one("page_num");
+  const cursor = one("list_page_context");
+  const index =
+    cursor === null
+      ? tabIndex
+      : tabIndex === null && cursor !== undefined
+        ? (/^page_context:pg=(\d+);$/.exec(cursor)?.[1] ?? null)
+        : null;
+  const cid = one("cid");
+  const size = one("page_size");
+  if (!index || !/^\d+$/.test(index) || !cid || !size) return null;
+  // Only the whole list in its own order: a filter, sort or sub-list pages it differently.
+  const filters = ["lid", "order", "sub_chapter_name", "filter_rule_id"].map(one);
+  if (filters.some((value) => value !== null && value !== "")) return null;
+  const list = ["id_type", "chapter_name", "tab_type", "year"].map(one);
+  if (list.includes(undefined)) return null;
+  return JSON.stringify([cid, size, ...list.map((value) => value ?? ""), Number(index)]);
 }
 
 function resolveInitialTabIndex(
@@ -729,28 +745,17 @@ export const tencentAdapter: Tier3Adapter<"tencent"> = {
     let filmReadingUnclassified = 0;
     const seenContexts = new Set<string>([""]);
     const tabContexts = new Set<string>();
-    // Range tabs ("1-30", "31-60", ...) may only jump into the list that a tab's cursor chain
-    // walks to its end anyway (传奇故事 mzc00200qmqu2s6: 67 tabs over 2008 items, each page reachable
-    // both ways). A range tab is not fetched once a chain from a tab at or before it followed its
-    // cursor, ended, and read at least as many distinct items as the tabs number from there to the
-    // last (#352). A tab's page alone proves nothing: its item count need not match its range.
-    type Chain = { begin: number; read: Set<string>; pages: number; ended: boolean };
-    type TabGroup = { lastEnd: number; chains: Chain[] };
-    type Page = {
-      context: string;
-      module?: Record<string, unknown>;
-      range?: { begin: number; end: number };
-      group?: TabGroup;
-      chain?: Chain;
+    // A range tab and the list's cursor can name one page by two contexts; read each page once, or
+    // a long list is read twice over and runs past the page limit (传奇故事 mzc00200qmqu2s6, #352).
+    const seenPages = new Set<string>();
+    const markPageRead = (context: string) => {
+      const key = episodePageKey(context);
+      if (key === null) return false;
+      if (seenPages.has(key)) return true;
+      seenPages.add(key);
+      return false;
     };
-    const readToEnd = (group: TabGroup, begin: number) =>
-      group.chains.some(
-        (chain) =>
-          chain.ended &&
-          chain.pages > 1 &&
-          chain.begin <= begin &&
-          chain.read.size >= group.lastEnd - chain.begin + 1,
-      );
+    type Page = { context: string; module?: Record<string, unknown> };
     const pages: Page[] = [];
     for (const mod of episodeModules) {
       const params = asRecord(mod.module_params);
@@ -761,26 +766,15 @@ export const tencentAdapter: Tier3Adapter<"tencent"> = {
       }
       const count = extractModuleItemParams(mod).length;
       const selected = resolveInitialTabIndex(tabs, count);
-      const group: TabGroup = {
-        lastEnd: Math.max(0, ...tabs.map((tab) => tab.range?.end ?? 0)),
-        chains: [],
-      };
       for (const [index, tab] of tabs.entries()) {
         tabContexts.add(tab.pageContext);
         const initial =
           index === selected && (count > 0 || nextPageContext(params, tab.pageContext));
-        if (initial) seenContexts.add(tab.pageContext);
-        const chain =
-          initial && tab.range
-            ? { begin: tab.range.begin, read: new Set<string>(), pages: 0, ended: false }
-            : undefined;
-        if (chain) group.chains.push(chain);
-        pages.push({
-          context: tab.pageContext,
-          ...(initial ? { module: mod } : {}),
-          ...(tab.range ? { range: tab.range, group } : {}),
-          ...(chain ? { chain } : {}),
-        });
+        if (initial) {
+          seenContexts.add(tab.pageContext);
+          markPageRead(tab.pageContext);
+        }
+        pages.push({ context: tab.pageContext, ...(initial ? { module: mod } : {}) });
       }
     }
 
@@ -792,7 +786,7 @@ export const tencentAdapter: Tier3Adapter<"tencent"> = {
     let unclassifiedItems = 0;
     let listedItems = 0;
     while (pages.length) {
-      const { context, module, range, group, chain } = pages.pop()!;
+      const { context, module } = pages.pop()!;
       if (module) {
         const items = extractModuleItemParams(module);
         listedItems += items.length;
@@ -813,39 +807,20 @@ export const tencentAdapter: Tier3Adapter<"tencent"> = {
           NUMERIC_EPISODE_LABEL_PATTERN.test(nonEmptyString(params.episode_on_chapter) ?? ""),
         );
         appendFilteredFeatureEpisodes(items, rule, title, seenVids, featureEpisodes);
-        const moduleParams = asRecord(module.module_params);
-        const next = nextPageContext(moduleParams, context);
-        if (chain) {
-          // Distinct vids only: overlapping cursor pages must not count an item twice, and an item
-          // without a vid cannot be told apart, so it counts for nothing.
-          for (const params of items) {
-            const vid = nonEmptyString(params.vid);
-            if (vid) chain.read.add(vid);
-          }
-          chain.pages++;
-          chain.ended = !isTruthyRpcFlag(moduleParams?.has_next);
-        }
-        if (next && !tabContexts.has(next))
-          pages.push({ context: next, ...(chain ? { chain } : {}) });
+        const next = nextPageContext(asRecord(module.module_params), context);
+        if (next && !tabContexts.has(next)) pages.push({ context: next });
         continue;
       }
       if (seenContexts.has(context)) continue;
-      if (range && group && readToEnd(group, range.begin)) continue;
+      seenContexts.add(context);
+      if (markPageRead(context)) continue;
       if (fetchedPages >= MAX_EPISODE_TAB_PAGES)
         return { status: "transient_error", reason: "episode_page_limit" };
-      seenContexts.add(context);
       fetchedPages++;
       const page = await postPageData(outbound, buildEpisodeListPageParams(cid, context));
       if (!page.ok) return { status: "transient_error", reason: page.transientReason };
-      const modules = collectModuleDatas(page.moduleListDatas);
-      // A chain is counted only while one module carries the list; otherwise no tab is skipped.
-      let pageChain = modules.length === 1 ? chain : undefined;
-      if (modules.length === 1 && range && group) {
-        pageChain = { begin: range.begin, read: new Set<string>(), pages: 0, ended: false };
-        group.chains.push(pageChain);
-      }
-      for (const mod of modules.reverse()) {
-        pages.push({ context, module: mod, ...(pageChain ? { chain: pageChain } : {}) });
+      for (const mod of collectModuleDatas(page.moduleListDatas).reverse()) {
+        pages.push({ context, module: mod });
       }
     }
 
