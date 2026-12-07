@@ -173,7 +173,7 @@ agent 认为提交错了时，必须给出改正后的季和分段。代码用�
 ### 6. 模型、工具和预算
 
 和探索 agent 相同：经 magpie，一张单一个会话，用 `exploration-tools.ts` 里的查询工具
-（`get_collection`、`get_catalog_season`、`get_catalog_entry`、`resolve_link`、`search_catalog`、`web_search`、`web_fetch`），
+（`get_collection`、`get_catalog_season`、`get_catalog_entry`、`resolve_link`、`search_catalog`、`search_web`、`fetch_web_page`），
 结论工具换成第 2 节的三个。首轮预填变更单、证据门的冲突和已拉到的证据。
 
 审一张单比探索的事少，起始值：每单 16 步、3 分钟、30 万 token，留收尾阶段，用环境变量配置。

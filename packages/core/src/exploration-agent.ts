@@ -2973,7 +2973,7 @@ async function runTmdbAgentFallback(
  * 1. Exact chain via IMDb or TVDB (`/find`), verifying the entry's reciprocal ID.
  * 2. Deterministic title / originalTitle / alias search with strict identity corroboration
  *    (multiple distinct script titles, directors/creators/studios/cast, or TV season episode count).
- * 3. Bounded agent fallback (`search_catalog` / `get_catalog_entry` / `web_search`), code-gated.
+ * 3. Bounded agent fallback (`search_catalog` / `get_catalog_entry` / `search_web`), code-gated.
  */
 async function exploreTmdbExternalId(
   ctx: ExplorationExecutionContext,
