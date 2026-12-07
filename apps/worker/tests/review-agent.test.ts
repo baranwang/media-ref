@@ -1503,6 +1503,43 @@ describe("review agent (#75)", () => {
       .executeTakeFirstOrThrow();
     expect(job.status).toBe("pending");
     expect(job.run_after.getTime()).toBe(T0.getTime() + 60 * 60 * 1000);
+    // It reviewed nothing, so today's slot is given back (#341).
+    const budget = await ctx.testDb.readDb
+      .selectFrom("exploration_daily_budget")
+      .select("review_consumed")
+      .executeTakeFirstOrThrow();
+    expect(budget.review_consumed).toBe(0);
+  });
+
+  test("a gateway that rejects every call does not spend the day's reviews (#341)", async () => {
+    const rejecting: ScriptedModel = () => {
+      throw new Error(
+        'magpie (group/auto) error: 400: {"message":"Grok: Duplicate tool names: web_search","type":"invalid_request_error"}',
+      );
+    };
+    const ctx = track(await setup(rejecting, { dailyBudget: 1 }));
+    const id = await ctx.submit();
+    await ctx.drain();
+    const firstSession = ctx.outbound.modelRequests.length;
+    expect(firstSession).toBeGreaterThan(0);
+
+    // The retry comes due: with the day's only slot given back, it gets a session again.
+    await ctx.testDb.writeDb
+      .updateTable("background_jobs")
+      .set({ run_after: T0 })
+      .where("job_type", "=", "review_agent")
+      .execute();
+    await ctx.drain();
+
+    expect(ctx.outbound.modelRequests.length).toBeGreaterThan(firstSession);
+    expect((await ctx.changeRequest(id)).status).toBe("needs_review");
+    const job = await ctx.testDb.readDb
+      .selectFrom("background_jobs")
+      .select(["status", "error_message"])
+      .where("job_type", "=", "review_agent")
+      .executeTakeFirstOrThrow();
+    expect(job.status).toBe("pending");
+    expect(job.error_message).toContain("Duplicate tool names");
   });
 
   test("a needs_review request without an active review job is queued again by the cron", async () => {

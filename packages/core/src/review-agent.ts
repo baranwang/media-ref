@@ -13,7 +13,9 @@
  *   checked as a correction and, if it holds, approves the request instead of rejecting it.
  * - Code confirms an approval (§3) and a correction (§4); anything it does not confirm, no
  *   conclusion or a spent session is a plain rejection: the demand backs off and exploration tries
- *   again later. A model or catalog outage, or a spent daily budget, retries the job instead.
+ *   again later. A model or catalog outage, or a spent daily budget, retries the job instead; a
+ *   model error that left every request undecided gives its daily slot back. A job that gives up
+ *   leaves its requests `needs_review`, so the sweep queues them again.
  *   The verdict and reasons go into `evidence.reviewAgent`.
  * - People take part by commenting (amendment 2). A comment queues a session that reads every
  *   unanswered comment as a request to verify, not to obey: on a `rejected` request it may approve
@@ -509,6 +511,19 @@ async function claimDailyReview(
     .returning("review_consumed")
     .executeTakeFirst();
   return row !== undefined;
+}
+
+/**
+ * Gives back the slot `claimDailyReview` took, for a session that decided nothing because the model
+ * call failed: a gateway that rejects every call (#341) must not spend the day's reviews on
+ * nothing. Its tokens stay counted, so the shared token cap still bounds the retries.
+ */
+async function releaseDailyReview(db: Db, now: Date): Promise<void> {
+  await db
+    .updateTable("exploration_daily_budget")
+    .set({ review_consumed: sql`greatest(review_consumed - 1, 0)`, updated_at: now })
+    .where("budget_date", "=", formatUtcDate(now))
+    .execute();
 }
 
 function gateConflictCodes(cr: ChangeRequestRecord): string[] {
@@ -1618,8 +1633,10 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
       });
     }
 
-    // An outage says nothing about the requests: review them again later, and reply then.
+    // An outage says nothing about the requests: review them again later, and reply then. It
+    // reviewed nothing either, so it gives today's slot back.
     if (stop.kind === "model_error" && members.every((m) => !m.conclusion)) {
+      await releaseDailyReview(ctx.db, ctx.now);
       return {
         status: "retry",
         runAfter: new Date(ctx.now.getTime() + OUTAGE_RETRY_MS),

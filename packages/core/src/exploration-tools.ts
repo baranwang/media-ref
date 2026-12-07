@@ -18,7 +18,7 @@ import {
 import { fetchBangumiSubjectMetadata } from "./adapters/bangumi.ts";
 import { fetchDoubanFrodo } from "./adapters/douban-api.ts";
 import { PLATFORM_KEYS, idHints, kan360PlaylinkUrl } from "./discovery/candidates.ts";
-import type { ModelToolDefinition, OutboundClient } from "./outbound.ts";
+import type { ModelToolDefinition, OutboundClient, WebToolName } from "./outbound.ts";
 import { parseTmdbNativeId, type TmdbGateway } from "./tmdb.ts";
 import { lastAiredEpisode } from "./season-coverage.ts";
 
@@ -27,7 +27,18 @@ const KAN360_INDEX_API = "https://api.so.360kan.com/index";
 const SEARCH_SOURCES = ["tmdb", "trakt", "douban", "360kan"] as const;
 const LOOKUP_SOURCES = ["tmdb", "trakt", "douban", "bangumi"] as const;
 const UNRESOLVED_LINK_HINT =
-  "No collection ID could be read from this link (WeTV IDs are not Tencent cids). It is a lead, not a sign the platform lacks the title: search the platform by title and year (search_platform, 360kan or web_search) before mark_not_found.";
+  "No collection ID could be read from this link (WeTV IDs are not Tencent cids). It is a lead, not a sign the platform lacks the title: search the platform by title and year (search_platform, 360kan or search_web) before mark_not_found.";
+
+/**
+ * Our web tools as the model sees them, and the magpie search MCP tool each one calls. The names
+ * differ from the MCP's on purpose: providers register their built-in search as `web_search`
+ * (Grok, OpenAI) and fetch as `web_fetch` (Anthropic), and a function tool with the same name as a
+ * built-in fails the whole call with "Duplicate tool names" (#341).
+ */
+const WEB_TOOL_MCP_NAMES = {
+  search_web: "web_search",
+  fetch_web_page: "web_fetch",
+} as const satisfies Record<string, WebToolName>;
 
 export interface ToolContext {
   outbound: OutboundClient;
@@ -147,7 +158,7 @@ export function buildQueryTools(ctx: ToolContext): ModelToolDefinition[] {
   if (ctx.outbound.callWebTool) {
     tools.push(
       {
-        name: "web_search",
+        name: "search_web",
         description:
           "Search the web. Useful for finding platform pages or Douban subjects when other sources fail.",
         parameters: {
@@ -161,7 +172,7 @@ export function buildQueryTools(ctx: ToolContext): ModelToolDefinition[] {
         },
       },
       {
-        name: "web_fetch",
+        name: "fetch_web_page",
         description: "Fetch a web page as text. Long pages come in parts: pass the offset given.",
         parameters: {
           type: "object",
@@ -177,8 +188,8 @@ export function buildQueryTools(ctx: ToolContext): ModelToolDefinition[] {
 const CATALOG_LOOKUP_TOOL_NAMES = new Set([
   "search_catalog",
   "get_catalog_entry",
-  "web_search",
-  "web_fetch",
+  "search_web",
+  "fetch_web_page",
 ]);
 
 /** Subset of query tools focused on identifying a media entry across catalogs and the web. */
@@ -193,8 +204,8 @@ export const QUERY_TOOL_NAMES: ReadonlySet<string> = new Set([
   "get_collection",
   "get_catalog_season",
   "search_platform",
-  "web_search",
-  "web_fetch",
+  "search_web",
+  "fetch_web_page",
 ]);
 
 /** Runs one query tool; failures come back as `{ error }` for the model, never thrown. */
@@ -225,12 +236,12 @@ export async function runQueryTool(
         return await getCatalogSeason(ctx, args.season, args.fromEpisode);
       case "search_platform":
         return await searchPlatform(ctx, str("platform") as Namespace, str("keyword"));
-      case "web_search":
-      case "web_fetch":
+      case "search_web":
+      case "fetch_web_page":
         if (!ctx.outbound.callWebTool) {
           return { error: "UNKNOWN_TOOL" };
         }
-        return { text: await ctx.outbound.callWebTool(name, args) };
+        return { text: await ctx.outbound.callWebTool(WEB_TOOL_MCP_NAMES[name], args) };
       default:
         return { error: "UNKNOWN_TOOL" };
     }
@@ -545,7 +556,7 @@ async function searchDouban(outbound: OutboundClient, query: string): Promise<un
     { kind: "platform" },
   );
   if (response.status !== 200) {
-    throw new Error(`Douban search HTTP ${response.status}; try web_search instead`);
+    throw new Error(`Douban search HTTP ${response.status}; try search_web instead`);
   }
   const items = (JSON.parse(response.body) as { items?: unknown[] }).items;
   return (Array.isArray(items) ? items : []).flatMap((raw) => {

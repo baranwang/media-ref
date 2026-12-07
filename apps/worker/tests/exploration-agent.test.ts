@@ -1174,13 +1174,16 @@ describe("Exploration agent: discover → judge → gate", () => {
     const invokeModel = (request: ModelInvocationRequest): ModelInvocationResponse => {
       const turn = request.messages.filter((m) => m.role === "assistant").length;
       if (turn === 0) {
-        expect(request.tools?.map((t) => t.name)).toEqual(
-          expect.arrayContaining(["web_search", "web_fetch"]),
-        );
+        const names = request.tools?.map((t) => t.name) ?? [];
+        expect(names).toEqual(expect.arrayContaining(["search_web", "fetch_web_page"]));
+        // Providers' built-in tools carry these names; a function tool sharing one is a 400 (#341).
+        expect(names).not.toContain("web_search");
+        expect(names).not.toContain("web_fetch");
+        expect(request.webSearch).toBe(true);
         return {
           content: null,
           toolCalls: [
-            { id: "call_w", name: "web_search", arguments: { query: "咒术回战 腾讯视频" } },
+            { id: "call_w", name: "search_web", arguments: { query: "咒术回战 腾讯视频" } },
           ],
           model: "test-model",
         };
@@ -1370,10 +1373,10 @@ describe("Exploration agent: discover → judge → gate", () => {
 
   test("a slow search cannot eat the wrap-up reserve: it is cut off and the session concludes", async () => {
     const invokeModel = (request: ModelInvocationRequest): ModelInvocationResponse => {
-      if (request.tools?.some((t) => t.name === "web_search")) {
+      if (request.tools?.some((t) => t.name === "search_web")) {
         return {
           content: null,
-          toolCalls: [{ id: "call_w", name: "web_search", arguments: { query: "x" } }],
+          toolCalls: [{ id: "call_w", name: "search_web", arguments: { query: "x" } }],
           model: "test-model",
         };
       }

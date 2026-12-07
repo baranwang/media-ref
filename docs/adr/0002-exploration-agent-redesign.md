@@ -110,7 +110,7 @@ AI Gateway（`AI_GATEWAY_ID`）。同一任务的所有调用带同一个会话�
 - `resolve_link`：平台或豆瓣链接换成命名空间和合集编号；
 - `get_collection`：拉取一个合集和它的正片分集，唯一能把合集放进候选集合的工具；
 - `get_catalog_season`：基准目录的季与集；
-- `web_search`、`web_fetch`：magpie 的搜索 MCP；另外模型自带的搜索也开着（`web_search_options`），
+- `search_web`、`fetch_web_page`：magpie 的搜索 MCP（`web_search`、`web_fetch`；模型看到的名字不同，免得和提供方内置工具重名，见 #341）；另外模型自带的搜索也开着（`web_search_options`），
   一个坏了还有另一个。
 
 搜索结果和网页只是线索，提交前必须用 `get_collection` 拉过。每个任务最多 64 步、5 分钟、
