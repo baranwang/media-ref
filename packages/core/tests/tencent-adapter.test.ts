@@ -1130,6 +1130,27 @@ describe("Tencent Video Tier 1 & Tier 2 adapter (#13)", () => {
       ]);
     });
 
+    test("counts an item the cursor repeats once when deciding it read past the tabs", async () => {
+      // Overlapping cursor pages list six items but only four distinct ones: 5 and 6 are unread.
+      const { result, requested } = await run({
+        ranges: [
+          [1, 2],
+          [3, 4],
+          [5, 6],
+        ],
+        selected: 0,
+        list: [
+          { items: [1, 2, 2], hasNext: true },
+          { items: [2, 3, 4], hasNext: false },
+          { items: [5, 6], hasNext: false },
+        ],
+      });
+      expect(result.status).toBe("found");
+      if (result.status === "found")
+        expect(result.info.featureEpisodes.map((e) => e.title)).toEqual(titles(6));
+      expect(requested).toEqual(["", cursorContext(1), tabContext(1), tabContext(2)]);
+    });
+
     test("stays bounded when the list needs more pages than the limit", async () => {
       const { result, requested } = await run({
         ranges: rangesOf(120, 1),

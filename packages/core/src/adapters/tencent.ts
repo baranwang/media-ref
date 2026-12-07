@@ -732,9 +732,9 @@ export const tencentAdapter: Tier3Adapter<"tencent"> = {
     // Range tabs ("1-30", "31-60", ...) may only jump into the list that a tab's cursor chain
     // walks to its end anyway (传奇故事 mzc00200qmqu2s6: 67 tabs over 2008 items, each page reachable
     // both ways). A range tab is not fetched once a chain from a tab at or before it followed its
-    // cursor, ended, and read at least as many items as the tabs number from there to the last
-    // (#352). A tab's page alone proves nothing: its item count need not match its range.
-    type Chain = { begin: number; read: number; pages: number; ended: boolean };
+    // cursor, ended, and read at least as many distinct items as the tabs number from there to the
+    // last (#352). A tab's page alone proves nothing: its item count need not match its range.
+    type Chain = { begin: number; read: Set<string>; pages: number; ended: boolean };
     type TabGroup = { lastEnd: number; chains: Chain[] };
     type Page = {
       context: string;
@@ -749,7 +749,7 @@ export const tencentAdapter: Tier3Adapter<"tencent"> = {
           chain.ended &&
           chain.pages > 1 &&
           chain.begin <= begin &&
-          chain.read >= group.lastEnd - chain.begin + 1,
+          chain.read.size >= group.lastEnd - chain.begin + 1,
       );
     const pages: Page[] = [];
     for (const mod of episodeModules) {
@@ -772,7 +772,7 @@ export const tencentAdapter: Tier3Adapter<"tencent"> = {
         if (initial) seenContexts.add(tab.pageContext);
         const chain =
           initial && tab.range
-            ? { begin: tab.range.begin, read: 0, pages: 0, ended: false }
+            ? { begin: tab.range.begin, read: new Set<string>(), pages: 0, ended: false }
             : undefined;
         if (chain) group.chains.push(chain);
         pages.push({
@@ -816,7 +816,12 @@ export const tencentAdapter: Tier3Adapter<"tencent"> = {
         const moduleParams = asRecord(module.module_params);
         const next = nextPageContext(moduleParams, context);
         if (chain) {
-          chain.read += items.length;
+          // Distinct vids only: overlapping cursor pages must not count an item twice, and an item
+          // without a vid cannot be told apart, so it counts for nothing.
+          for (const params of items) {
+            const vid = nonEmptyString(params.vid);
+            if (vid) chain.read.add(vid);
+          }
           chain.pages++;
           chain.ended = !isTruthyRpcFlag(moduleParams?.has_next);
         }
@@ -836,7 +841,7 @@ export const tencentAdapter: Tier3Adapter<"tencent"> = {
       // A chain is counted only while one module carries the list; otherwise no tab is skipped.
       let pageChain = modules.length === 1 ? chain : undefined;
       if (modules.length === 1 && range && group) {
-        pageChain = { begin: range.begin, read: 0, pages: 0, ended: false };
+        pageChain = { begin: range.begin, read: new Set<string>(), pages: 0, ended: false };
         group.chains.push(pageChain);
       }
       for (const mod of modules.reverse()) {
