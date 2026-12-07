@@ -467,6 +467,38 @@ function nextPageContext(params: Record<string, unknown> | null, current: string
   return next && next !== current ? next : nonEmptyString(params?.page_context);
 }
 
+/**
+ * The page an episode-list context asks for, when it says so: a range tab names it by
+ * `page_num=N`, the list's cursor by `list_page_context=page_context:pg=N;`, both counted from 0
+ * over the same list (传奇故事 mzc00200qmqu2s6: `page_num=1` and `pg=1` return the same 30 items).
+ * Contexts that name no page, or filter or reorder the list, get no key and are never merged.
+ */
+function episodePageKey(context: string): string | null {
+  const params = new URLSearchParams(context);
+  // A name given twice could mean either value: such a context gets no key.
+  const one = (name: string) => {
+    const values = params.getAll(name);
+    return values.length > 1 ? undefined : (values[0] ?? null);
+  };
+  const tabIndex = one("page_num");
+  const cursor = one("list_page_context");
+  const index =
+    cursor === null
+      ? tabIndex
+      : tabIndex === null && cursor !== undefined
+        ? (/^page_context:pg=(\d+);$/.exec(cursor)?.[1] ?? null)
+        : null;
+  const cid = one("cid");
+  const size = one("page_size");
+  if (!index || !/^\d+$/.test(index) || !cid || !size) return null;
+  // Only the whole list in its own order: a filter, sort or sub-list pages it differently.
+  const filters = ["lid", "order", "sub_chapter_name", "filter_rule_id"].map(one);
+  if (filters.some((value) => value !== null && value !== "")) return null;
+  const list = ["id_type", "chapter_name", "tab_type", "year"].map(one);
+  if (list.includes(undefined)) return null;
+  return JSON.stringify([cid, size, ...list.map((value) => value ?? ""), Number(index)]);
+}
+
 function resolveInitialTabIndex(
   tabs: readonly ParsedEpisodeTab[],
   initialRawItemCount: number,
@@ -713,6 +745,16 @@ export const tencentAdapter: Tier3Adapter<"tencent"> = {
     let filmReadingUnclassified = 0;
     const seenContexts = new Set<string>([""]);
     const tabContexts = new Set<string>();
+    // A range tab and the list's cursor can name one page by two contexts; read each page once, or
+    // a long list is read twice over and runs past the page limit (传奇故事 mzc00200qmqu2s6, #352).
+    const seenPages = new Set<string>();
+    const markPageRead = (context: string) => {
+      const key = episodePageKey(context);
+      if (key === null) return false;
+      if (seenPages.has(key)) return true;
+      seenPages.add(key);
+      return false;
+    };
     type Page = { context: string; module?: Record<string, unknown> };
     const pages: Page[] = [];
     for (const mod of episodeModules) {
@@ -728,7 +770,10 @@ export const tencentAdapter: Tier3Adapter<"tencent"> = {
         tabContexts.add(tab.pageContext);
         const initial =
           index === selected && (count > 0 || nextPageContext(params, tab.pageContext));
-        if (initial) seenContexts.add(tab.pageContext);
+        if (initial) {
+          seenContexts.add(tab.pageContext);
+          markPageRead(tab.pageContext);
+        }
         pages.push({ context: tab.pageContext, ...(initial ? { module: mod } : {}) });
       }
     }
@@ -767,9 +812,10 @@ export const tencentAdapter: Tier3Adapter<"tencent"> = {
         continue;
       }
       if (seenContexts.has(context)) continue;
+      seenContexts.add(context);
+      if (markPageRead(context)) continue;
       if (fetchedPages >= MAX_EPISODE_TAB_PAGES)
         return { status: "transient_error", reason: "episode_page_limit" };
-      seenContexts.add(context);
       fetchedPages++;
       const page = await postPageData(outbound, buildEpisodeListPageParams(cid, context));
       if (!page.ok) return { status: "transient_error", reason: page.transientReason };

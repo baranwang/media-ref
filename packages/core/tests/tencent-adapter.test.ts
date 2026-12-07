@@ -951,6 +951,265 @@ describe("Tencent Video Tier 1 & Tier 2 adapter (#13)", () => {
     expect(result.info.featureEpisodes[30]?.title).toBe("31");
   });
 
+  describe("range tabs over a list its cursor also walks (传奇故事 mzc00200qmqu2s6, #352)", () => {
+    // Live shape: every tab ("1-30" … "1981-2008") jumps to a page by page_num, while each page's
+    // module also carries has_next and a next_page_context (list_page_context pg=N) to the next one;
+    // page_num=N and pg=N return the same items.
+    const tabContext = (page: number) =>
+      `lid=&cid=mzc00200qmqu2s6&page_num=${page}&page_size=30&id_type=1&req_type=6&req_from=web_vsite&req_from_second_type=&detail_page_type=1&year=&tab_type=&chapter_name=&is_nocopyright=false`;
+    const cursorContext = (page: number, extra = "") =>
+      `chapter_name=&cid=mzc00200qmqu2s6&detail_page_type=1&filter_rule_id=&id_type=1&is_nocopyright=false&is_skp_style=false&lid=&list_page_context=page_context%3Apg%3D${page}%3B&order=&page_size=30&req_from=web_vsite&req_type=0&sub_chapter_name=&tab_type=&year=${extra}`;
+    type ListPage = { items: number[]; hasNext: boolean };
+    const tabsOf = (ranges: Array<[number, number]>, selected: number) =>
+      JSON.stringify(
+        ranges.map(([begin, end], page) => ({
+          begin,
+          end,
+          selected: page === selected,
+          page_context: tabContext(page),
+          has_next: false,
+          next_page_context: false,
+          begin_text: String(begin),
+          end_text: String(end),
+        })),
+      );
+    const run = async (options: {
+      ranges: Array<[number, number]>;
+      selected: number;
+      list: ListPage[];
+      /** Pages a cursor reaches; tabs reach every page. */
+      cursorPages?: number;
+      /** Appended to the cursor's contexts, to set it apart from the tabs' list. */
+      cursorExtra?: string;
+    }) => {
+      const { ranges, selected, list, cursorExtra } = options;
+      const cursorPages = options.cursorPages ?? list.length;
+      const tabs = tabsOf(ranges, selected);
+      const payload = (page: number) => {
+        const { items, hasNext } = list[page]!;
+        const next = hasNext && page + 1 < cursorPages ? cursorContext(page + 1, cursorExtra) : "";
+        return {
+          ret: 0,
+          data: {
+            module_list_datas: [
+              {
+                module_datas: [
+                  {
+                    module_params: {
+                      tabs,
+                      has_next: next ? "true" : "false",
+                      next_page_context: next,
+                      page_context: next,
+                      sub_title: `会员看全集/更新至${ranges.at(-1)![1]}集`,
+                    },
+                    item_data_lists: {
+                      item_datas: items.map((n) => ({
+                        item_id: `v${n}`,
+                        item_params: {
+                          vid: `v${n}`,
+                          cid: "mzc00200qmqu2s6",
+                          title: String(n),
+                          c_title_output: String(n),
+                          play_title: `故事${n}`,
+                          is_trailer: "0",
+                          duration: "1449",
+                          publish_date: "2018-02-27 00:00:00",
+                        },
+                      })),
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        };
+      };
+      const requested: string[] = [];
+      const outbound = createFakeOutboundClient({
+        fetchExternal(request) {
+          const { page_params: params } = JSON.parse(request.body!);
+          if (params.page_id === "detail_page_introduction")
+            return jsonResponse(
+              request.url,
+              makeIntroPayload({ title: "传奇故事", year: "2018", type: "2" }),
+            );
+          const ctx: string = params.page_context;
+          requested.push(ctx);
+          if (ctx === "") return jsonResponse(request.url, payload(selected));
+          const tab = /page_num=(\d+)/.exec(ctx);
+          const cursor = /pg%3D(\d+)/.exec(ctx);
+          const page = Number(tab?.[1] ?? cursor?.[1]);
+          if (!list[page]) throw new Error(`Unexpected page_context: ${ctx}`);
+          return jsonResponse(request.url, payload(page));
+        },
+      });
+      const result = await tencentAdapter.fetchCollection("mzc00200qmqu2s6", outbound);
+      return { result, requested };
+    };
+    const pagesOf = (count: number, size: number) =>
+      Array.from({ length: count }, (_, page) => ({
+        items: Array.from({ length: size }, (_, i) => page * size + i + 1),
+        hasNext: page + 1 < count,
+      }));
+    const rangesOf = (count: number, size: number) =>
+      Array.from({ length: count }, (_, page): [number, number] => [
+        page * size + 1,
+        (page + 1) * size,
+      ]);
+    const titles = (count: number) => Array.from({ length: count }, (_, i) => String(i + 1));
+
+    test("follows the cursor to the end once and fetches no tab whose page it already read", async () => {
+      // 60 pages: reading each by both its tab and the cursor took 118 fetches, past the page limit.
+      const { result, requested } = await run({
+        ranges: rangesOf(60, 2),
+        selected: 0,
+        list: pagesOf(60, 2),
+      });
+      expect(result.status).toBe("found");
+      if (result.status !== "found") return;
+      expect(result.info.featureEpisodeCount).toBe(120);
+      expect(result.info.featureEpisodes.map((e) => e.title)).toEqual(titles(120));
+      expect(requested).toEqual([
+        "",
+        ...Array.from({ length: 59 }, (_, i) => cursorContext(i + 1)),
+      ]);
+    });
+
+    test("reads earlier tabs when the newest is selected, and no page twice", async () => {
+      const { result, requested } = await run({
+        ranges: rangesOf(60, 2),
+        selected: 59,
+        list: pagesOf(60, 2),
+      });
+      expect(result.status).toBe("found");
+      if (result.status !== "found") return;
+      expect(result.info.featureEpisodeCount).toBe(120);
+      expect(result.info.featureEpisodes.map((e) => e.title)).toEqual(titles(120));
+      // The cursor stops short of pg=59: the opening page was that page.
+      expect(requested).toEqual([
+        "",
+        tabContext(0),
+        ...Array.from({ length: 58 }, (_, i) => cursorContext(i + 1)),
+      ]);
+    });
+
+    test("still fetches every tab when no cursor goes past its own page", async () => {
+      // 爱情保卫战 mzc00200ilydv1a: tabs without a cursor; a "631-660" page lists 44 items.
+      const list: ListPage[] = [
+        { items: [1, 2], hasNext: false },
+        { items: [3, 4, 5, 6, 7], hasNext: false },
+        { items: [8, 9], hasNext: false },
+      ];
+      const { result, requested } = await run({
+        ranges: [
+          [1, 2],
+          [3, 4],
+          [5, 6],
+        ],
+        selected: 0,
+        list,
+      });
+      expect(result.status).toBe("found");
+      if (result.status === "found")
+        expect(result.info.featureEpisodes.map((e) => e.title)).toEqual(titles(9));
+      expect(requested).toEqual(["", tabContext(1), tabContext(2)]);
+    });
+
+    test("still fetches the later tabs when the cursor ends short of the last tab", async () => {
+      const { result, requested } = await run({
+        ranges: rangesOf(4, 2),
+        selected: 0,
+        list: pagesOf(4, 2),
+        cursorPages: 2,
+      });
+      expect(result.status).toBe("found");
+      if (result.status === "found")
+        expect(result.info.featureEpisodes.map((e) => e.title)).toEqual(titles(8));
+      expect(requested).toEqual(["", cursorContext(1), tabContext(2), tabContext(3)]);
+    });
+
+    test("fetches every tab whose page the cursor did not read, however many items it listed", async () => {
+      // Pages longer than their tab's range: [1,2,7,8] then [3,4] list as many items as the three
+      // tabs number, but the "5-6" tab's page was never read.
+      const { result, requested } = await run({
+        ranges: [
+          [1, 2],
+          [3, 4],
+          [5, 6],
+        ],
+        selected: 0,
+        list: [
+          { items: [1, 2, 7, 8], hasNext: true },
+          { items: [3, 4], hasNext: false },
+          { items: [5, 6], hasNext: false },
+        ],
+      });
+      expect(result.status).toBe("found");
+      if (result.status === "found")
+        expect(result.info.featureEpisodes.map((e) => e.title)).toEqual([
+          "1",
+          "2",
+          "7",
+          "8",
+          "3",
+          "4",
+          "5",
+          "6",
+        ]);
+      expect(requested).toEqual(["", cursorContext(1), tabContext(2)]);
+    });
+
+    test("does not merge a cursor over a reordered list with the tabs' pages", async () => {
+      const { result, requested } = await run({
+        ranges: rangesOf(3, 2),
+        selected: 0,
+        list: pagesOf(3, 2),
+        cursorExtra: "&order=desc",
+      });
+      expect(result.status).toBe("found");
+      if (result.status === "found")
+        expect(result.info.featureEpisodes.map((e) => e.title)).toEqual(titles(6));
+      expect(requested).toEqual([
+        "",
+        cursorContext(1, "&order=desc"),
+        cursorContext(2, "&order=desc"),
+        tabContext(1),
+        tabContext(2),
+      ]);
+    });
+
+    test("reads each page once when overlapping cursor pages repeat items", async () => {
+      // Overlapping cursor pages list six items but only four distinct ones: 5 and 6 are unread.
+      const { result, requested } = await run({
+        ranges: [
+          [1, 2],
+          [3, 4],
+          [5, 6],
+        ],
+        selected: 0,
+        list: [
+          { items: [1, 2, 2], hasNext: true },
+          { items: [2, 3, 4], hasNext: false },
+          { items: [5, 6], hasNext: false },
+        ],
+      });
+      expect(result.status).toBe("found");
+      if (result.status === "found")
+        expect(result.info.featureEpisodes.map((e) => e.title)).toEqual(titles(6));
+      expect(requested).toEqual(["", cursorContext(1), tabContext(2)]);
+    });
+
+    test("stays bounded when the list needs more pages than the limit", async () => {
+      const { result, requested } = await run({
+        ranges: rangesOf(120, 1),
+        selected: 0,
+        list: pagesOf(120, 1),
+      });
+      expect(result).toEqual({ status: "transient_error", reason: "episode_page_limit" });
+      expect(requested).toHaveLength(101);
+    });
+  });
+
   test("keeps a film's feature when its title holds an extra marker, but still drops its extras", async () => {
     // Shape of the live 5sslpewzb2i67ac (幕后玩家, 2018) episode list, plus two extras.
     const outbound = createFakeOutboundClient({
