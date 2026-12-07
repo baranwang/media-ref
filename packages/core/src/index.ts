@@ -406,6 +406,7 @@ export {
   areMediaSnapshotsCompatibleForAutoMerge,
   catalogEntrySeasonInTarget,
   doesCatalogTargetMatchMediaSnapshot,
+  holdsCatalogEntryInParts,
   isSplitEpisodeCount,
   namedSeasonCountMismatch,
   parseMediaSeasonsJson,

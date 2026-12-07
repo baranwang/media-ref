@@ -246,6 +246,13 @@ interface SeasonPlacementSide {
   seasons: readonly SeasonSnapshot[];
   /** The source's title: a season it names (「第二季」) is needed to place split parts. */
   title?: string | null;
+  /**
+   * The target's: whether it already holds one of the show's catalog entries mapped whole onto a
+   * season split into parts (`holdsCatalogEntryInParts`, #338). The show then counts in parts, so
+   * an entry naming no season may take its year's only season split into parts at any count
+   * `isSplitEpisodeCount` accepts, not only at a multiple of its own.
+   */
+  countsInParts?: boolean;
 }
 
 const SMALL_NUMERAL_REGEX = /^([一二三四五六七八九])?(十)?([一二三四五六七八九])?$/u;
@@ -370,11 +377,40 @@ const MIN_SPLIT_ENTRY_EPISODES = 4;
 /**
  * Whether a TMDB season's episode count is a catalog entry's count with each episode split into
  * parts: 「一年一度喜剧大赛 第二季」 lists 12 期 on Douban and 23 上/下 parts on TMDB (#225). That is
- * an integer multiple of the entry's count, or about twice it (±1, for one episode left whole).
+ * an integer multiple of the entry's count, or anything from about twice it (less one, for one
+ * episode left whole) to three times it: Tencent splits each 期 into 上/中/下, some into two parts
+ * and some into three (「脱口秀和Ta的朋友们 第二季」, 12 期 on Douban, 26 parts on TMDB, #338). A
+ * count short of twice the entry's is not split: 「黑色五叶草 第二季」's 24 集 are not TMDB's 26 (#312).
  */
 export function isSplitEpisodeCount(entryCount: number, tmdbCount: number): boolean {
   if (entryCount < MIN_SPLIT_ENTRY_EPISODES || tmdbCount <= entryCount) return false;
-  return tmdbCount % entryCount === 0 || Math.abs(tmdbCount - 2 * entryCount) <= 1;
+  return (
+    tmdbCount % entryCount === 0 || (tmdbCount >= 2 * entryCount - 1 && tmdbCount <= 3 * entryCount)
+  );
+}
+
+/**
+ * Whether media holds one of its show's catalog entries mapped whole, non-linear, onto a season of
+ * its own baseline: the mapping a `split_episodes` placement writes (#225, #338). Its show is then
+ * known to count each of the entry's episodes in parts.
+ */
+export function holdsCatalogEntryInParts(
+  associations: readonly { namespace: string; segments: readonly NormalizedSegment[] }[],
+  baseline: BaselineSource | null,
+): boolean {
+  return associations.some(
+    (a) =>
+      isCatalogNamespace(a.namespace) &&
+      a.segments.some(
+        (s) =>
+          s.baseline === baseline &&
+          s.season > 0 &&
+          s.nonLinear === true &&
+          s.needsReview !== true &&
+          s.episodeStart === 1 &&
+          s.targetEpisodeStart === 1,
+      ),
+  );
 }
 
 /**
@@ -423,7 +459,9 @@ function catalogEntryOwnSeason(
  * - failing that, the same-year regular season the entry's title names, when its count is the
  *   entry's episodes split into parts (「一年一度喜剧大赛 第二季」, 12 期 on Douban, 23 上/下 on
  *   TMDB → S2), or, when the title names no season, the year's only regular season at an exact
- *   multiple of its count (「地球超新鲜」, 10 期 → TMDB S1's 20 上/下, #279). Its positions no
+ *   multiple of its count (「地球超新鲜」, 10 期 → TMDB S1's 20 上/下, #279), or at any split count
+ *   when the target already holds another of the show's entries in parts (「脱口秀和Ta的朋友们」,
+ *   10 期 → TMDB S1's 21 上/中/下, #338). Its positions no
  *   longer line up one to one, so the entry covers that whole season without positions;
  * - failing that, the same-year regular season the entry's title names, when TMDB counts one
  *   episode more there (「万物生灵 第二季」, 6 集 → TMDB S2's 7, the last a Christmas special,
@@ -450,7 +488,7 @@ export function placeCatalogEntrySeason(
   if (sameYear.length === 1 && sameYear[0]!.episodeCount < only.episodeCount)
     return { season: sameYear[0]!.season, rule: "airing_same_year" };
   const named = titleSeasonNumber(source.title);
-  const split = splitSeasonForEntry(only, sameYear, named);
+  const split = splitSeasonForEntry(only, sameYear, named, target.countsInParts === true);
   if (split)
     return { season: split.season, rule: "split_episodes", entryEpisodes: only.episodeCount };
   const trailing = sameYear.find(
@@ -477,12 +515,16 @@ export function placeCatalogEntrySeason(
  * naming no season lands only on the year's one regular season, at an exact multiple of its count:
  * 「地球超新鲜」 (2025, 10 期) is TMDB S1 (2025, 20 上/下). About twice is not enough there: TMDB
  * may have folded two cours into one season (「咒术回战」, 24 on Douban, 47 in TMDB S1 2020). Nor is
- * a year with several regular seasons, which the count alone can't tell apart.
+ * a year with several regular seasons, which the count alone can't tell apart. Only a target that
+ * already holds another of the show's entries in parts (`countsInParts`) says the show is counted
+ * in parts, not in cours: 「脱口秀和Ta的朋友们」 (2024, 10 期) is TMDB S1 (2024, 21 上/中/下) beside
+ * 「第三季」's 10 期 on S3's 22 parts (#338).
  */
 function splitSeasonForEntry(
   entry: SeasonSnapshot,
   sameYear: readonly SeasonSnapshot[],
   named: number | null,
+  countsInParts: boolean,
 ): SeasonSnapshot | null {
   if (named !== null)
     return (
@@ -493,7 +535,7 @@ function splitSeasonForEntry(
   const sole = sameYear.length === 1 ? sameYear[0]! : null;
   return sole &&
     isSplitEpisodeCount(entry.episodeCount, sole.episodeCount) &&
-    sole.episodeCount % entry.episodeCount === 0
+    (countsInParts || sole.episodeCount % entry.episodeCount === 0)
     ? sole
     : null;
 }
@@ -614,9 +656,19 @@ export function placeCatalogEntrySeasonWithTmdb(
   const later = onTmdb && onTmdb.season > 1 ? onTmdb : null;
   if (own && !later) return { ...none, placement: own };
   const targetPlacement = extended ? later : onTmdb;
+  // On TMDB's seasons the target counts in parts when its own entry moves there split (#338), or
+  // when its seasons are TMDB's and it already held an entry in parts.
+  const onTmdbTarget = {
+    ...target,
+    countsInParts: targetPlacement
+      ? targetPlacement.rule === "split_episodes"
+      : extended && target.countsInParts === true,
+  };
   const placement =
-    placeCatalogEntrySeason(source, { ...target, seasons: tmdbSeasons }) ??
-    (targetPlacement ? placeBesideTargetEntry(source, target, tmdbSeasons, targetPlacement) : null);
+    placeCatalogEntrySeason(source, { ...onTmdbTarget, seasons: tmdbSeasons }) ??
+    (targetPlacement
+      ? placeBesideTargetEntry(source, onTmdbTarget, tmdbSeasons, targetPlacement)
+      : null);
   if (!placement) return none;
   if (extended || targetPlacement) return { placement, seasons: tmdbSeasons, targetPlacement };
   return placement.rule === "same_year_and_count" || placement.rule === "split_episodes"
@@ -1567,7 +1619,7 @@ export async function verifyAutoMergeEligibilityInTx(
     // mergeMediaInTx applies the same rebase, so the checks below see the positions it will write.
     const placed = placeCatalogEntrySeasonWithTmdb(
       picked.source,
-      target,
+      { ...target, countsInParts: holdsCatalogEntryInParts(target.associations, target.baseline) },
       heldTmdbSeasons(target.externalIds, input.targetTmdbSeasons),
     );
     placement = placed.placement;

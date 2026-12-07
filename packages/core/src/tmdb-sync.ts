@@ -31,6 +31,7 @@ import {
   boundedTargetCatalogEntryEnd,
   boundsOpenEndAtEntryCount,
   heldTmdbSeasons,
+  holdsCatalogEntryInParts,
   parseMediaSeasonsJson,
   placeCatalogEntrySeasonWithTmdb,
   preferSourceAssociation,
@@ -2532,10 +2533,46 @@ export async function mergeMediaInTx(
     seasons: seasonsOf(source.id),
     title: source.title,
   };
+  // The target's catalog entries already in parts tell the eligibility check's placement (#338).
+  const targetEntrySegments = await trx
+    .selectFrom("segments")
+    .innerJoin("associations", "associations.id", "segments.association_id")
+    .select([
+      "associations.namespace",
+      "segments.season",
+      "segments.episode_start",
+      "segments.episode_end",
+      "segments.target_episode_start",
+      "segments.baseline",
+      "segments.non_linear",
+      "segments.needs_review",
+    ])
+    .where("associations.media_id", "=", canonicalTarget.id)
+    .where("associations.is_external_id", "=", false)
+    .where("associations.status", "in", ["confirmed", "seed_unconfirmed"])
+    .where("segments.non_linear", "=", true)
+    .execute();
   const targetSide = {
     baseline: canonicalTarget.baseline,
     seasons: seasonsOf(canonicalTarget.id),
     title: canonicalTarget.title,
+    countsInParts: holdsCatalogEntryInParts(
+      targetEntrySegments.map((row) => ({
+        namespace: row.namespace,
+        segments: [
+          {
+            season: row.season,
+            episodeStart: row.episode_start,
+            episodeEnd: row.episode_end,
+            targetEpisodeStart: row.target_episode_start,
+            baseline: row.baseline,
+            nonLinear: Boolean(row.non_linear),
+            needsReview: Boolean(row.needs_review),
+          },
+        ],
+      })),
+      canonicalTarget.baseline,
+    ),
   };
   let placement: CatalogEntrySeasonPlacement | null;
   // TMDB's seasons, when the placement needs the ones the target doesn't list yet (#262).
