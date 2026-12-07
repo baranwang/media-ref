@@ -1050,7 +1050,7 @@ function createJobRun(
 ): JobRun {
   const seasonEpisodes: Record<number, readonly SeasonEpisode[]> = { ...catalog.seasonEpisodes };
   if (airing && airing.aired !== null) seasonEpisodes[airing.season] = airing.episodes;
-  const evidence = { ...catalog, seasonEpisodes };
+  const evidence = { ...catalog, seasonEpisodes, checkedAt: ctx.now.toISOString() };
   // As the evidence job marks it: only an empty collection needs the not-yet-premiered allowance.
   const gateEvidence = (info: CollectionInfo) =>
     airing?.aired === 0 && info.featureEpisodeCount === 0

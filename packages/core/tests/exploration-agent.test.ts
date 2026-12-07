@@ -17,6 +17,7 @@ import { createFakeOutboundClient } from "../src/outbound.ts";
 import doubanWholeSeasons from "./fixtures/variety/douban-whole-seasons.json" with { type: "json" };
 import doubanBaselineTmdbSeasons from "./fixtures/variety/douban-baseline-tmdb-seasons.json" with { type: "json" };
 import splitPartTmdbSeasons from "./fixtures/variety/split-part-tmdb-seasons.json" with { type: "json" };
+import placeholderTailTmdbSeason from "./fixtures/variety/placeholder-tail-tmdb-season.json" with { type: "json" };
 
 const collection = (episodes: number): CollectionInfo => ({
   namespace: "bilibili",
@@ -1660,6 +1661,136 @@ describe("season coverage of installments split into numbered parts (#315)", () 
       )?.code ?? null;
     expect(check(listed.slice(0, 4))).toBe("season_finale_unverified");
     expect(check(listed)).toBeNull();
+  });
+});
+
+// #345: TMDB lists 王牌对王牌 S7 with 27 episodes, but only 1..12 aired (2022-02-25 .. 05-14); 13..27
+// are placeholders (第 N 集, no date). iQIYI's collection splits each of 第1期..第12期 into (一)(二).
+// The season and collection are a6a247b3's, as TMDB and iQIYI list them.
+describe("season coverage past TMDB's trailing placeholder episodes (#345)", () => {
+  const sample = placeholderTailTmdbSeason["iqiyi:4722049533329101"];
+  type CatalogRow = [number, string | null, string | null];
+  const sampleCatalog = sample.catalogEpisodes as CatalogRow[];
+  const shiftYear = (date: string | null, years: number) =>
+    date?.replace(/^\d{4}/u, (year) => String(Number(year) + years)) ?? null;
+  const infoOf = ({
+    keep = (_label: string): boolean => true,
+    title = sample.title,
+    years = 0,
+  } = {}): CollectionInfo => {
+    const episodes = sample.episodes
+      .filter(([label]) => keep(label!))
+      .map(([label, longTitle, airDate], i) => ({
+        index: i + 1,
+        title: label!,
+        longTitle: longTitle!,
+        airDate: shiftYear(airDate!, years)!,
+      }));
+    return {
+      namespace: "iqiyi",
+      canonicalId: "4722049533329101",
+      title,
+      year: sample.year + years,
+      mediaType: "tv",
+      featureEpisodeCount: episodes.length,
+      featureEpisodes: episodes,
+    };
+  };
+  const wholeSeason = (episodeEnd: number | null = null): SegmentInput[] => [
+    {
+      season: sample.season,
+      episodeStart: 1,
+      episodeEnd,
+      targetEpisodeStart: 1,
+      baseline: "tmdb",
+      nonLinear: true,
+    },
+  ];
+  const coverage = (
+    info: CollectionInfo,
+    segments: SegmentInput[],
+    {
+      checkedAt = "2026-12-02T06:10:00Z" as string | null,
+      laterSeasons = [{ season: 8, airYear: 2023, episodeCount: 41 }],
+      catalogEpisodes = sampleCatalog,
+    } = {},
+  ) =>
+    seasonCoverageConflict(
+      {
+        namespace: "tmdb",
+        canonicalId: sample.tmdb.slice("tmdb:".length),
+        title: sample.media,
+        year: 2016,
+        mediaType: "tv",
+        externalIds: {},
+        seasons: [
+          { season: sample.season, episodeCount: catalogEpisodes.length, airYear: sample.airYear },
+          ...laterSeasons,
+        ],
+        seasonEpisodes: {
+          [sample.season]: catalogEpisodes.map(([episode, title, airDate]) => ({
+            episode,
+            title,
+            airDate,
+          })),
+        },
+        reviewedSeasons: [sample.season],
+        ...(checkedAt ? { checkedAt } : {}),
+      },
+      info,
+      segments,
+    )?.code ?? null;
+  const period = (label: string) => Number(label.match(/^第(\d+)期/u)?.[1]);
+
+  test("the whole season reaches its last broadcast, not the placeholders after it", () => {
+    expect(sampleCatalog).toHaveLength(27);
+    expect(sampleCatalog[12]).toEqual([13, "第 13 集", null]);
+    expect(coverage(infoOf(), wholeSeason())).toBeNull();
+    expect(coverage(infoOf(), wholeSeason(27))).toBeNull();
+  });
+
+  test("a season finished less than a year ago counts once the next season has premiered", () => {
+    // Checked 2023-03: S7's finale is ten months old, and S8 premiered in 2022 (an earlier year).
+    const checkedAt = "2023-03-01T00:00:00Z";
+    const next2022 = [{ season: 8, airYear: 2022, episodeCount: 41 }];
+    expect(coverage(infoOf(), wholeSeason(), { checkedAt, laterSeasons: next2022 })).toBeNull();
+    // S8 listed for this year may not have premiered yet: the placeholders may still be to come.
+    expect(coverage(infoOf(), wholeSeason(), { checkedAt })).toBe("season_finale_unverified");
+  });
+
+  test("without knowing when it was checked, the placeholders count", () => {
+    expect(coverage(infoOf(), wholeSeason(), { checkedAt: null })).toBe("season_finale_unverified");
+  });
+
+  test("a collection missing a dated installment before the placeholders is not the season", () => {
+    // Through 第11期 only.
+    const info = infoOf({ keep: (label) => period(label) <= 11 });
+    expect(coverage(info, wholeSeason())).toBe("season_finale_unverified");
+    // 第12期 with only part (一).
+    const cut = infoOf({ keep: (label) => label !== "第12期(二)" });
+    expect(coverage(cut, wholeSeason())).toBe("season_finale_unverified");
+  });
+
+  test("a season still airing keeps its placeholders as episodes to come", () => {
+    // Checked a week after 第12期 with no later season: 13..27 may still air.
+    expect(
+      coverage(infoOf(), wholeSeason(), { checkedAt: "2022-05-21T00:00:00Z", laterSeasons: [] }),
+    ).toBe("season_finale_unverified");
+  });
+
+  test("an undated episode with a name of its own is not a placeholder", () => {
+    const catalogEpisodes = sampleCatalog.map(([episode, title, airDate]): CatalogRow =>
+      episode === 27 ? [episode, "年度收官特辑", airDate] : [episode, title, airDate],
+    );
+    expect(coverage(infoOf(), wholeSeason(), { catalogEpisodes })).toBe("season_finale_unverified");
+  });
+
+  test("another season's collection or an extra cut is not this season", () => {
+    // The same twelve installments premiering a year earlier: another season.
+    expect(coverage(infoOf({ years: -1 }), wholeSeason())).toBe("season_finale_unverified");
+    expect(coverage(infoOf({ title: "王牌对王牌第7季 纯享版" }), wholeSeason())).toBe(
+      "season_finale_unverified",
+    );
   });
 });
 

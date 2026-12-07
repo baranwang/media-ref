@@ -2258,6 +2258,7 @@ export function createSeedEvidenceCheckJobHandler(
           createTmdbGateway(ctx.outbound, options.catalogConfig?.tmdb ?? options.tmdbConfig),
         catalogEvidence,
         [{ namespace: assoc.namespace, segments }],
+        ctx.now,
       ),
       collection: collectionResult.info,
       segments,

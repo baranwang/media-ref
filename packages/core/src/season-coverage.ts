@@ -119,11 +119,15 @@ export function seasonCoverageScopes(
   return scopes;
 }
 
-/** Fetch a season once for all submitted and competing mappings; outages must not turn into proof. */
+/**
+ * Fetch a season once for all submitted and competing mappings; outages must not turn into proof.
+ * `now` dates the episodes, so a season finished by then may leave out TMDB's placeholders (#345).
+ */
 export async function fetchSegmentEpisodeEvidence(
   gateway: TmdbGateway,
   catalog: CatalogEvidence,
   mappings: readonly { namespace: Namespace; segments: readonly SegmentInput[] }[],
+  now: Date,
 ): Promise<CatalogEvidence> {
   const tmdbId = catalog.namespace === "tmdb" && catalog.canonicalId.match(/^tv:(\d+)$/)?.[1];
   if (!tmdbId) return catalog;
@@ -147,7 +151,7 @@ export async function fetchSegmentEpisodeEvidence(
       // Without an episode-specific air year, use the season premiere year.
     }
   }
-  return { ...catalog, seasonEpisodes };
+  return { ...catalog, seasonEpisodes, checkedAt: now.toISOString() };
 }
 
 /**
@@ -586,12 +590,52 @@ function airsWithCollection(info: CollectionInfo, scope: CoverageScope, date: st
   return dates.some((d) => Math.abs(Date.parse(d) - at) <= SAME_BROADCAST_DAYS * 86_400_000);
 }
 
+/** A season whose last dated broadcast is this old has finished: nothing more is coming. */
+const FINISHED_SEASON_DAYS = 365;
+
+/** An episode TMDB lists with nothing but its number: no air date, no name beyond 第 N 集 / Episode N. */
+function isPlaceholderEpisode(ep: SeasonEpisode): boolean {
+  if (ep.airDate !== null) return false;
+  const title = (ep.title ?? "").normalize("NFKC").trim();
+  return title === "" || /^(?:第\s*\d+\s*集|(?:episode|ep?)\s*\.?\s*\d+)$/iu.test(title);
+}
+
+/**
+ * The season's episodes without the placeholders TMDB lists after its last broadcast, when the
+ * season had finished by `catalog.checkedAt`: its last dated episode aired at least a year before,
+ * or a later season premiered in an earlier year (#345). The list must be the whole season, 1..count,
+ * and end in such placeholders after a dated episode, which becomes the finale. Otherwise null: the
+ * count stands, as for a season still airing whose placeholders are episodes to come.
+ */
+function withoutTrailingPlaceholders(
+  catalog: CatalogEvidence,
+  season: number,
+  count: number,
+  episodes: readonly SeasonEpisode[],
+): SeasonEpisode[] | null {
+  const checkedAt = catalog.checkedAt ? Date.parse(catalog.checkedAt) : NaN;
+  if (Number.isNaN(checkedAt) || count <= 0 || episodes.length !== count) return null;
+  const sorted = episodes.toSorted((a, b) => a.episode - b.episode);
+  if (sorted.some((ep, i) => ep.episode !== i + 1)) return null;
+  let end = count;
+  while (end > 0 && isPlaceholderEpisode(sorted[end - 1]!)) end--;
+  const finale = sorted[end - 1];
+  if (end === count || !finale?.airDate) return null;
+  const finishedLongAgo =
+    Date.parse(finale.airDate.slice(0, 10)) <= checkedAt - FINISHED_SEASON_DAYS * 86_400_000;
+  const checkedYear = new Date(checkedAt).getUTCFullYear();
+  const nextSeasonAired =
+    season > 0 &&
+    catalog.seasons.some((s) => s.season > season && s.airYear !== null && s.airYear < checkedYear);
+  return finishedLongAgo || nextSeasonAired ? sorted.slice(0, end) : null;
+}
+
 export function seasonCoverageConflict(
   catalog: CatalogEvidence,
   info: CollectionInfo,
   segments: readonly SegmentInput[],
 ): Pick<EvidenceGateConflict, "code" | "message"> | null {
-  for (const scope of seasonCoverageScopes(catalog, info.namespace, segments)) {
+  for (let scope of seasonCoverageScopes(catalog, info.namespace, segments)) {
     const sameBaseline = segments.every(
       (s) => s.season !== scope.season || s.baseline === catalog.namespace,
     );
@@ -600,7 +644,13 @@ export function seasonCoverageConflict(
     // numbering, so the catalog's episodes and count can verify its finale (#269). An explicit
     // end counted elsewhere says nothing about this catalog's season.
     const counted = sameBaseline || (scope.prefixEnd === null && scope.openEnded);
-    const episodes = counted ? (catalog.seasonEpisodes?.[scope.season] ?? []) : [];
+    let episodes = counted ? (catalog.seasonEpisodes?.[scope.season] ?? []) : [];
+    // A finished season ends at its last broadcast, not at TMDB's placeholders after it (#345).
+    const aired = withoutTrailingPlaceholders(catalog, scope.season, scope.count, episodes);
+    if (aired) {
+      episodes = aired;
+      scope = { ...scope, count: aired.length };
+    }
     const { finale, matchedEpisode, finalePeriod, reachesFinale } = matchesSeasonEpisodes(
       info,
       episodes,
