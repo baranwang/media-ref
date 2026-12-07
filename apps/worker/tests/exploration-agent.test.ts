@@ -922,6 +922,11 @@ describe("Exploration agent: discover → judge → gate", () => {
       collections: Record<string, { year: number } | "delisted">,
       invokeModel?: (request: ModelInvocationRequest) => ModelInvocationResponse,
       onMergedMedia = false,
+      /** Later requests for the same collection and season, oldest first. */
+      laterRequests: Array<{
+        status: "rejected" | "approved" | "pending_evidence";
+        conflictReason: string | null;
+      }> = [],
     ) {
       const run = await setup({ kan360Rows: [] }, invokeModel);
       const fetch = run.outbound.fetchExternal.bind(run.outbound);
@@ -950,32 +955,36 @@ describe("Exploration agent: discover → judge → gate", () => {
         mediaId = merged.id;
       }
       // The agent's own earlier submission, filed under the Douban baseline before the switch.
+      const requests = [{ status: "rejected" as const, conflictReason }, ...laterRequests];
       await run.testDb.writeDb
         .insertInto("change_requests")
-        .values({
-          status: "rejected",
-          submitter_user_id: userId,
-          submitter_type: "agent",
-          media_id: mediaId,
-          target_external_key: `media:${mediaId}`,
-          namespace: "mgtv",
-          raw_native_id: "777513",
-          native_id: "777513",
-          segments: JSON.stringify([
-            {
-              season: 1,
-              episodeStart: 1,
-              episodeEnd: null,
-              targetEpisodeStart: 1,
-              baseline: "douban",
-              nonLinear: true,
-              needsReview: false,
-            },
-          ]),
-          conflict_reason: conflictReason,
-          decision_reason: `无法确认这条对应：${conflictReason}`,
-          reviewed_at: T0,
-        })
+        .values(
+          requests.map(({ status, conflictReason }, i) => ({
+            status,
+            created_at: new Date(T0.getTime() - (requests.length - i) * 3_600_000),
+            submitter_user_id: userId,
+            submitter_type: "agent",
+            media_id: mediaId,
+            target_external_key: `media:${mediaId}`,
+            namespace: "mgtv",
+            raw_native_id: "777513",
+            native_id: "777513",
+            segments: JSON.stringify([
+              {
+                season: 1,
+                episodeStart: 1,
+                episodeEnd: null,
+                targetEpisodeStart: 1,
+                baseline: "douban",
+                nonLinear: true,
+                needsReview: false,
+              },
+            ]),
+            conflict_reason: conflictReason,
+            decision_reason: conflictReason && `无法确认这条对应：${conflictReason}`,
+            reviewed_at: status === "pending_evidence" ? null : T0,
+          })),
+        )
         .execute();
       return { ...run, mgtvRequests };
     }
@@ -1047,6 +1056,64 @@ describe("Exploration agent: discover → judge → gate", () => {
           .where("status", "!=", "rejected")
           .execute(),
       ).toEqual([]);
+    });
+
+    test.each([
+      ["a later title_mismatch rejection", "rejected", "title_mismatch"],
+      ["a later request still pending", "pending_evidence", null],
+      ["a later approved request", "approved", null],
+    ] as const)(
+      "a retryable rejection is not replayed after %s",
+      async (_, status, conflictReason) => {
+        const { testDb, mgtvRequests, explore } = await setupWithEarlierRequest(
+          "evidence_unavailable",
+          { "777513": { year: 2020 } },
+          undefined,
+          false,
+          [{ status, conflictReason }],
+        );
+
+        await explore();
+
+        expect(mgtvRequests).toEqual([]);
+        expect(await mgtvOutcome(testDb)).toMatchObject({ status: "not_found", unsearched: true });
+      },
+    );
+
+    test("a collection the agent looked up and the platform does not have makes Mango checked", async () => {
+      // Discovery offers nothing; the agent finds a link itself, and Mango answers it is gone.
+      const invokeModel = (request: ModelInvocationRequest): ModelInvocationResponse =>
+        request.messages.some((m) => m.role === "tool")
+          ? markAllNotFound(request)
+          : {
+              content: null,
+              toolCalls: [
+                {
+                  id: "call_get",
+                  name: "get_collection",
+                  arguments: { namespace: "mgtv", id: "888888" },
+                },
+              ],
+              model: "test-model",
+            };
+      const { testDb, mgtvRequests, explore } = await setupWithEarlierRequest(
+        "year_mismatch",
+        { "888888": "delisted" },
+        invokeModel,
+      );
+
+      await explore();
+
+      expect(mgtvRequests.length).toBeGreaterThan(0);
+      const outcome = await mgtvOutcome(testDb);
+      expect(outcome).toMatchObject({ status: "not_found", reason: "no match" });
+      expect(outcome).not.toHaveProperty("unsearched");
+      const checks = await testDb.readDb
+        .selectFrom("platform_checks")
+        .select("platform")
+        .where("platform", "=", "mgtv")
+        .execute();
+      expect(checks).toHaveLength(1);
     });
 
     test.each(["media_type_mismatch", "year_mismatch", "title_mismatch"])(

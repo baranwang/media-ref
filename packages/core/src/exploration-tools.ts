@@ -50,6 +50,8 @@ export interface ToolContext {
   register(info: CollectionInfo, source: string): boolean;
   /** An upstream outage on a namespace: its "not found" is then inconclusive. */
   noteTransient(namespace: Namespace, reason: string): void;
+  /** A collection looked up that the platform definitively does not have: a real check (#346). */
+  noteNotFound?(namespace: Namespace): void;
   seasons: ReadonlyArray<{ season: number; episodeCount: number; airYear?: number | null }>;
   /** TMDB TV ID when TMDB is the baseline catalog: `get_catalog_season` lists its episodes. */
   tmdbTvId: string | null;
@@ -487,6 +489,7 @@ async function getCollection(
     throw error;
   }
   if (evidence.status === "not_found") {
+    ctx.noteNotFound?.(namespace);
     return { error: "NOT_FOUND", reason: evidence.reason ?? null };
   }
   if (evidence.status === "transient_error") {

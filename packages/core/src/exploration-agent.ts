@@ -365,7 +365,8 @@ async function loadLeadsContext(
 
 /**
  * Collections submitted before for this media (or a media merged into it), season and platform,
- * and rejected only for a reason in `RETRYABLE_REJECTIONS`, newest first. Every agent submission
+ * whose latest request for the season was rejected only for a reason in `RETRYABLE_REJECTIONS`,
+ * newest first. Every agent submission
  * leaves a change request, so this also covers earlier jobs' submitted outcomes.
  *
  * The season is read from the request's own segments, whatever their baseline: a media whose
@@ -395,26 +396,32 @@ async function loadPreviousSubmissions(
   ];
   const rows = await db
     .selectFrom("change_requests")
-    .select(["native_id", "conflict_reason", "segments"])
+    .select(["native_id", "status", "conflict_reason", "segments"])
     .where("namespace", "=", namespace)
-    .where("status", "=", "rejected")
-    .where("conflict_reason", "in", RETRYABLE_REJECTIONS)
     .where((eb) => eb.or([eb("media_id", "in", mediaIds), eb("target_external_key", "in", keys)]))
     .orderBy("created_at", "desc")
     .orderBy("id", "desc")
     .execute();
-  const found = new Map<string, string>();
+  // Only each collection's latest request for the season counts: a later identity rejection, or
+  // a request still pending or approved, outweighs an earlier retryable rejection.
+  const latest = new Map<string, (typeof rows)[number]>();
   for (const row of rows) {
     const segments = Array.isArray(row.segments) ? row.segments : [];
     const ofSeason =
       season === null ? segments.length === 0 : segments.some((seg) => seg.season === season);
-    if (ofSeason && !found.has(row.native_id)) {
-      found.set(row.native_id, row.conflict_reason!);
+    if (ofSeason && !latest.has(row.native_id)) {
+      latest.set(row.native_id, row);
     }
   }
-  return [...found]
-    .slice(0, MAX_PREVIOUS_SUBMISSIONS)
-    .map(([nativeId, rejectedFor]) => ({ nativeId, rejectedFor }));
+  return [...latest.values()]
+    .flatMap((row) =>
+      row.status === "rejected" &&
+      row.conflict_reason !== null &&
+      RETRYABLE_REJECTIONS.includes(row.conflict_reason)
+        ? [{ nativeId: row.native_id, rejectedFor: row.conflict_reason }]
+        : [],
+    )
+    .slice(0, MAX_PREVIOUS_SUBMISSIONS);
 }
 
 async function resolveAgentVariantSubmission(
@@ -1033,6 +1040,8 @@ interface OpenTarget {
   transient: PlatformTransient | null;
   /** Collection IDs offered before the session (discovery, leads, earlier submissions). */
   candidateCount: number;
+  /** Collections the session looked up that the platform definitively does not have. */
+  negativeLookups: number;
 }
 
 /** What every namespace of one job shares: the time budget and the gate checks. */
@@ -1208,8 +1217,9 @@ function transientOutcome(
 
 /**
  * "None found": inconclusive while a source or fetch failed for this namespace. With no candidate
- * at all on a video platform that has no search of its own, nothing was checked: the demand backs
- * off, but the platform is not recorded as not carrying the media (#346).
+ * at all and no collection looked up on a video platform that has no search of its own, nothing
+ * was checked: the demand backs off, but the platform is not recorded as not carrying the media
+ * (#346). A lookup the platform answered "no such collection" is a check.
  */
 function notFoundOutcome(
   run: JobRun,
@@ -1228,6 +1238,7 @@ function notFoundOutcome(
   if (
     isPlatformNamespace(target.namespace) &&
     target.candidateCount === 0 &&
+    target.negativeLookups === 0 &&
     target.fetched.size === 0 &&
     !isTier3Adapter(target.adapter)
   ) {
@@ -1472,6 +1483,7 @@ async function prepareTarget(
     discoveryErrored: candidates.sourceErrored,
     transient: null,
     candidateCount: 0,
+    negativeLookups: 0,
   };
 
   // Candidate IDs: discovery plus client leads (untrusted, but they still go through fetch).
@@ -1650,6 +1662,12 @@ async function runAgentSession(
       const target = byNamespace.get(namespace);
       if (target) {
         target.transient = new PlatformTransient(reason);
+      }
+    },
+    noteNotFound: (namespace) => {
+      const target = byNamespace.get(namespace);
+      if (target) {
+        target.negativeLookups += 1;
       }
     },
   };
