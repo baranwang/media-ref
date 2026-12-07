@@ -421,6 +421,8 @@ export {
   titleSeasonNumber,
   titleSeasonSuffix,
   titlesWithoutPlacedSeasonNumber,
+  tmdbSeasonNamePlacement,
+  tmdbSeasonStructure,
   verifyAutoMergeEligibilityInTx,
   type AutoMergeCompatibilityOptions,
   type AutoMergeCompatibilityResult,
@@ -434,6 +436,7 @@ export {
   type SeasonEpisodeAirDates,
   type TmdbCatalogEntryPlacement,
   type TmdbSeasonEpisodes,
+  type TmdbSeasonNames,
   type TmdbSeasonStructure,
   type VerifyAutoMergeEligibilityInput,
 } from "./duplicate-merge-policy.ts";

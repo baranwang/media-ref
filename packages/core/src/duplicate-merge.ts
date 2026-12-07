@@ -19,6 +19,7 @@ import {
   loadMediaMergeCandidateSnapshotInTx,
   resolveCanonicalMediaIdInTx,
   titlesWithoutPlacedSeasonNumber,
+  tmdbSeasonStructure,
   verifyAutoMergeEligibilityInTx,
   type CatalogEntryRange,
   type MergeCandidateMediaSnapshot,
@@ -783,7 +784,7 @@ async function recheckConflict(
     catalogEntryPlacement: c.catalogEntryPlacement,
     // The series the anchor's TMDB ID names: the target places the entry on its seasons when it
     // holds that ID, though its own seasons don't list them yet (#262).
-    targetTmdbSeasons: { nativeId: fetched.externalIds.tmdb, seasons: fetched.snapshot.seasons },
+    targetTmdbSeasons: tmdbSeasonStructure(fetched),
     // A title-matched claimant gets the entry's titles, as in exploration; the holder needs its own.
     extraTitlesByMediaId: new Map([
       [

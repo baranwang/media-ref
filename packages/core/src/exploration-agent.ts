@@ -86,6 +86,7 @@ import {
   resolveCanonicalMediaIdInTx,
   titleSeasonNumber,
   titleSeasonSuffix,
+  tmdbSeasonStructure,
 } from "./duplicate-merge-policy.ts";
 import { ANNUAL_PART_SUFFIX } from "./annual-part.ts";
 import { parseCatalogTargetKey } from "./catalog-gateway.ts";
@@ -2375,7 +2376,7 @@ async function writeTmdbExternalIdsInTx(
           acquireMergeLocks: false,
           catalogEntryPlacement,
           // A holder of this series' TMDB ID places the entry on the series' seasons (#262).
-          targetTmdbSeasons: { nativeId: entry.externalIds.tmdb, seasons: entry.snapshot.seasons },
+          targetTmdbSeasons: tmdbSeasonStructure(entry),
           now: ctx.now,
         });
 

@@ -76,6 +76,40 @@ describe("TmdbGateway", () => {
     );
   });
 
+  test("keeps a series' season names apart from the seasons media store (#347)", async () => {
+    const outbound = createFakeOutboundClient({
+      fetchExternal(request): ExternalHttpResponse {
+        if (request.namespace === "tmdb" && request.url.includes("/tv/72311")) {
+          return {
+            status: 200,
+            headers: { "content-type": "application/json" },
+            url: request.url,
+            body: JSON.stringify({
+              id: 72311,
+              name: "大军师司马懿之军师联盟",
+              first_air_date: "2017-06-22",
+              seasons: [
+                { season_number: 1, name: "军师联盟", episode_count: 42, air_date: "2017-06-22" },
+                { season_number: 2, name: " 虎啸龙吟 ", episode_count: 44, air_date: "2017-12-06" },
+                { season_number: 3, name: "", episode_count: 0, air_date: null },
+              ],
+              external_ids: {},
+            }),
+          };
+        }
+        throw new Error(`Unexpected request: ${request.url}`);
+      },
+    });
+    const gateway = createTmdbGateway(outbound, { apiKey: "test-api-key", syncTrakt: false });
+    const result = await gateway.fetchMediaSnapshotAndExternalIds("tv", "72311");
+    expect(result?.seasonNames).toEqual({ 1: "军师联盟", 2: "虎啸龙吟" });
+    expect(result?.snapshot.seasons).toEqual([
+      { season: 1, episodeCount: 42, airYear: 2017 },
+      { season: 2, episodeCount: 44, airYear: 2017 },
+      { season: 3, episodeCount: 0, airYear: null },
+    ]);
+  });
+
   test("falls back to separate /external_ids endpoint when append_to_response is omitted and handles Trakt failure gracefully", async () => {
     const outbound = createFakeOutboundClient({
       fetchExternal(request): ExternalHttpResponse {
