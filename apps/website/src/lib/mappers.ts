@@ -216,6 +216,7 @@ const STEP2_CONFLICT_LABELS: Record<string, string> = {
   segment_season_episode_count_missing: "资料站还没有这一季的集数",
   segment_episode_count_mismatch: "平台集数和提交的集数范围对不上",
   target_episode_start_mismatch: "各段在平台上的起始位置不连续",
+  segment_split_installment_entries: "平台把同一期拆成几条，不能逐条对应资料站的一集",
   season_finale_unverified: "没能确认平台有这一季的最后一集",
   partial_segment_spans_full_season: "平台合集比提交的集数范围更完整",
   partial_segment_outside_prefix: "平台合集超出提交的集数范围",

@@ -117,6 +117,18 @@ export function episodeInstallment(episode: FeatureEpisode): EpisodeInstallment 
   return null;
 }
 
+/** Whether two or more episodes belong to one installment: 第1期(一) and 第1期(二), 01案（上）（下）. */
+export function hasSplitInstallments(episodes: readonly FeatureEpisode[]): boolean {
+  const seen = new Set<number>();
+  for (const episode of episodes) {
+    const number = episodeInstallment(episode)?.number;
+    if (number === undefined) continue;
+    if (seen.has(number)) return true;
+    seen.add(number);
+  }
+  return false;
+}
+
 /**
  * An episode split into halves without an installment number of its own: "第1集：危机重重（上）",
  * "危机重重 上", "第2集：危机重重（下）" (Tencent numbers the halves on). The stem is what is left of
