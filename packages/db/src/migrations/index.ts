@@ -23,6 +23,7 @@ import * as m0021ReviewProvenance from "./0021_review_provenance.ts";
 import * as m0022AssociationListedPlatforms from "./0022_association_listed_platforms.ts";
 import * as m0023TvdbMovieIds from "./0023_tvdb_movie_ids.ts";
 import * as m0024AssociationAvailability from "./0024_association_availability.ts";
+import * as m0025DropPiUsage from "./0025_drop_pi_usage.ts";
 
 export const migrations: Record<string, Migration> = {
   "0001_initial": m0001Initial,
@@ -49,6 +50,7 @@ export const migrations: Record<string, Migration> = {
   "0022_association_listed_platforms": m0022AssociationListedPlatforms,
   "0023_tvdb_movie_ids": m0023TvdbMovieIds,
   "0024_association_availability": m0024AssociationAvailability,
+  "0025_drop_pi_usage": m0025DropPiUsage,
 };
 
 export const staticMigrationProvider: MigrationProvider = {

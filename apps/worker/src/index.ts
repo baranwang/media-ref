@@ -70,8 +70,6 @@ export interface BackgroundWorkerEnv {
   AI_MODEL?: string;
   // magpie's gateway key: model calls and web search go to magpie through HK when set.
   MAGPIE_GATEWAY_KEY?: string;
-  // tokens.ci API token: the agent's model usage is submitted there as pi, device MediaRef.
-  TOKENS_API_TOKEN?: string;
   OUTBOUND_PROXY_CONFIG?: string;
   // Workers VPC service: the greencloud-hk egress relay.
   HK?: EgressFetcher;
@@ -135,7 +133,6 @@ export function parseWorkerConfig(env: BackgroundWorkerEnv): BackgroundWorkerCon
     ...(gatewayId ? { gatewayId } : {}),
     provider: parseOptionalString(env.AI_PROVIDER) ?? DEFAULT_AI_PROVIDER,
     model: parseOptionalString(env.AI_MODEL) ?? DEFAULT_AI_MODEL,
-    tokensApiToken: parseOptionalString(env.TOKENS_API_TOKEN),
   };
   const tmdb = {
     accessToken: env.TMDB_ACCESS_TOKEN,

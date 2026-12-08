@@ -100,7 +100,6 @@ import {
   validateSubmissionOnSharedCollection,
 } from "./media-service.ts";
 import { recordExplorationTokens } from "./exploration-scheduler.ts";
-import { reportPiUsage } from "./tokens-report.ts";
 import { placeCatalogEntryOnOwnTmdbSeriesInTx } from "./tmdb-sync.ts";
 import {
   buildCatalogLookupTools,
@@ -169,8 +168,6 @@ export interface ExplorationAgentConfig {
   maxTaskTokens?: number;
   /** Let the model use its provider's built-in web search too (default true). */
   webSearch?: boolean;
-  /** tokens.ci API token: session usage is submitted there as client "pi", device MediaRef. */
-  tokensApiToken?: string;
   adapterRegistry?: AdapterRegistry;
   clockMs?: () => number;
   /** Test seam; defaults to `discoverCandidates`. */
@@ -187,7 +184,6 @@ export interface ResolvedExplorationAgentConfig {
   maxTokens: number;
   maxTaskTokens: number;
   webSearch: boolean;
-  tokensApiToken?: string;
 }
 
 export function resolveExplorationAgentConfig(
@@ -240,7 +236,6 @@ export function resolveExplorationAgentConfig(
     maxTokens,
     maxTaskTokens,
     webSearch: partial.webSearch !== false,
-    ...(partial.tokensApiToken?.trim() ? { tokensApiToken: partial.tokensApiToken.trim() } : {}),
   };
 }
 
@@ -3256,7 +3251,7 @@ export function createExplorationAgentExecutor(
       // A season sharing its job with others (#239) also stops at the time that job has left.
       deadlineMs: startMs + Math.min(config.maxDurationMs, ctx.timeBudgetMs ?? Infinity),
       clockMs,
-      usage: { tokens: 0, byModel: new Map() },
+      usage: { tokens: 0 },
     };
     const finish = (): ExplorationExecutionResult => ({
       platformOutcomes,
@@ -3371,10 +3366,6 @@ export function createExplorationAgentExecutor(
     } finally {
       budget.dispose();
       await recordExplorationTokens(ctx.db, ctx.now, task.usage.tokens);
-      await reportPiUsage(ctx.db, ctx.outbound, [...task.usage.byModel.values()], {
-        now: ctx.now,
-        ...(config.tokensApiToken ? { token: config.tokensApiToken } : {}),
-      });
     }
     return finish();
   };

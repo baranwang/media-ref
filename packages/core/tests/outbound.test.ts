@@ -410,12 +410,11 @@ describe("OutboundClient live HTTP routing", () => {
             result: { content: [{ type: "text", text: "found it" }], isError: false },
           });
         }
-        return responsesStream(replies.shift()!, replies.length === 0);
+        return responsesStream(replies.shift()!);
       },
     };
-    // A Responses API stream: each output item added then done, then the usage. Older magpie names
-    // the routed model in a header; newer magpie in `response.model` (asked by request header).
-    const responsesStream = (items: Array<Record<string, unknown>>, inStream: boolean) => {
+    // A Responses API stream: each output item added then done, then the usage.
+    const responsesStream = (items: Array<Record<string, unknown>>) => {
       const events = [
         { type: "response.created", response: { id: "resp_1", status: "in_progress" } },
         ...items.flatMap((item, i) => [
@@ -426,7 +425,6 @@ describe("OutboundClient live HTTP routing", () => {
           type: "response.completed",
           response: {
             id: "resp_1",
-            model: inStream ? "carpool/gpt-6.1-terra" : "group/auto",
             status: "completed",
             usage: {
               input_tokens: 30,
@@ -438,10 +436,7 @@ describe("OutboundClient live HTTP routing", () => {
         },
       ];
       return new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""), {
-        headers: {
-          "content-type": "text/event-stream",
-          ...(inStream ? {} : { "x-magpie-model": "carpool/gpt-6-luna" }),
-        },
+        headers: { "content-type": "text/event-stream" },
       });
     };
     const replies: Array<Array<Record<string, unknown>>> = [
@@ -485,17 +480,14 @@ describe("OutboundClient live HTTP routing", () => {
       webSearch: true,
       sessionId: "task-1",
     });
-    // The routed model from magpie's header, not the group the stream echoes.
     expect(first).toMatchObject({
       toolCalls: [{ name: "get_collection", arguments: { id: "ss1" } }],
-      model: "carpool/gpt-6-luna",
       usage: { inputTokens: 10, outputTokens: 2, cacheReadTokens: 20 },
     });
     expect(sent[0]!.url).toBe("http://magpie/v1/responses");
     expect(sent[0]!.headers.get("x-hk-service")).toBe("magpie");
     expect(sent[0]!.headers.get("authorization")).toBe("Bearer test-key");
     expect(sent[0]!.headers.get("session-id")).toBe("task-1");
-    expect(sent[0]!.headers.get("x-magpie-response-model")).toBe("member");
     expect(sent[0]!.body).toMatchObject({
       model: "group/auto",
       stream: true,
@@ -524,27 +516,22 @@ describe("OutboundClient live HTTP routing", () => {
     expect(input.find((i) => i.type === "function_call")).toMatchObject({ call_id: "call_1" });
     expect(sent[1]!.body.tools).toBeUndefined();
 
-    // web_search is a model call with the built-in tool, so its tokens come back with the answer.
-    const searched = await outbound.callWebTool!("web_search", {
-      query: "咒术回战 腾讯视频",
-      allowed_domains: ["v.qq.com"],
-    });
-    expect(searched).toMatchObject({
-      text: "found on v.qq.com",
-      model: {
-        model: "carpool/gpt-6.1-terra",
-        usage: { inputTokens: 10, outputTokens: 2, cacheReadTokens: 20 },
-      },
-    });
+    // web_search is its own model call with the built-in tool.
+    expect(
+      await outbound.callWebTool!("web_search", {
+        query: "咒术回战 腾讯视频",
+        allowed_domains: ["v.qq.com"],
+      }),
+    ).toBe("found on v.qq.com");
     expect(sent[2]!.url).toBe("http://magpie/v1/responses");
     expect(sent[2]!.body.tools).toEqual([
       { type: "web_search", filters: { allowed_domains: ["v.qq.com"] } },
     ]);
     await expect(outbound.callWebTool!("web_search", { query: " " })).rejects.toThrow(/query/);
 
-    expect(await outbound.callWebTool!("web_fetch", { url: "https://v.qq.com/x" })).toEqual({
-      text: "found it",
-    });
+    expect(await outbound.callWebTool!("web_fetch", { url: "https://v.qq.com/x" })).toBe(
+      "found it",
+    );
     expect(sent[3]!.headers.get("x-hk-service")).toBe("magpie");
     expect(sent[3]!.body).toMatchObject({
       method: "tools/call",

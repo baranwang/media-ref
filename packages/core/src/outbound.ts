@@ -158,12 +158,6 @@ export interface ModelInvocationResponse {
 /** `web_search` (a model call with built-in search) and `web_fetch` (magpie's search MCP). */
 export type WebToolName = "web_search" | "web_fetch";
 
-export interface WebToolResult {
-  text: string;
-  /** The model call behind `web_search`, so its tokens reach the session's totals. */
-  model?: ModelInvocationResponse;
-}
-
 export interface OutboundClient {
   fetchExternal(request: ExternalHttpRequest): Promise<ExternalHttpResponse>;
   sendEmail(message: EmailMessage): Promise<void>;
@@ -173,7 +167,7 @@ export interface OutboundClient {
     name: WebToolName,
     args: Record<string, unknown>,
     signal?: AbortSignal,
-  ): Promise<WebToolResult>;
+  ): Promise<string>;
 }
 
 /** magpie on the HK machine, reached through the `HK` binding (`x-hk-service: magpie`). */
@@ -415,21 +409,8 @@ async function invokeOpenAiCompatible<TApi extends OpenAiApi>(
   /** Names the transport in errors. */
   label: string,
 ): Promise<ModelInvocationResponse> {
-  // Older magpie names the routed model only in this header; newer magpie, asked with
-  // `x-magpie-response-model: member`, names it in the Responses stream's `response.model`.
-  let routedModel: string | undefined;
-  let streamedModel: string | undefined;
   const message = await stream(model, toPiContext(request, model), {
     ...streamOptions,
-    onResponse: (response) => {
-      routedModel = response.headers["x-magpie-model"]?.trim() || undefined;
-    },
-    onProviderStreamEvent: (event: unknown) => {
-      const named = (event as { response?: { model?: unknown } }).response?.model;
-      if (typeof named === "string" && named.trim()) {
-        streamedModel = named.trim();
-      }
-    },
     onPayload: (payload: unknown) =>
       withWebSearch(model.api, payload as Record<string, unknown>, request.webSearch),
     ...(request.sessionId ? { sessionId: request.sessionId } : {}),
@@ -455,7 +436,7 @@ async function invokeOpenAiCompatible<TApi extends OpenAiApi>(
     content: text || null,
     text: text || null,
     toolCalls,
-    model: routedModel ?? streamedModel ?? message.responseModel ?? model.id,
+    model: message.responseModel ?? model.id,
     provider,
     finishReason: FINISH_REASONS[message.stopReason] ?? "unknown",
     usage: {
@@ -567,8 +548,6 @@ function magpieFetch(magpie: MagpieConfig): typeof fetch {
     const headers = new Headers(request.headers);
     headers.set("x-hk-service", "magpie");
     headers.set("authorization", `Bearer ${magpie.apiKey}`);
-    // A caller with a gateway key gets the routed model in the reply's `model` only when it asks.
-    headers.set("x-magpie-response-model", "member");
     const url = new URL(request.url);
     return magpie.fetcher.fetch(`${MAGPIE_ORIGIN}${url.pathname}${url.search}`, {
       method: request.method,
@@ -609,7 +588,7 @@ async function searchViaMagpie(
   args: Record<string, unknown>,
   options: LiveOutboundClientOptions,
   signal: AbortSignal | undefined,
-): Promise<WebToolResult> {
+): Promise<string> {
   const query = typeof args.query === "string" ? args.query.trim() : "";
   if (!query) {
     throw new Error("web_search needs a query");
@@ -634,7 +613,7 @@ async function searchViaMagpie(
     options,
     signal,
   );
-  return { text: model.text ?? model.content ?? "", model };
+  return model.text ?? model.content ?? "";
 }
 
 /** A magpie search MCP tool call (stateless JSON-RPC `tools/call`). */
@@ -643,7 +622,7 @@ async function callMagpieWebTool(
   name: WebToolName,
   args: Record<string, unknown>,
   signal: AbortSignal | undefined,
-): Promise<WebToolResult> {
+): Promise<string> {
   const response = await magpieFetch(magpie)(`${MAGPIE_ORIGIN}/mcp/magpie/web-search`, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
@@ -680,7 +659,7 @@ async function callMagpieWebTool(
   if (parsed.result?.isError) {
     throw new Error(`magpie ${name}: ${text.slice(0, 200)}`);
   }
-  return { text };
+  return text;
 }
 
 export function combineAbortSignals(
@@ -854,10 +833,7 @@ export interface FakeOutboundHandlers {
   invokeModel?: (
     request: ModelInvocationRequest,
   ) => ModelInvocationResponse | Promise<ModelInvocationResponse>;
-  callWebTool?: (
-    name: WebToolName,
-    args: Record<string, unknown>,
-  ) => string | WebToolResult | Promise<string | WebToolResult>;
+  callWebTool?: (name: WebToolName, args: Record<string, unknown>) => string | Promise<string>;
 }
 
 export interface FakeOutboundClient extends OutboundClient {
@@ -910,10 +886,8 @@ export function createFakeOutboundClient(handlers: FakeOutboundHandlers = {}): F
 
     ...(handlers.callWebTool
       ? {
-          callWebTool: async (name: WebToolName, args: Record<string, unknown>) => {
-            const result = await handlers.callWebTool!(name, args);
-            return typeof result === "string" ? { text: result } : result;
-          },
+          callWebTool: async (name: WebToolName, args: Record<string, unknown>) =>
+            handlers.callWebTool!(name, args),
         }
       : {}),
   };

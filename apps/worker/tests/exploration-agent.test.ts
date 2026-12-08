@@ -17,7 +17,6 @@ import {
   type ModelInvocationRequest,
   type ModelInvocationResponse,
   type ModelToolCall,
-  type WebToolResult,
 } from "@media-ref/core";
 import { createFakeOutboundClient, premieredOn } from "./bilibili-premiere.ts";
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
@@ -327,7 +326,7 @@ describe("Exploration agent: discover → judge → gate", () => {
     stub: StubOptions,
     invokeModel: (request: ModelInvocationRequest) => ModelInvocationResponse = markAllNotFound,
     explorationAgent: Record<string, unknown> = {},
-    callWebTool?: (name: string, args: Record<string, unknown>) => string | WebToolResult,
+    callWebTool?: (name: string, args: Record<string, unknown>) => string,
   ) {
     const testDb = await createTestDb();
     handles.push(testDb);
@@ -1257,54 +1256,9 @@ describe("Exploration agent: discover → judge → gate", () => {
     // Session tokens land in today's budget row.
     const budget = await testDb.readDb
       .selectFrom("exploration_daily_budget")
-      .select(["tokens_used", "pi_usage"])
+      .select("tokens_used")
       .executeTakeFirstOrThrow();
     expect(Number(budget.tokens_used)).toBe(1050);
-    // Per-model totals for tokens.ci (no token configured, so nothing is submitted).
-    expect(budget.pi_usage).toEqual({
-      "test-model": { input: 1000, output: 50, cacheRead: 0, cacheWrite: 0, messages: 1 },
-    });
-  });
-
-  test("with a tokens.ci token, the day's running total is submitted as pi on device MediaRef", async () => {
-    const { testDb, outbound, explore } = await setup({ kan360Rows: [] }, markAllNotFound, {
-      tokensApiToken: "tok",
-    });
-    // An earlier session today: tokens.ci keeps the latest value per day, so it must be included.
-    await testDb.writeDb
-      .updateTable("exploration_daily_budget")
-      .set({
-        pi_usage: JSON.stringify({
-          "test-model": { input: 400, output: 100, cacheRead: 0, cacheWrite: 0, messages: 2 },
-        }),
-      })
-      .where("budget_date", "=", "2026-11-24")
-      .execute();
-    const submitted: unknown[] = [];
-    const original = outbound.fetchExternal.bind(outbound);
-    outbound.fetchExternal = async (request) => {
-      if (request.url === "https://tokens.ci/api/submit") {
-        expect(request.headers?.authorization).toBe("Bearer tok");
-        submitted.push(JSON.parse(request.body!));
-        return jsonResponse(request.url, { ok: true });
-      }
-      return original(request);
-    };
-
-    await explore();
-
-    expect(submitted).toHaveLength(1);
-    expect(submitted[0]).toMatchObject({
-      device: { name: "MediaRef" },
-      summary: { totalTokens: 1550, clients: ["pi"], models: ["test-model"] },
-      contributions: [
-        {
-          date: "2026-11-24",
-          totals: { tokens: 1550, messages: 3 },
-          clients: [{ client: "pi", modelId: "test-model" }],
-        },
-      ],
-    });
   });
 
   test("get_catalog_season lists each catalog episode, season 0 too; without the list, count and year only", async () => {
@@ -1501,37 +1455,16 @@ describe("Exploration agent: discover → judge → gate", () => {
       }
       return markAllNotFound(request);
     };
-    const { testDb, outbound, explore } = await setup(
-      { kan360Rows: [] },
-      invokeModel,
-      {},
-      (name, args) => {
-        searched.push({ name, args });
-        return {
-          text: "no results",
-          model: {
-            content: "no results",
-            toolCalls: [],
-            model: "search-model",
-            usage: { inputTokens: 400, outputTokens: 30, cacheReadTokens: 800 },
-          },
-        };
-      },
-    );
+    const { outbound, explore } = await setup({ kan360Rows: [] }, invokeModel, {}, (name, args) => {
+      searched.push({ name, args });
+      return "no results";
+    });
 
     await explore();
 
     expect(searched).toEqual([{ name: "web_search", args: { query: "咒术回战 腾讯视频" } }]);
     const toolReply = outbound.modelRequests[1]!.messages.find((m) => m.role === "tool")!;
     expect(JSON.parse(toolReply.content)).toEqual({ text: "no results" });
-    // The search's own model call is reported with the agent's turns, but not charged to the budget.
-    const budget = await testDb.readDb
-      .selectFrom("exploration_daily_budget")
-      .select("pi_usage")
-      .executeTakeFirstOrThrow();
-    expect(budget.pi_usage).toMatchObject({
-      "search-model": { input: 400, output: 30, cacheRead: 800, cacheWrite: 0, messages: 1 },
-    });
   });
 
   test("an upstream outage while the agent fetches a collection keeps that platform transient", async () => {
