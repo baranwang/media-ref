@@ -361,6 +361,7 @@ describe("availability refresh (#240)", () => {
       year: number;
       nativeId: string;
       seasonEpisodes: number;
+      seasonAirYear?: number;
       episodeCount: number | null;
       segment: { episodeStart: number; episodeEnd: number | null; targetEpisodeStart: number };
     }) => {
@@ -372,7 +373,11 @@ describe("availability refresh (#240)", () => {
           title: input.title,
           year: input.year,
           seasons: JSON.stringify([
-            { season: 1, airYear: input.year, episodeCount: input.seasonEpisodes },
+            {
+              season: 1,
+              airYear: input.seasonAirYear ?? input.year,
+              episodeCount: input.seasonEpisodes,
+            },
           ]),
         })
         .returning("id")
@@ -444,7 +449,17 @@ describe("availability refresh (#240)", () => {
       episodeCount: 4,
       segment: { episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1 },
     });
-    // An old series is left as it is shown.
+    // A returning series premiered long ago, its mapped season airing now: refreshed.
+    const returning = await addSeriesPage({
+      title: "回归剧",
+      year: 2015,
+      nativeId: "mzc00200twnytas",
+      seasonEpisodes: 30,
+      seasonAirYear: 2026,
+      episodeCount: 4,
+      segment: { episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1 },
+    });
+    // An old series whose season aired long ago is left as it is shown.
     const old = await addSeriesPage({
       title: "老剧",
       year: 2015,
@@ -475,7 +490,7 @@ describe("availability refresh (#240)", () => {
       return refreshes.map((m) => (m.payload as { associationId: string }).associationId).sort();
     };
 
-    expect(await run(now)).toEqual([airing, emptied].sort());
+    expect(await run(now)).toEqual([airing, emptied, returning].sort());
 
     const counts = new Map(
       (
@@ -493,6 +508,7 @@ describe("availability refresh (#240)", () => {
     expect(counts.get(complete)?.episode_count).toBe(30);
     expect(counts.get(closed)?.episode_count).toBe(4);
     expect(counts.get(emptied)?.episode_count).toBe(4);
+    expect(counts.get(returning)?.episode_count).toBe(14);
     expect(counts.get(old)?.episode_count).toBe(4);
     const segments = await db
       .selectFrom("segments")

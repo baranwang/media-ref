@@ -37,8 +37,8 @@ export const AVAILABILITY_REFRESH_BATCH_SIZE = 25;
  * pages of this or last year's films approved before availability was recorded (null, never read).
  * Older films are left unknown: their pages are released and shown as before.
  *
- * Also queues, once a day, pages of this or last year's series whose open-ended run stops short of
- * its season because the page held fewer episodes when it was read (#365).
+ * Also queues, once a day, series pages mapped to a season aired this or last year whose open-ended
+ * run stops short of that season because the page held fewer episodes when it was read (#365).
  */
 export async function enqueueAvailabilityRefreshes(
   db: Db,
@@ -81,7 +81,6 @@ export async function enqueueAvailabilityRefreshes(
         ]),
         eb.and([
           eb("m.type", "=", "tv"),
-          eb("m.year", ">=", recentYear),
           eb("a.episode_count", "is not", null),
           // Same end as the page's bar: an open, in-order run reaches its season's end unless the
           // page's own episodes run out first (`segmentsBySeason` in packages/ui/src/lib/media.ts).
@@ -94,6 +93,13 @@ export async function enqueueAvailabilityRefreshes(
               and not s.non_linear
               and jsonb_typeof(season_info -> 'episodeCount') = 'number'
               and (season_info ->> 'season')::int = s.season
+              -- Recent by the mapped season's own air year: a returning series airs a new season
+              -- years after its premiere. The media's year stands in where the season has none.
+              and coalesce(
+                case when jsonb_typeof(season_info -> 'airYear') = 'number'
+                  then (season_info ->> 'airYear')::int end,
+                m.year
+              ) >= ${recentYear}
               and s.episode_start + a.episode_count - greatest(s.target_episode_start, 1)
                 < (season_info ->> 'episodeCount')::int
           )`,
