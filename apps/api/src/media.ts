@@ -115,8 +115,8 @@ export const mediaServiceImpl: ServiceImpl<typeof proto.MediaService> = {
       season,
       namespaceGroup,
     };
-    // Only API callers create demand; the website's internal reads (browsing) do not.
-    if (!runtime.internal && computeDemandTargetsForRead(demandInput).length > 0) {
+    // Only key holders create demand; keyless reads (website browsing, the app's public key) do not.
+    if (apiKey && computeDemandTargetsForRead(demandInput).length > 0) {
       const dbWrite = runtime.dbWrite;
       const now = runtime.now();
       scheduleBackgroundTask(runtime, () =>
@@ -253,7 +253,7 @@ export const mediaServiceImpl: ServiceImpl<typeof proto.MediaService> = {
           season,
           namespaceGroup,
         };
-        if (!runtime.internal && computeDemandTargetsForBatchRead(batchDemandInput).length > 0) {
+        if (apiKey && computeDemandTargetsForBatchRead(batchDemandInput).length > 0) {
           const dbWrite = runtime.dbWrite;
           const now = runtime.now();
           scheduleBackgroundTask(runtime, () =>

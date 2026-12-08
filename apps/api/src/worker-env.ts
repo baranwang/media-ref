@@ -14,6 +14,8 @@ export interface ApiWorkerEnv {
   EMAIL?: SendEmail;
   EMAIL_FROM?: string;
   AUTH_SECRET?: string;
+  // Shared read key that ships in the mobile app (see `ApiConfig.publicApiKey`).
+  PUBLIC_API_KEY?: string;
   API_BASE_URL?: string;
   WEBSITE_URL?: string;
   COOKIE_DOMAIN?: string;

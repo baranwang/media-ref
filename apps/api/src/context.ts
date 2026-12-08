@@ -57,6 +57,8 @@ export interface ApiRequestRuntime {
   getAuth: () => AuthInstance;
   /** True only for requests that arrived through the `InternalApi` service-binding entrypoint. */
   internal?: boolean;
+  /** The shared read key the mobile app sends; see `ApiConfig.publicApiKey`. */
+  publicApiKey?: string;
   /**
    * Set only on RPCs that `/mcp` forwards, the audience of MCP OAuth access tokens: resolves a
    * token to its grant key id, or null.
@@ -161,13 +163,15 @@ export const limitRpcByIp: Interceptor = (next) => async (req) => {
 };
 
 /**
- * Auth for public read RPCs. Internal (service-binding) callers without an API key are let
- * through and limited by the forwarded visitor IP only; everyone else needs a read API key.
- * Returns the verified key, or null for keyless internal reads.
+ * Auth for public read RPCs. Internal (service-binding) callers without an API key, and callers
+ * sending the shared public key of the mobile app, are let through and limited by IP only
+ * (`limitRpcByIp`); everyone else needs a read API key. Returns the verified key, or null for
+ * those keyless reads.
  */
 export async function authorizePublicRead(ctx: HandlerContext): Promise<VerifiedApiKey | null> {
   const runtime = getRuntime(ctx);
-  if (runtime.internal && extractApiKeyFromHeaders(ctx.requestHeader) === null) {
+  const rawKey = extractApiKeyFromHeaders(ctx.requestHeader);
+  if (rawKey === null ? runtime.internal === true : rawKey === runtime.publicApiKey) {
     return null;
   }
 

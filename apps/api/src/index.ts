@@ -77,6 +77,7 @@ export async function handleWorkerRequest(
       cookieDomain: env.COOKIE_DOMAIN,
       emailFrom: env.EMAIL_FROM,
       trustedOrigins: parseTrustedOrigins(env.TRUSTED_ORIGINS),
+      publicApiKey: env.PUBLIC_API_KEY,
       tmdb: {
         accessToken: env.TMDB_ACCESS_TOKEN,
         apiKey: env.TMDB_API_KEY,

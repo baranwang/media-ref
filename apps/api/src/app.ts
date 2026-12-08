@@ -73,6 +73,11 @@ export interface ApiConfig extends AuthConfig {
   reputationTiers?: readonly ReputationTier[];
   roleHourlyLimits?: Partial<Record<string, number>>;
   anonymousInvalidationThreshold?: number;
+  /**
+   * Shared read key that ships in the mobile app. It is public by design, so reads with it are
+   * treated like the website's keyless internal reads: IP-limited, no demand, no usage.
+   */
+  publicApiKey?: string;
 }
 
 export interface ApiDeps {
@@ -274,6 +279,7 @@ export function createApiApp(deps: ApiDeps): ApiApp {
     submissionQuota,
     anonymousInvalidationThreshold,
     getAuth,
+    publicApiKey: deps.config.publicApiKey?.trim() || undefined,
     onBackgroundTask: deps.onBackgroundTask,
     onBackgroundTaskError: deps.onBackgroundTaskError,
   };
