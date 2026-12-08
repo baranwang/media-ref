@@ -2,6 +2,8 @@
 EMAIL_FROM=
 # Set a stable, nonblank signing secret for every Worker request, including local GET /health.
 AUTH_SECRET=
+# Shared read key the mobile app sends; reads with it are IP-limited like the website's.
+PUBLIC_API_KEY=
 # Public base URL for authentication callbacks.
 API_BASE_URL=
 # Website origin whose /login page MCP OAuth sends signed-out users to.

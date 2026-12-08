@@ -75,7 +75,15 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: 9c578ed9cad837fb4a2564db7b36b483
-        run: bunx vp run deploy
+          PUBLIC_API_KEY: ${{ secrets.MEDIAREF_PUBLIC_API_KEY }}
+        # The API ships the mobile app's shared read key in the same version as its code.
+        run: |
+          if [ "${{ matrix.app }}" = api ]; then
+            : "${PUBLIC_API_KEY:?MEDIAREF_PUBLIC_API_KEY secret is not set}"
+            printf '{"PUBLIC_API_KEY":"%s"}' "$PUBLIC_API_KEY" > "$RUNNER_TEMP/api-secrets.json"
+            set -- --secrets-file "$RUNNER_TEMP/api-secrets.json"
+          fi
+          bunx vp run deploy "$@"
 
   website:
     needs: deploy
