@@ -9,6 +9,7 @@ import { QUERY_TOOL_NAMES } from "./exploration-tools.ts";
 import {
   combineAbortSignals,
   raceWithAbortSignal,
+  type ModelInvocationResponse,
   type ModelMessage,
   type ModelToolCall,
   type ModelToolDefinition,
@@ -32,6 +33,8 @@ export interface SessionBudget {
   expired(): boolean;
   remainingMs(): number;
   dispose(): void;
+  /** Model calls made inside tools (`web_search`) since the last take, for the token totals. */
+  takeToolModelCalls(): ModelInvocationResponse[];
 }
 
 /** An outbound client whose calls all end when the deadline passes. */
@@ -50,11 +53,17 @@ export function createSessionBudget(
     controller.abort(new Error(BUDGET_EXCEEDED));
   }
   const signal = controller.signal;
+  let toolModelCalls: ModelInvocationResponse[] = [];
   return {
     signal,
     expired: () => signal.aborted || clockMs() >= deadlineMs,
     remainingMs: () => (signal.aborted ? 0 : Math.max(0, deadlineMs - clockMs())),
     dispose: () => clearTimeout(timer),
+    takeToolModelCalls: () => {
+      const taken = toolModelCalls;
+      toolModelCalls = [];
+      return taken;
+    },
     outbound: {
       fetchExternal: (request) =>
         raceWithAbortSignal(
@@ -74,7 +83,13 @@ export function createSessionBudget(
                   name,
                   args,
                   callerSignal ? AbortSignal.any([signal, callerSignal]) : signal,
-                ),
+                ).then((result) => {
+                  // Recorded even when the session stops waiting: the tokens were spent.
+                  if (result.model) {
+                    toolModelCalls.push(result.model);
+                  }
+                  return result;
+                }),
                 signal,
                 BUDGET_EXCEEDED,
               ),
@@ -155,6 +170,17 @@ export interface ToolSessionInput {
 }
 
 export async function runToolSession(input: ToolSessionInput): Promise<SessionStop> {
+  try {
+    return await runToolSessionLoop(input);
+  } finally {
+    // Reported, not charged to the session's token budget: that budget stays the agent's own turns.
+    for (const response of input.budget.takeToolModelCalls()) {
+      addPiUsage(input.usage.byModel, response);
+    }
+  }
+}
+
+async function runToolSessionLoop(input: ToolSessionInput): Promise<SessionStop> {
   const { budget, config, usage, messages, tools } = input;
   const reply = (id: string, name: string, body: unknown) =>
     messages.push({ role: "tool", toolCallId: id, name, content: JSON.stringify(body) });
@@ -223,6 +249,7 @@ export async function runToolSession(input: ToolSessionInput): Promise<SessionSt
       role: "assistant",
       content: response.text ?? response.content ?? "",
       ...(toolCalls.length > 0 ? { toolCalls } : {}),
+      ...(response.piMessage ? { piMessage: response.piMessage } : {}),
     });
     if (toolCalls.length === 0) {
       if (!input.noDecisionNudge || nudged) {

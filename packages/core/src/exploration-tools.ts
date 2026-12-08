@@ -243,7 +243,7 @@ export async function runQueryTool(
         if (!ctx.outbound.callWebTool) {
           return { error: "UNKNOWN_TOOL" };
         }
-        return { text: await ctx.outbound.callWebTool(WEB_TOOL_MCP_NAMES[name], args) };
+        return { text: (await ctx.outbound.callWebTool(WEB_TOOL_MCP_NAMES[name], args)).text };
       default:
         return { error: "UNKNOWN_TOOL" };
     }
