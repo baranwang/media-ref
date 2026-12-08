@@ -78,6 +78,29 @@ function platformStub(request: ExternalHttpRequest): ExternalHttpResponse {
     const body = JSON.parse(request.body ?? "{}") as {
       page_params?: { page_id?: string; cid?: string };
     };
+    // A series cover that now lists only trailers: read as 0 feature episodes.
+    if (body.page_params?.cid === "mzc00200trailer") {
+      const items =
+        body.page_params.page_id === "detail_page_introduction"
+          ? [{ title: "预告剧", year: "2026", type: "2", type_name: "电视剧", episode_all: "30" }]
+          : [{ vid: "tr1", cid: "mzc00200trailer", title: "预告", is_trailer: "1" }];
+      return jsonResponse(request.url, {
+        ret: 0,
+        msg: "",
+        data: {
+          module_list_datas: [
+            {
+              module_datas: [
+                {
+                  module_params: {},
+                  item_data_lists: { item_datas: items.map((item_params) => ({ item_params })) },
+                },
+              ],
+            },
+          ],
+        },
+      });
+    }
     // 此刻的生活 (#365): a whole-show cover approved at 4 episodes that has reached 14.
     if (body.page_params?.cid === "mzc00200twnytas") {
       const items =
@@ -412,6 +435,15 @@ describe("availability refresh (#240)", () => {
       episodeCount: 4,
       segment: { episodeStart: 1, episodeEnd: 4, targetEpisodeStart: 1 },
     });
+    // A page now listing no feature keeps its count: 0 would widen its bar to the whole season.
+    const emptied = await addSeriesPage({
+      title: "预告剧",
+      year: 2026,
+      nativeId: "mzc00200trailer",
+      seasonEpisodes: 30,
+      episodeCount: 4,
+      segment: { episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1 },
+    });
     // An old series is left as it is shown.
     const old = await addSeriesPage({
       title: "老剧",
@@ -443,7 +475,7 @@ describe("availability refresh (#240)", () => {
       return refreshes.map((m) => (m.payload as { associationId: string }).associationId).sort();
     };
 
-    expect(await run(now)).toEqual([airing]);
+    expect(await run(now)).toEqual([airing, emptied].sort());
 
     const counts = new Map(
       (
@@ -460,6 +492,7 @@ describe("availability refresh (#240)", () => {
     });
     expect(counts.get(complete)?.episode_count).toBe(30);
     expect(counts.get(closed)?.episode_count).toBe(4);
+    expect(counts.get(emptied)?.episode_count).toBe(4);
     expect(counts.get(old)?.episode_count).toBe(4);
     const segments = await db
       .selectFrom("segments")

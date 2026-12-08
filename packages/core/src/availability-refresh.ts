@@ -208,10 +208,12 @@ export function createAvailabilityRefreshJobHandler(
     }
 
     if (!isMovie) {
-      // A series page: only the count it shows changes. An unreadable list (null) keeps the old one.
+      // A series page: only the count it shows changes. An unreadable list (null) keeps the old one,
+      // and so does an empty one: the bar reads 0 as unknown and would widen to the whole season,
+      // while a page that lost its feature is the invalidation re-check's to judge.
       const count = collection.info.featureEpisodeCount;
       const episodeCount =
-        typeof count === "number" && Number.isInteger(count) && count >= 0 ? count : null;
+        typeof count === "number" && Number.isInteger(count) && count > 0 ? count : null;
       return {
         status: "completed",
         result: {
