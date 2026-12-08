@@ -1,5 +1,6 @@
 import type { Message, MessageBatch, ScheduledController } from "@cloudflare/workers-types";
 import {
+  createAdapterRegistry,
   DELISTED_BY_REVIEW_RULES_REASON,
   REVIEW_RULES_RECHECK_JOB_TYPE,
   REVIEW_RULES_VERSION,
@@ -7,11 +8,13 @@ import {
   type ExternalHttpRequest,
   type ExternalHttpResponse,
   type JobQueueMessage,
+  type Tier2Adapter,
 } from "@media-ref/core";
 import type { BaselineSourceRow } from "@media-ref/db";
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
 import { afterEach, describe, expect, test } from "vite-plus/test";
 import { createBackgroundWorker } from "../src/index.ts";
+import placeholderTailTmdbSeason from "../../../packages/core/tests/fixtures/variety/placeholder-tail-tmdb-season.json" with { type: "json" };
 import { createFakeOutboundClient, premieredOn } from "./bilibili-premiere.ts";
 
 function jsonResponse(url: string, payload: unknown, status = 200): ExternalHttpResponse {
@@ -792,5 +795,299 @@ describe("review rules re-check of confirmed associations (#296)", () => {
         `^${DELISTED_BY_REVIEW_RULES_REASON}: catalog_extra_cut: 「一年一度喜剧大赛·纯享版」`,
       ),
     );
+  });
+
+  // #359: 王牌对王牌 S7's 24 iQIYI parts (第1期(一)(二) …), linearly mapped to S7 E1–open by change
+  // request 03e3d087 before the gate held such mappings (#354). Collection and TMDB season as live.
+  test("takes down parts of one installment linearly mapped to separate catalog episodes (#359)", async () => {
+    const testDb: TestDbHandle = await createTestDb();
+    handles.push(testDb);
+    const db = testDb.writeDb;
+    const now = new Date("2026-12-08T00:07:00.000Z");
+    const sample = placeholderTailTmdbSeason["iqiyi:4722049533329101"];
+    const parts = sample.episodes as [string, string, string][];
+    type CatalogRow = [number, string | null, string | null];
+    const tmdbSeason = sample.catalogEpisodes as CatalogRow[];
+    // Each media below needs a TMDB ID of its own; all of them list 王牌对王牌's S7.
+    const tmdbIds = [sample.tmdb.slice("tmdb:tv:".length), "88581", "88582"] as const;
+
+    // Every album below lists the same 24 parts.
+    const iqiyi: Tier2Adapter<"iqiyi"> = {
+      namespace: "iqiyi",
+      tier: 2,
+      parseInput: (raw) => ({ kind: "album", id: raw, canonicalId: raw }),
+      canonicalize: async (raw) => raw,
+      async fetchCollection(canonicalId) {
+        return {
+          status: "found",
+          info: {
+            namespace: "iqiyi",
+            canonicalId,
+            title: sample.title,
+            year: sample.year,
+            mediaType: "tv",
+            featureEpisodeCount: parts.length,
+            featureEpisodes: parts.map(([title, longTitle, airDate], i) => ({
+              index: i + 1,
+              title,
+              longTitle,
+              airDate,
+            })),
+          },
+        };
+      },
+    };
+    const tmdbEpisodes = (rows: readonly CatalogRow[]) =>
+      rows.map(([episode, name, airDate]) => ({
+        episode_number: episode,
+        name,
+        air_date: airDate,
+        runtime: null,
+      }));
+    const tmdbStub = (request: ExternalHttpRequest): ExternalHttpResponse => {
+      const url = request.url;
+      if (tmdbIds.some((id) => url.includes(`/tv/${id}/season/${sample.season}`))) {
+        return jsonResponse(url, { episodes: tmdbEpisodes(tmdbSeason) });
+      }
+      // A show whose TMDB season names each part as iQIYI does.
+      if (url.includes("/tv/990001/season/1")) {
+        return jsonResponse(url, {
+          episodes: tmdbEpisodes(parts.map(([title, , airDate], i) => [i + 1, title, airDate])),
+        });
+      }
+      throw new Error(`Unexpected request: ${request.namespace} ${url}`);
+    };
+
+    const addMedia = async (input: {
+      title: string;
+      baseline: BaselineSourceRow;
+      season: number;
+      episodeCount: number;
+      tmdb?: string;
+    }) => {
+      const mediaId = (
+        await db
+          .insertInto("media")
+          .values({
+            type: "tv",
+            title: input.title,
+            year: 2016,
+            baseline: input.baseline,
+            seasons: JSON.stringify([
+              { season: input.season, episodeCount: input.episodeCount, airYear: sample.airYear },
+            ]),
+          })
+          .returning("id")
+          .executeTakeFirstOrThrow()
+      ).id;
+      if (input.tmdb) {
+        await db
+          .insertInto("associations")
+          .values({
+            media_id: mediaId,
+            namespace: "tmdb",
+            native_id: input.tmdb,
+            status: "confirmed",
+            is_external_id: true,
+            source: "sync",
+          })
+          .execute();
+      }
+      return mediaId;
+    };
+    const addAlbum = async (input: {
+      mediaId: string;
+      nativeId: string;
+      season: number;
+      baseline: BaselineSourceRow;
+      nonLinear?: boolean;
+      approvalEvidence?: unknown;
+    }) => {
+      const variant = await db
+        .insertInto("variants")
+        .values({ media_id: input.mediaId, platform: "iqiyi", description: input.nativeId })
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      const association = await db
+        .insertInto("associations")
+        .values({
+          media_id: input.mediaId,
+          namespace: "iqiyi",
+          native_id: input.nativeId,
+          variant_id: variant.id,
+          status: "confirmed",
+        })
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      const segment = {
+        season: input.season,
+        episodeStart: 1,
+        episodeEnd: null,
+        targetEpisodeStart: 1,
+        baseline: input.baseline,
+        nonLinear: input.nonLinear ?? false,
+        needsReview: false,
+      };
+      await db
+        .insertInto("segments")
+        .values({
+          association_id: association.id,
+          season: input.season,
+          episode_start: 1,
+          episode_end: null,
+          target_episode_start: 1,
+          baseline: input.baseline,
+          non_linear: input.nonLinear ?? false,
+        })
+        .execute();
+      const changeRequest = input.approvalEvidence
+        ? await db
+            .insertInto("change_requests")
+            .values({
+              status: "approved",
+              submitter_user_id: await ensureReviewAgentUser(db),
+              media_id: input.mediaId,
+              target_external_key: `media:${input.mediaId}`,
+              namespace: "iqiyi",
+              raw_native_id: input.nativeId,
+              native_id: input.nativeId,
+              segments: JSON.stringify([segment]),
+              evidence: JSON.stringify(input.approvalEvidence),
+            })
+            .returning("id")
+            .executeTakeFirstOrThrow()
+        : null;
+      const revision = await db
+        .insertInto("association_revisions")
+        .values({
+          association_id: association.id,
+          revision_number: 1,
+          variant_id: variant.id,
+          status: "confirmed",
+          change_request_id: changeRequest?.id ?? null,
+          segments: JSON.stringify([segment]),
+        })
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      await db
+        .updateTable("associations")
+        .set({ current_revision_id: revision.id })
+        .where("id", "=", association.id)
+        .execute();
+      return association.id;
+    };
+    const wangpaiSeason = async (title: string, tmdbId: string) =>
+      addMedia({
+        title,
+        baseline: "tmdb",
+        season: sample.season,
+        episodeCount: tmdbSeason.length,
+        tmdb: `tv:${tmdbId}`,
+      });
+
+    // The live mapping: TMDB counts one episode per installment (27 listed, 13..27 placeholders).
+    const wrong = await addAlbum({
+      mediaId: await wangpaiSeason(sample.media, tmdbIds[0]),
+      nativeId: "4722049533329101",
+      season: sample.season,
+      baseline: "tmdb",
+    });
+    // The same parts mapped non-linearly.
+    const nonLinear = await addAlbum({
+      mediaId: await wangpaiSeason(`${sample.media} 非线性`, tmdbIds[1]),
+      nativeId: "4722049533329102",
+      season: sample.season,
+      baseline: "tmdb",
+      nonLinear: true,
+    });
+    // Approved by the review agent over the gate's own segment_split_installment_entries.
+    const overridden = await addAlbum({
+      mediaId: await wangpaiSeason(`${sample.media} 已复核`, tmdbIds[2]),
+      nativeId: "4722049533329103",
+      season: sample.season,
+      baseline: "tmdb",
+      approvalEvidence: {
+        catalog: { title: sample.media, aliases: [] },
+        gate: { conflicts: [{ step: 2, code: "segment_split_installment_entries" }] },
+      },
+    });
+    // Catalogs that list the parts: TMDB titles naming them, and 豆瓣's count of exactly 24.
+    const byTitle = await addAlbum({
+      mediaId: await addMedia({
+        title: `${sample.media} 按标题`,
+        baseline: "tmdb",
+        season: 1,
+        episodeCount: 24,
+        tmdb: "tv:990001",
+      }),
+      nativeId: "4722049533329104",
+      season: 1,
+      baseline: "tmdb",
+    });
+    const byCount = await addAlbum({
+      mediaId: await addMedia({
+        title: `${sample.media} 豆瓣`,
+        baseline: "douban",
+        season: 1,
+        episodeCount: 24,
+      }),
+      nativeId: "4722049533329105",
+      season: 1,
+      baseline: "douban",
+    });
+
+    const emitted: JobQueueMessage[] = [];
+    const worker = createBackgroundWorker({
+      db,
+      outbound: createFakeOutboundClient({ fetchExternal: tmdbStub }),
+      adapterRegistry: createAdapterRegistry([iqiyi]),
+      queue: {
+        async send(message) {
+          emitted.push(message);
+        },
+      },
+      config: {
+        enableDailyTmdbSync: false,
+        enableExplorationScheduling: false,
+        defaultRetryDelayMs: 0,
+        tmdb: { accessToken: "test-tmdb-token" },
+      },
+      now: () => now,
+    });
+    await worker.scheduled(scheduledAt(now));
+    const rechecks = emitted.filter((m) => m.jobType === REVIEW_RULES_RECHECK_JOB_TYPE);
+    expect(rechecks).toHaveLength(5);
+    await worker.queue(queueBatch(rechecks, now));
+
+    const statuses = new Map(
+      (await db.selectFrom("associations").select(["id", "status"]).execute()).map((r) => [
+        r.id,
+        r.status,
+      ]),
+    );
+    expect(statuses.get(wrong)).toBe("delisted");
+    for (const id of [nonLinear, overridden, byTitle, byCount]) {
+      expect(statuses.get(id)).toBe("confirmed");
+    }
+    const revision = await db
+      .selectFrom("association_revisions")
+      .select("reason")
+      .where("association_id", "=", wrong)
+      .where("status", "=", "delisted")
+      .executeTakeFirstOrThrow();
+    expect(revision.reason).toContain(
+      `${DELISTED_BY_REVIEW_RULES_REASON}: segment_split_installment_entries: Platform entries 第1期(一), 第1期(二)`,
+    );
+    expect(revision.reason).toContain("S7E1, S7E2");
+    const results = await db
+      .selectFrom("background_jobs")
+      .select("result")
+      .where("job_type", "=", REVIEW_RULES_RECHECK_JOB_TYPE)
+      .execute();
+    expect(
+      results
+        .map((j) => (j.result as { outcome?: string }).outcome)
+        .toSorted((a, b) => String(a).localeCompare(String(b))),
+    ).toEqual(["delisted", "still_valid", "still_valid", "still_valid", "still_valid"]);
   });
 });

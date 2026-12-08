@@ -1637,14 +1637,20 @@ function unmappedPositionsAreExtras(
  * share one air date, or each aired on its entry's date. Without the catalog's episodes, only a
  * season whose episode count equals the entries mapped into it shows the catalog counting the
  * parts (豆瓣's 24 for 12 cases × 上/下). Anything else needs a non-linear mapping of the season.
+ * Non-linear segments map no entry to an episode and are left out. Step 2 checks new submissions
+ * with it; the review-rules re-check applies it to associations confirmed before it (#359).
  */
-function splitInstallmentConflict(
+export function splitInstallmentConflict(
   catalog: CatalogEvidence,
   collection: CollectionInfo,
-  segments: readonly NormalizedSegment[],
-  seasonMap: ReadonlyMap<number, SeasonSnapshot>,
+  allSegments: readonly Pick<
+    NormalizedSegment,
+    "season" | "episodeStart" | "episodeEnd" | "targetEpisodeStart" | "baseline" | "nonLinear"
+  >[],
 ): EvidenceGateConflict | null {
   if (!isPlatformNamespace(collection.namespace)) return null;
+  const segments = allSegments.filter((s) => !s.nonLinear);
+  const seasonMap = new Map(catalog.seasons.map((s) => [s.season, s]));
   const byPosition = new Map(collection.featureEpisodes.map((ep) => [ep.index, ep]));
   type Mapped = { entry: FeatureEpisode; season: number; episode: number; baseline: Namespace };
   // Keyed by season too: a merged collection whose numbering restarts each season repeats 第1期.
@@ -1981,12 +1987,7 @@ export function evaluateEvidenceGateStep2(
     expectedTargetStart += maxSpan;
   }
 
-  const split = splitInstallmentConflict(
-    context.catalog,
-    context.collection,
-    sortedSegments,
-    seasonMap,
-  );
+  const split = splitInstallmentConflict(context.catalog, context.collection, sortedSegments);
   if (split) conflicts.push(split);
 
   if (canVerifyTotals) {

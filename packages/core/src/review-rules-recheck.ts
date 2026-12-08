@@ -10,6 +10,9 @@
  * its evidence. Anything short of a clear hit (a transient fetch error, no runtimes to compare)
  * leaves the association as it is. The job calls no model, so a sweep costs one platform fetch and
  * at most a TMDB season fetch per mapped season.
+ *
+ * Besides the review agent's blockers, it re-applies evidence-gate rules that a confirmed mapping
+ * can be judged by alone and that an approval made before them never saw (#359).
  */
 import { PLATFORM_NAMESPACES } from "@media-ref/client";
 import type { Db } from "@media-ref/db";
@@ -20,13 +23,10 @@ import {
   type AdapterRegistry,
   type CollectionEvidenceResult,
 } from "./adapters/index.ts";
-import {
-  catalogRuntimeSeconds,
-  derivativeWorkSignal,
-  mappedPositions,
-  type DerivativeWorkSignal,
-} from "./derivative-work.ts";
+import { hasSplitInstallments } from "./adapters/variety.ts";
+import { catalogRuntimeSeconds, derivativeWorkSignal, mappedPositions } from "./derivative-work.ts";
 import { reopenDemandsAfterSegmentMoveInTx } from "./demands.ts";
+import { splitInstallmentConflict, type CatalogEvidence } from "./evidence-gate.ts";
 import { loadCatalogEvidenceForMedia, writeDelistedRevisionInTx } from "./invalidation.ts";
 import { enqueueJob, type JobExecutionOutcome, type JobHandler } from "./jobs.ts";
 import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
@@ -43,8 +43,11 @@ export const REVIEW_RULES_RECHECK_JOB_TYPE = "review_rules_recheck";
  * - 1: derivative works, by title, episode titles or episode runtime against TMDB's (#241, #290).
  * - 2: a show's regular broadcast (第N期上/下) on the catalog entry of an extra cut such as its
  *   纯享版 (#327).
+ * - 3: parts of one installment (第1期(一)(二)) linearly mapped to separate catalog episodes the
+ *   catalog does not list as those parts, the evidence gate's `segment_split_installment_entries`
+ *   (#354, #359).
  */
-export const REVIEW_RULES_VERSION = 2;
+export const REVIEW_RULES_VERSION = 3;
 
 /** Associations queued per sweep. */
 export const REVIEW_RULES_RECHECK_BATCH_SIZE = 25;
@@ -129,49 +132,69 @@ export interface ReviewRulesRecheckJobOptions {
   tmdbGateway?: TmdbGateway;
 }
 
+/** What the evidence check recorded on the change request that approved a revision. */
+type ApprovalEvidence = {
+  catalog?: { title?: unknown; originalTitle?: unknown; aliases?: unknown };
+  gate?: { conflicts?: unknown };
+} | null;
+
+/** The evidence of the change request that approved `revisionId`, if one did. */
+async function approvalEvidence(db: Db, revisionId: string | null): Promise<ApprovalEvidence> {
+  if (!revisionId) return null;
+  // A segment correction or a restore writes a revision with no request of its own; its approval
+  // is the revision its restored_from_revision_id points at, as in the revocation path.
+  const row = await db
+    .selectFrom("association_revisions as r")
+    .innerJoin("association_revisions as origin", (join) =>
+      join.on(
+        "origin.id",
+        "=",
+        sql<string>`coalesce(${sql.ref("r.restored_from_revision_id")}, ${sql.ref("r.id")})`,
+      ),
+    )
+    .innerJoin("change_requests as cr", "cr.id", "origin.change_request_id")
+    .select("cr.evidence")
+    .where("r.id", "=", revisionId)
+    .executeTakeFirst();
+  const evidence: unknown =
+    typeof row?.evidence === "string" ? JSON.parse(row.evidence) : row?.evidence;
+  return typeof evidence === "object" && evidence !== null ? (evidence as ApprovalEvidence) : null;
+}
+
 /**
  * The titles the catalog side knows the media by: the media's own, and the catalog title and
  * aliases recorded when the current revision's approving change request was checked. A derivative marker in
  * any of them (a documentary called 「……解说」) is the catalog's own and does not count.
  */
-async function catalogTitles(
-  db: Db,
+function catalogTitles(
   media: { title: string; originalTitle?: string | null },
-  revisionId: string | null,
-): Promise<string[]> {
-  const titles = [media.title, media.originalTitle ?? null];
-  if (revisionId) {
-    // A segment correction or a restore writes a revision with no request of its own; its approval
-    // is the revision its restored_from_revision_id points at, as in the revocation path.
-    const row = await db
-      .selectFrom("association_revisions as r")
-      .innerJoin("association_revisions as origin", (join) =>
-        join.on(
-          "origin.id",
-          "=",
-          sql<string>`coalesce(${sql.ref("r.restored_from_revision_id")}, ${sql.ref("r.id")})`,
-        ),
-      )
-      .innerJoin("change_requests as cr", "cr.id", "origin.change_request_id")
-      .select("cr.evidence")
-      .where("r.id", "=", revisionId)
-      .executeTakeFirst();
-    const evidence = (
-      typeof row?.evidence === "string" ? JSON.parse(row.evidence) : row?.evidence
-    ) as
-      | { catalog?: { title?: unknown; originalTitle?: unknown; aliases?: unknown } }
-      | null
-      | undefined;
-    const catalog = evidence?.catalog;
-    titles.push(
-      typeof catalog?.title === "string" ? catalog.title : null,
-      typeof catalog?.originalTitle === "string" ? catalog.originalTitle : null,
-      ...(Array.isArray(catalog?.aliases)
-        ? catalog.aliases.filter((a): a is string => typeof a === "string")
-        : []),
-    );
-  }
+  evidence: ApprovalEvidence,
+): string[] {
+  const catalog = evidence?.catalog;
+  const titles = [
+    media.title,
+    media.originalTitle ?? null,
+    typeof catalog?.title === "string" ? catalog.title : null,
+    typeof catalog?.originalTitle === "string" ? catalog.originalTitle : null,
+    ...(Array.isArray(catalog?.aliases)
+      ? catalog.aliases.filter((a): a is string => typeof a === "string")
+      : []),
+  ];
   return titles.filter((t): t is string => typeof t === "string" && t.length > 0);
+}
+
+/**
+ * Whether the evidence gate already reported `code` when the approval was checked: the review agent
+ * then approved over it (an overridable conflict), and the re-check does not second-guess that.
+ */
+function approvedOverConflict(evidence: ApprovalEvidence, code: string): boolean {
+  const conflicts = evidence?.gate?.conflicts;
+  return (
+    Array.isArray(conflicts) &&
+    conflicts.some(
+      (c) => typeof c === "object" && c !== null && (c as { code?: unknown }).code === code,
+    )
+  );
 }
 
 export function createReviewRulesRecheckJobHandler(
@@ -298,16 +321,45 @@ export function createReviewRulesRecheckJobHandler(
       collection.info.featureEpisodes.length,
       (season) => catalog.seasons.find((s) => s.season === season)?.episodeCount ?? null,
     );
-    const signal: DerivativeWorkSignal | null = derivativeWorkSignal(
-      await catalogTitles(
-        ctx.db,
-        { title: catalog.title, originalTitle: catalog.originalTitle },
-        association.current_revision_id,
-      ),
+    const evidence = await approvalEvidence(ctx.db, association.current_revision_id);
+    let signal: { code: string; detail: string } | null = derivativeWorkSignal(
+      catalogTitles({ title: catalog.title, originalTitle: catalog.originalTitle }, evidence),
       collection.info,
       runtime,
       positions,
     );
+
+    // Parts of one installment mapped linearly, as the evidence gate now holds them (#359). It reads
+    // the TMDB episodes of the linear segments' seasons as the evidence job does, so the catalog's
+    // own titles and air dates can show it lists the parts; a catalog with no episode list (豆瓣)
+    // falls back to the season's count. A failed fetch is retried, not read as "no episodes".
+    const linearSegments = segments.filter((s) => !s.nonLinear);
+    if (
+      !signal &&
+      linearSegments.length > 0 &&
+      hasSplitInstallments(collection.info.featureEpisodes) &&
+      !approvedOverConflict(evidence, "segment_split_installment_entries")
+    ) {
+      let splitCatalog: CatalogEvidence = withEpisodes;
+      if (catalog.mediaType === "tv") {
+        try {
+          splitCatalog = await withSegmentSeasonEpisodes(
+            options.tmdbGateway ?? createTmdbGateway(ctx.outbound, options.tmdbConfig),
+            withEpisodes,
+            linearSegments,
+            { throwOnFetchError: true },
+          );
+        } catch (error) {
+          return {
+            status: "retry",
+            errorMessage:
+              error instanceof Error ? error.message : "review_rules_recheck_tmdb_fetch_failed",
+          };
+        }
+      }
+      const split = splitInstallmentConflict(splitCatalog, collection.info, segments);
+      if (split) signal = { code: split.code, detail: split.message };
+    }
 
     if (!signal) {
       return {
