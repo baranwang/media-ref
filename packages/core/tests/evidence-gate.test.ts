@@ -3211,4 +3211,39 @@ describe("Evidence Gate Step 2: parts of one installment mapped linearly (#354)"
     // Without episodes: a season counting exactly the platform's parts (豆瓣's 24 for 12 × 2).
     expect(gate(catalogOf({ episodeCount: 24 }), collectionOf()).decision).toBe("pass");
   });
+
+  test("a merged collection whose installment numbers restart each season is not held", () => {
+    // 第1期 第2期 in S1, then 第1期 第2期 again in S2: one entry per episode, not parts.
+    const collection: CollectionInfo = {
+      ...collectionOf(),
+      featureEpisodeCount: 4,
+      featureEpisodes: ["第1期", "第2期", "第1期", "第2期"].map((title, i) => ({
+        index: i + 1,
+        title,
+        longTitle: title,
+        airDate: null,
+      })),
+    };
+    const catalog: CatalogEvidence = {
+      ...catalogOf(),
+      seasons: [
+        { season: 1, episodeCount: 2, airYear: 2016 },
+        { season: 2, episodeCount: 2, airYear: 2017 },
+      ],
+      // Generic titles and no dates: nothing in the catalog itself tells the parts apart.
+      seasonEpisodes: Object.fromEntries(
+        [1, 2].map((season) => [
+          season,
+          [1, 2].map((episode) => ({ episode, title: `第 ${episode} 集`, airDate: null })),
+        ]),
+      ),
+    };
+    const seasonSegment = (season: number, targetEpisodeStart: number) => ({
+      ...segment(false, 2),
+      season,
+      targetEpisodeStart,
+    });
+    const result = gate(catalog, collection, [seasonSegment(1, 1), seasonSegment(2, 3)]);
+    expect(codes(result)).not.toContain("segment_split_installment_entries");
+  });
 });

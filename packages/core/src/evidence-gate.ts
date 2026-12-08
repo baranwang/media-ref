@@ -1647,7 +1647,8 @@ function splitInstallmentConflict(
   if (!isPlatformNamespace(collection.namespace)) return null;
   const byPosition = new Map(collection.featureEpisodes.map((ep) => [ep.index, ep]));
   type Mapped = { entry: FeatureEpisode; season: number; episode: number; baseline: Namespace };
-  const installments = new Map<number, Mapped[]>();
+  // Keyed by season too: a merged collection whose numbering restarts each season repeats 第1期.
+  const installments = new Map<string, { number: number; group: Mapped[] }>();
   const mappedPerSeason = new Map<number, Set<number>>();
   for (const seg of segments) {
     const count = seasonMap.get(seg.season)?.episodeCount ?? 0;
@@ -1661,12 +1662,13 @@ function splitInstallmentConflict(
       mappedPerSeason.set(seg.season, mapped);
       const number = episodeInstallment(entry)?.number;
       if (number === undefined) continue;
-      const group = installments.get(number) ?? [];
-      group.push({ entry, season: seg.season, episode, baseline: seg.baseline });
-      installments.set(number, group);
+      const key = `${seg.baseline}:${seg.season}:${number}`;
+      const bucket = installments.get(key) ?? { number, group: [] };
+      bucket.group.push({ entry, season: seg.season, episode, baseline: seg.baseline });
+      installments.set(key, bucket);
     }
   }
-  for (const [number, group] of installments) {
+  for (const { number, group } of installments.values()) {
     if (group.length < 2) continue;
     const catalogEpisodes = group.map(({ season, episode, baseline }) =>
       baseline === catalog.namespace
