@@ -33,7 +33,7 @@ const DEFAULT_DEMANDS_LIMIT = 20;
 const DEFAULT_ACTIVITY_LIMIT = 20;
 const MAX_ACTIVITY_LIMIT = 50;
 const MAX_PAGE = 100;
-const ACTIVITY_DETAIL_WAIT_MS = 500;
+const CARD_DETAIL_WAIT_MS = 500;
 
 interface InLibrary {
   mediaId: string;
@@ -257,12 +257,42 @@ export const browseServiceImpl: ServiceImpl<typeof proto.BrowseService> = {
       });
     }
 
-    const pattern = `%${escapeLike(query)}%`;
+    // Catalog results run alongside the library lookup; they are awaited only to fill a short list.
+    const remoteLoading = searchCatalogTitles(query, browseOptions(runtime)).then(
+      async (remote) => ({
+        remote,
+        library: await lookupLibrary(
+          runtime,
+          remote.map((c) => c.key),
+        ),
+      }),
+    );
+    remoteLoading.catch(() => undefined);
+
+    const escaped = escapeLike(query);
+    const pattern = `%${escaped}%`;
     const rows = await runtime.dbRead
       .selectFrom("media")
       .select("id")
       .where("merged_into_media_id", "is", null)
       .where((eb) => eb.or([eb("title", "ilike", pattern), eb("original_title", "ilike", pattern)]))
+      // Exact title first, then titles starting with the query, then the rest; shorter titles are closer.
+      .orderBy((eb) =>
+        eb
+          .case()
+          .when(eb.or([eb("title", "ilike", escaped), eb("original_title", "ilike", escaped)]))
+          .then(0)
+          .when(
+            eb.or([
+              eb("title", "ilike", `${escaped}%`),
+              eb("original_title", "ilike", `${escaped}%`),
+            ]),
+          )
+          .then(1)
+          .else(2)
+          .end(),
+      )
+      .orderBy((eb) => eb.fn("char_length", ["title"]))
       .orderBy("updated_at", "desc")
       .limit(limit)
       .execute();
@@ -276,17 +306,13 @@ export const browseServiceImpl: ServiceImpl<typeof proto.BrowseService> = {
       const hit = local.get(row.id);
       if (hit && !seenMedia.has(hit.library.mediaId)) {
         seenMedia.add(hit.library.mediaId);
-        cards.push(cardForDocument(runtime, hit.document));
+        cards.push(cardForDocument(runtime, hit.document, CARD_DETAIL_WAIT_MS));
       }
     }
     const items = await Promise.all(cards);
 
     if (items.length < limit) {
-      const remote = await searchCatalogTitles(query, browseOptions(runtime));
-      const remoteLibrary = await lookupLibrary(
-        runtime,
-        remote.map((c) => c.key),
-      );
+      const { remote, library: remoteLibrary } = await remoteLoading;
       for (const card of remote) {
         const library = remoteLibrary.get(card.key)?.library;
         if (library && seenMedia.has(library.mediaId)) {
@@ -376,7 +402,7 @@ export const browseServiceImpl: ServiceImpl<typeof proto.BrowseService> = {
       [...library].map(async ([mediaId, hit]) => {
         // A title new to the feed has no cached artwork yet, and one slow catalog site would
         // hold the whole feed; it gets its poster on the next refresh.
-        cards.set(mediaId, await cardForDocument(runtime, hit.document, ACTIVITY_DETAIL_WAIT_MS));
+        cards.set(mediaId, await cardForDocument(runtime, hit.document, CARD_DETAIL_WAIT_MS));
       }),
     );
     const toProto = (a: (typeof all)[number]) => {
