@@ -6,8 +6,6 @@ AI_PROVIDER=
 AI_MODEL=
 # Magpie credential for model calls and web tools through HK.
 MAGPIE_GATEWAY_KEY=
-# Token for submitting model usage to tokens.ci.
-TOKENS_API_TOKEN=
 # JSON map of outbound routes by namespace.
 OUTBOUND_PROXY_CONFIG=
 # Maximum number of background jobs claimed per batch.

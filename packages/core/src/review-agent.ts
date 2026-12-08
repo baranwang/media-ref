@@ -89,7 +89,6 @@ import type { ModelToolCall, ModelToolDefinition } from "./outbound.ts";
 import { seasonCoverageConflict, type SeasonEpisode } from "./season-coverage.ts";
 import { createTmdbGateway, type TmdbGateway, type TmdbGatewayConfig } from "./tmdb.ts";
 import { formatUtcDate } from "./tmdb-sync.ts";
-import { reportPiUsage } from "./tokens-report.ts";
 
 export const REVIEW_AGENT_JOB_TYPE = "review_agent";
 export const REVIEW_AGENT_USER_ID = "system:review-agent";
@@ -1430,7 +1429,7 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
     };
 
     const budget = createSessionBudget(ctx.outbound, clockMs() + config.maxDurationMs, clockMs);
-    const usage: SessionUsage = { tokens: 0, byModel: new Map() };
+    const usage: SessionUsage = { tokens: 0 };
     let stop: SessionStop;
     try {
       const toolCtx: ToolContext = {
@@ -1628,10 +1627,6 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
     } finally {
       budget.dispose();
       await recordExplorationTokens(ctx.db, ctx.now, usage.tokens);
-      await reportPiUsage(ctx.db, ctx.outbound, [...usage.byModel.values()], {
-        now: ctx.now,
-        ...(config.tokensApiToken ? { token: config.tokensApiToken } : {}),
-      });
     }
 
     // An outage says nothing about the requests: review them again later, and reply then. It

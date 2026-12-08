@@ -1601,10 +1601,9 @@ describe("catalog-group exploration", () => {
       ]);
       const day = await testDb.readDb
         .selectFrom("exploration_daily_budget")
-        .select(["tokens_used", "pi_usage"])
+        .select("tokens_used")
         .executeTakeFirstOrThrow();
       expect(Number(day.tokens_used)).toBe(5 * calls);
-      expect(day.pi_usage).toMatchObject({ "test-model": { messages: calls } });
     },
   );
 

@@ -105,8 +105,7 @@ B 站无角标），会让后面的集号整体错位。所以由适配器统一
 pi 流式调用。配置：`AI_MODEL=group/auto`，密钥 `MAGPIE_GATEWAY_KEY`；没有密钥时退回
 AI Gateway（`AI_GATEWAY_ID`，chat completions 格式）。同一任务的所有调用带同一个会话编号，保持路由和提示缓存不变。
 每轮回复原样存下 pi 的消息，下一轮照原样发回，上游返回的加密推理（`store: false` 下只有带
-`encrypted_content` 的能回放）因此跨轮保留。请求带 `x-magpie-response-model: member`，回复里的
-`model` 才是实际作答的模型，token 按它上报。
+`encrypted_content` 的能回放）因此跨轮保留。
 
 ### 3.1 开放工具
 
@@ -119,17 +118,14 @@ AI Gateway（`AI_GATEWAY_ID`，chat completions 格式）。同一任务的所�
 - `get_collection`：拉取一个合集和它的正片分集，唯一能把合集放进候选集合的工具；
 - `get_catalog_season`：基准目录的季与集；
 - `search_web`：一次单独的模型调用，带 Responses 内置的 `web_search` 工具（`allowed_domains`
-  用它的 `filters`），token 计入上报，不占任务的 token 预算；不走 magpie 的搜索 MCP，因为那边
-  自己调模型，token 不会返回。`fetch_web_page`：magpie 搜索 MCP 的 `web_fetch`，不耗模型 token。
+  用它的 `filters`），不占任务的 token 预算。`fetch_web_page`：magpie 搜索 MCP 的 `web_fetch`，不耗模型 token。
   模型看到的名字和内置工具不同，免得重名（#341）。主模型自己的 `web_search` 也开着，一个坏了还有另一个。
 
 搜索结果和网页只是线索，提交前必须用 `get_collection` 拉过。每个任务最多 64 步、5 分钟、
 200 万 token（输入加输出，`EXPLORATION_MAX_TASK_TOKENS`）。步数或 token 用完时，没结论的平台
 按未找到退避，不会马上重跑。
 
-当天按模型的用量累计在 `exploration_daily_budget.pi_usage`（UTC 日）。配了 `TOKENS_API_TOKEN` 时，
-每次会话后把当天的累计提交到 tokens.ci，客户端记为 pi，设备名 MediaRef（和 douban-bridge 同一格式）。
-tokens.ci 对同一设备、同一天只保留最新值，所以每次都要提交当天全量，不能只报增量。
+模型用量（tokens.ci 等）由 magpie 网关上报，worker 不再统计和提交。
 
 2026-11-26 用平台方向 6 个样本冒烟：上一轮的命中都还在，另外找到一部片名不同的
 （《血意少年》在 B 站叫《热血少年》）；每个样本约 10 次调用、3–4 万 token、30 秒。

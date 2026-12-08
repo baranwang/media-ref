@@ -612,11 +612,10 @@ describe("review agent (#75)", () => {
     // Two turns of 1100 tokens count towards the day's model usage, and one review is used.
     const budget = await testDb.readDb
       .selectFrom("exploration_daily_budget")
-      .select(["tokens_used", "review_consumed", "pi_usage"])
+      .select(["tokens_used", "review_consumed"])
       .executeTakeFirstOrThrow();
     expect(Number(budget.tokens_used)).toBe(2200);
     expect(budget.review_consumed).toBe(1);
-    expect(budget.pi_usage).toMatchObject({ "test-model": { input: 2000, output: 200 } });
   });
 
   test("two collections of the same work are decided in one session, each with its own verdict", async () => {
