@@ -267,7 +267,8 @@ export const browseServiceImpl: ServiceImpl<typeof proto.BrowseService> = {
         ),
       }),
     );
-    remoteLoading.catch(() => undefined);
+    // Keep the request alive until the lookup and its cache write finish, even if unused.
+    scheduleBackgroundTask(runtime, () => remoteLoading);
 
     const escaped = escapeLike(query);
     const pattern = `%${escaped}%`;
