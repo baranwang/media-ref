@@ -552,6 +552,7 @@ export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWo
       }
 
       // Film pages with only trailers so far: read them again so they turn to the feature (#240).
+      // Airing series pages mapped as a whole: refresh how many episodes their bar shows (#365).
       // Every quarter hour is enough for a daily re-read and keeps the sweep's scan rare.
       if (
         now.getUTCMinutes() % 15 === 0 &&
