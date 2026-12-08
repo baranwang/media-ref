@@ -13,6 +13,7 @@ export const Route = createFileRoute("/sitemap.xml")({
         const media = await fetchSitemapMedia();
         const xml = sitemapXml(SITE_URL, [
           { path: "/" },
+          { path: "/privacy" },
           ...BROWSE_SLUGS.map((slug) => ({ path: `/discover/${slug}` })),
           ...docsSource.getPages().map((page) => ({ path: page.url })),
           ...media.map((m) => ({ path: `/media/${m.id}`, lastmod: m.updatedAt })),
