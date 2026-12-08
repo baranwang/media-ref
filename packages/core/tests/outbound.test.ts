@@ -410,51 +410,145 @@ describe("OutboundClient live HTTP routing", () => {
             result: { content: [{ type: "text", text: "found it" }], isError: false },
           });
         }
-        const chunk = {
-          id: "c1",
-          model: "group/cheap-first",
-          choices: [
-            { index: 0, delta: { role: "assistant", content: "hi" }, finish_reason: "stop" },
-          ],
-          usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
-        };
-        return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
-          headers: { "content-type": "text/event-stream", "x-magpie-model": "codearts/glm-5.3" },
-        });
+        return responsesStream(replies.shift()!, replies.length === 0);
       },
     };
+    // A Responses API stream: each output item added then done, then the usage. Older magpie names
+    // the routed model in a header; newer magpie in `response.model` (asked by request header).
+    const responsesStream = (items: Array<Record<string, unknown>>, inStream: boolean) => {
+      const events = [
+        { type: "response.created", response: { id: "resp_1", status: "in_progress" } },
+        ...items.flatMap((item, i) => [
+          { type: "response.output_item.added", output_index: i, item: { ...item, content: [] } },
+          { type: "response.output_item.done", output_index: i, item },
+        ]),
+        {
+          type: "response.completed",
+          response: {
+            id: "resp_1",
+            model: inStream ? "carpool/gpt-6.1-terra" : "group/auto",
+            status: "completed",
+            usage: {
+              input_tokens: 30,
+              input_tokens_details: { cached_tokens: 20 },
+              output_tokens: 2,
+              total_tokens: 32,
+            },
+          },
+        },
+      ];
+      return new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""), {
+        headers: {
+          "content-type": "text/event-stream",
+          ...(inStream ? {} : { "x-magpie-model": "carpool/gpt-6-luna" }),
+        },
+      });
+    };
+    const replies: Array<Array<Record<string, unknown>>> = [
+      [
+        { type: "reasoning", id: "rs_1", summary: [], encrypted_content: "sealed" },
+        // Without encrypted_content an item cannot be replayed under `store: false`.
+        { type: "reasoning", id: "rs_2", summary: [] },
+        {
+          type: "function_call",
+          id: "fc_1",
+          call_id: "call_1",
+          name: "get_collection",
+          arguments: '{"id":"ss1"}',
+        },
+      ],
+      [
+        {
+          type: "message",
+          id: "msg_1",
+          role: "assistant",
+          content: [{ type: "output_text", text: "done" }],
+        },
+      ],
+      [
+        {
+          type: "message",
+          id: "msg_2",
+          role: "assistant",
+          content: [{ type: "output_text", text: "found on v.qq.com" }],
+        },
+      ],
+    ];
     const outbound = createLiveOutboundClient({
       magpie: { fetcher, apiKey: "test-key" },
-      aiModel: "group/cheap-first",
+      aiModel: "group/auto",
     });
 
-    const response = await outbound.invokeModel({
+    const first = await outbound.invokeModel({
       messages: [{ role: "user", content: "hi" }],
+      tools: [{ name: "get_collection", description: "d", parameters: { type: "object" } }],
       webSearch: true,
       sessionId: "task-1",
     });
-    // The routed model from magpie's header, not the group the chunks echo.
-    expect(response).toMatchObject({
-      text: "hi",
-      model: "codearts/glm-5.3",
-      usage: { inputTokens: 10, outputTokens: 2 },
+    // The routed model from magpie's header, not the group the stream echoes.
+    expect(first).toMatchObject({
+      toolCalls: [{ name: "get_collection", arguments: { id: "ss1" } }],
+      model: "carpool/gpt-6-luna",
+      usage: { inputTokens: 10, outputTokens: 2, cacheReadTokens: 20 },
     });
-    expect(sent[0]!.url).toBe("http://magpie/v1/chat/completions");
+    expect(sent[0]!.url).toBe("http://magpie/v1/responses");
     expect(sent[0]!.headers.get("x-hk-service")).toBe("magpie");
     expect(sent[0]!.headers.get("authorization")).toBe("Bearer test-key");
+    expect(sent[0]!.headers.get("session-id")).toBe("task-1");
+    expect(sent[0]!.headers.get("x-magpie-response-model")).toBe("member");
     expect(sent[0]!.body).toMatchObject({
-      model: "group/cheap-first",
+      model: "group/auto",
       stream: true,
-      web_search_options: {},
+      store: false,
+      include: ["reasoning.encrypted_content"],
+      tools: [{ type: "function", name: "get_collection" }, { type: "web_search" }],
     });
+    // No effort is sent: the route keeps its own default.
+    expect(sent[0]!.body.reasoning).toBeUndefined();
 
-    expect(await outbound.callWebTool!("web_search", { query: "咒术回战 腾讯视频" })).toBe(
-      "found it",
-    );
-    expect(sent[1]!.headers.get("x-hk-service")).toBe("magpie");
-    expect(sent[1]!.body).toMatchObject({
+    expect(first.piMessage!.content.filter((b) => b.type === "thinking")).toHaveLength(2);
+    const call = first.toolCalls[0]!;
+    await outbound.invokeModel({
+      messages: [
+        { role: "user", content: "hi" },
+        { role: "assistant", content: "", toolCalls: [call], piMessage: first.piMessage! },
+        { role: "tool", toolCallId: call.id, name: call.name, content: "{}" },
+      ],
+      sessionId: "task-1",
+    });
+    // The turn goes back as pi got it: the sealed reasoning item, not the unreplayable one.
+    const input = sent[1]!.body.input as Array<Record<string, unknown>>;
+    expect(input.filter((i) => i.type === "reasoning")).toEqual([
+      { type: "reasoning", id: "rs_1", summary: [], encrypted_content: "sealed" },
+    ]);
+    expect(input.find((i) => i.type === "function_call")).toMatchObject({ call_id: "call_1" });
+    expect(sent[1]!.body.tools).toBeUndefined();
+
+    // web_search is a model call with the built-in tool, so its tokens come back with the answer.
+    const searched = await outbound.callWebTool!("web_search", {
+      query: "咒术回战 腾讯视频",
+      allowed_domains: ["v.qq.com"],
+    });
+    expect(searched).toMatchObject({
+      text: "found on v.qq.com",
+      model: {
+        model: "carpool/gpt-6.1-terra",
+        usage: { inputTokens: 10, outputTokens: 2, cacheReadTokens: 20 },
+      },
+    });
+    expect(sent[2]!.url).toBe("http://magpie/v1/responses");
+    expect(sent[2]!.body.tools).toEqual([
+      { type: "web_search", filters: { allowed_domains: ["v.qq.com"] } },
+    ]);
+    await expect(outbound.callWebTool!("web_search", { query: " " })).rejects.toThrow(/query/);
+
+    expect(await outbound.callWebTool!("web_fetch", { url: "https://v.qq.com/x" })).toEqual({
+      text: "found it",
+    });
+    expect(sent[3]!.headers.get("x-hk-service")).toBe("magpie");
+    expect(sent[3]!.body).toMatchObject({
       method: "tools/call",
-      params: { name: "web_search", arguments: { query: "咒术回战 腾讯视频" } },
+      params: { name: "web_fetch", arguments: { url: "https://v.qq.com/x" } },
     });
   });
 

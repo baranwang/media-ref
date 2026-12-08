@@ -1,10 +1,18 @@
-import type { AssistantMessage, JsonObject, Message, Model } from "@earendil-works/pi-ai";
+import type {
+  AssistantMessage,
+  JsonObject,
+  Message,
+  Model,
+  SimpleStreamOptions,
+  StreamFunction,
+} from "@earendil-works/pi-ai";
 import {
   CLOUDFLARE_GATEWAY_BINDING_AUTH_SENTINEL,
   createAiBindingFetch,
   type AiBinding,
 } from "@earendil-works/pi-ai/api/cloudflare-ai-binding";
 import { streamSimple as streamOpenAiCompletions } from "@earendil-works/pi-ai/api/openai-completions";
+import { streamSimple as streamOpenAiResponses } from "@earendil-works/pi-ai/api/openai-responses";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 
 export type ExternalTargetKind = "platform" | "catalog" | "oauth";
@@ -89,6 +97,8 @@ export interface ModelMessage {
   toolCallId?: string;
   name?: string;
   toolCalls?: ModelToolCall[];
+  /** An assistant turn's own pi message (Responses API), replayed as is so its reasoning carries over. */
+  piMessage?: AssistantMessage;
 }
 
 export interface ModelToolDefinition {
@@ -120,8 +130,11 @@ export interface ModelInvocationRequest {
   sessionId?: string;
   /** Extra AI Gateway log metadata (string values), e.g. demand and task ids. */
   metadata?: Record<string, string>;
-  /** Let the model use its provider's built-in web search (magpie: `web_search_options`). */
-  webSearch?: boolean;
+  /**
+   * Let the model use its provider's built-in web search (magpie: the Responses `web_search` tool;
+   * AI Gateway: `web_search_options`). `allowedDomains` limits it to those sites (magpie only).
+   */
+  webSearch?: boolean | { allowedDomains: string[] };
 }
 
 export interface ModelInvocationResponse {
@@ -138,21 +151,29 @@ export interface ModelInvocationResponse {
     cacheReadTokens?: number;
     cacheWriteTokens?: number;
   };
+  /** pi's message for this turn (Responses API only): put it on the transcript's assistant turn. */
+  piMessage?: AssistantMessage;
 }
 
-/** magpie's search MCP tools (`/mcp/magpie/web-search`). */
+/** `web_search` (a model call with built-in search) and `web_fetch` (magpie's search MCP). */
 export type WebToolName = "web_search" | "web_fetch";
+
+export interface WebToolResult {
+  text: string;
+  /** The model call behind `web_search`, so its tokens reach the session's totals. */
+  model?: ModelInvocationResponse;
+}
 
 export interface OutboundClient {
   fetchExternal(request: ExternalHttpRequest): Promise<ExternalHttpResponse>;
   sendEmail(message: EmailMessage): Promise<void>;
   invokeModel(request: ModelInvocationRequest): Promise<ModelInvocationResponse>;
-  /** Runs a magpie search MCP tool and returns its text; absent when magpie is not configured. */
+  /** Runs a web tool through magpie; absent when magpie is not configured. */
   callWebTool?(
     name: WebToolName,
     args: Record<string, unknown>,
     signal?: AbortSignal,
-  ): Promise<string>;
+  ): Promise<WebToolResult>;
 }
 
 /** magpie on the HK machine, reached through the `HK` binding (`x-hk-service: magpie`). */
@@ -283,8 +304,33 @@ const ZERO_USAGE = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
 
+type OpenAiApi = "openai-completions" | "openai-responses";
+
+/**
+ * pi's message without the reasoning items it cannot replay: with `store: false` only an item
+ * carrying its `encrypted_content` resolves upstream; any other is a 400.
+ */
+function replayable(message: AssistantMessage): AssistantMessage {
+  return {
+    ...message,
+    content: message.content.filter(
+      (block) => block.type !== "thinking" || hasEncryptedReasoning(block.thinkingSignature),
+    ),
+  };
+}
+
+function hasEncryptedReasoning(signature: string | undefined): boolean {
+  try {
+    return Boolean(
+      signature && (JSON.parse(signature) as { encrypted_content?: unknown }).encrypted_content,
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Our model-agnostic transcript as a pi context. */
-function toPiContext(request: ModelInvocationRequest, model: Model<"openai-completions">) {
+function toPiContext(request: ModelInvocationRequest, model: Model<OpenAiApi>) {
   const now = Date.now();
   const system: string[] = [];
   const messages: Message[] = [];
@@ -293,6 +339,8 @@ function toPiContext(request: ModelInvocationRequest, model: Model<"openai-compl
       system.push(msg.content);
     } else if (msg.role === "user") {
       messages.push({ role: "user", content: msg.content, timestamp: now });
+    } else if (msg.role === "assistant" && msg.piMessage?.api === model.api) {
+      messages.push(replayable(msg.piMessage));
     } else if (msg.role === "assistant") {
       const content: AssistantMessage["content"] = msg.content
         ? [{ type: "text", text: msg.content }]
@@ -334,31 +382,56 @@ const FINISH_REASONS: Partial<Record<AssistantMessage["stopReason"], ModelFinish
   length: "length",
 };
 
-/** One streamed OpenAI chat-completions call through pi, mapped back to our response shape. */
-async function invokeOpenAiCompatible(
-  model: Model<"openai-completions">,
+/** Adds built-in web search to the request body, in each API's own form. */
+function withWebSearch(
+  api: OpenAiApi,
+  payload: Record<string, unknown>,
+  webSearch: ModelInvocationRequest["webSearch"],
+): Record<string, unknown> {
+  if (api === "openai-completions") {
+    return webSearch ? { ...payload, web_search_options: {} } : payload;
+  }
+  // Reasoning items come back encrypted so the next turn can replay them (`store` is false).
+  const body = { ...payload, include: ["reasoning.encrypted_content"] };
+  if (!webSearch) {
+    return body;
+  }
+  const domains = typeof webSearch === "object" ? webSearch.allowedDomains : [];
+  const tool = {
+    type: "web_search",
+    ...(domains.length > 0 ? { filters: { allowed_domains: domains } } : {}),
+  };
+  return { ...body, tools: [...((payload.tools as unknown[] | undefined) ?? []), tool] };
+}
+
+/** One streamed OpenAI-compatible call through pi, mapped back to our response shape. */
+async function invokeOpenAiCompatible<TApi extends OpenAiApi>(
+  stream: StreamFunction<TApi, SimpleStreamOptions>,
+  model: Model<TApi>,
   request: ModelInvocationRequest,
-  streamOptions: Parameters<typeof streamOpenAiCompletions>[2],
+  streamOptions: SimpleStreamOptions,
   provider: string,
   signal: AbortSignal | undefined,
   /** Names the transport in errors. */
   label: string,
 ): Promise<ModelInvocationResponse> {
-  // magpie echoes the requested group in each chunk's `model`; the routed model is only in this header.
+  // Older magpie names the routed model only in this header; newer magpie, asked with
+  // `x-magpie-response-model: member`, names it in the Responses stream's `response.model`.
   let routedModel: string | undefined;
-  const message = await streamOpenAiCompletions(model, toPiContext(request, model), {
+  let streamedModel: string | undefined;
+  const message = await stream(model, toPiContext(request, model), {
     ...streamOptions,
     onResponse: (response) => {
       routedModel = response.headers["x-magpie-model"]?.trim() || undefined;
     },
-    ...(request.webSearch
-      ? {
-          onPayload: (payload: unknown) => ({
-            ...(payload as Record<string, unknown>),
-            web_search_options: {},
-          }),
-        }
-      : {}),
+    onProviderStreamEvent: (event: unknown) => {
+      const named = (event as { response?: { model?: unknown } }).response?.model;
+      if (typeof named === "string" && named.trim()) {
+        streamedModel = named.trim();
+      }
+    },
+    onPayload: (payload: unknown) =>
+      withWebSearch(model.api, payload as Record<string, unknown>, request.webSearch),
     ...(request.sessionId ? { sessionId: request.sessionId } : {}),
     ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
     ...(request.maxTokens !== undefined ? { maxTokens: request.maxTokens } : {}),
@@ -382,7 +455,7 @@ async function invokeOpenAiCompatible(
     content: text || null,
     text: text || null,
     toolCalls,
-    model: routedModel ?? message.responseModel ?? model.id,
+    model: routedModel ?? streamedModel ?? message.responseModel ?? model.id,
     provider,
     finishReason: FINISH_REASONS[message.stopReason] ?? "unknown",
     usage: {
@@ -391,6 +464,27 @@ async function invokeOpenAiCompatible(
       cacheReadTokens: message.usage.cacheRead,
       cacheWriteTokens: message.usage.cacheWrite,
     },
+    ...(model.api === "openai-responses" ? { piMessage: message } : {}),
+  };
+}
+
+/**
+ * A magpie model or group over the Responses API. `reasoning` stays false: pi then sends no
+ * effort and the route keeps its own default (true without an effort would send `effort: none`).
+ */
+function magpieModel(id: string, request: ModelInvocationRequest): Model<"openai-responses"> {
+  return {
+    id,
+    name: id,
+    api: "openai-responses",
+    provider: "openai-compatible",
+    baseUrl: `${MAGPIE_ORIGIN}/v1`,
+    reasoning: false,
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 128_000,
+    maxTokens: request.maxTokens ?? 1024,
+    compat: { sessionAffinityFormat: "openai" },
   };
 }
 
@@ -442,6 +536,7 @@ async function invokeViaAiGateway(
     ...(request.sessionId ? { "session.id": request.sessionId } : {}),
   };
   return invokeOpenAiCompatible(
+    streamOpenAiCompletions,
     model,
     request,
     {
@@ -472,6 +567,8 @@ function magpieFetch(magpie: MagpieConfig): typeof fetch {
     const headers = new Headers(request.headers);
     headers.set("x-hk-service", "magpie");
     headers.set("authorization", `Bearer ${magpie.apiKey}`);
+    // A caller with a gateway key gets the routed model in the reply's `model` only when it asks.
+    headers.set("x-magpie-response-model", "member");
     const url = new URL(request.url);
     return magpie.fetcher.fetch(`${MAGPIE_ORIGIN}${url.pathname}${url.search}`, {
       method: request.method,
@@ -484,7 +581,7 @@ function magpieFetch(magpie: MagpieConfig): typeof fetch {
   };
 }
 
-/** One model call to magpie's OpenAI-compatible gateway; the model id is a magpie model or group. */
+/** One Responses API call to magpie; the model id is a magpie model or group. */
 async function invokeViaMagpie(
   magpie: MagpieConfig,
   request: ModelInvocationRequest,
@@ -493,7 +590,8 @@ async function invokeViaMagpie(
 ): Promise<ModelInvocationResponse> {
   const modelId = (request.model ?? options.aiModel ?? DEFAULT_AI_MODEL).trim();
   return invokeOpenAiCompatible(
-    openAiModel(modelId, `${MAGPIE_ORIGIN}/v1`, request),
+    streamOpenAiResponses,
+    magpieModel(modelId, request),
     request,
     { fetch: magpieFetch(magpie), apiKey: magpie.apiKey },
     "magpie",
@@ -502,13 +600,50 @@ async function invokeViaMagpie(
   );
 }
 
+/**
+ * `web_search` as one model call with the Responses `web_search` tool, not magpie's search MCP:
+ * the MCP runs its own model call whose tokens never come back, so they were missing from our totals.
+ */
+async function searchViaMagpie(
+  magpie: MagpieConfig,
+  args: Record<string, unknown>,
+  options: LiveOutboundClientOptions,
+  signal: AbortSignal | undefined,
+): Promise<WebToolResult> {
+  const query = typeof args.query === "string" ? args.query.trim() : "";
+  if (!query) {
+    throw new Error("web_search needs a query");
+  }
+  const count = Number.isInteger(args.count) ? Math.min(Math.max(args.count as number, 1), 20) : 6;
+  const domains = Array.isArray(args.allowed_domains)
+    ? args.allowed_domains.filter((d): d is string => typeof d === "string" && d.trim() !== "")
+    : [];
+  const model = await invokeViaMagpie(
+    magpie,
+    {
+      messages: [
+        {
+          role: "system",
+          content: `Search the web for the user's query. Report up to ${count} results: what each page says that bears on the query, with its URL. Report only what the pages say; when nothing relevant is found, say so.`,
+        },
+        { role: "user", content: query },
+      ],
+      webSearch: { allowedDomains: domains },
+      maxTokens: 2048,
+    },
+    options,
+    signal,
+  );
+  return { text: model.text ?? model.content ?? "", model };
+}
+
 /** A magpie search MCP tool call (stateless JSON-RPC `tools/call`). */
 async function callMagpieWebTool(
   magpie: MagpieConfig,
   name: WebToolName,
   args: Record<string, unknown>,
   signal: AbortSignal | undefined,
-): Promise<string> {
+): Promise<WebToolResult> {
   const response = await magpieFetch(magpie)(`${MAGPIE_ORIGIN}/mcp/magpie/web-search`, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
@@ -545,7 +680,7 @@ async function callMagpieWebTool(
   if (parsed.result?.isError) {
     throw new Error(`magpie ${name}: ${text.slice(0, 200)}`);
   }
-  return text;
+  return { text };
 }
 
 export function combineAbortSignals(
@@ -703,7 +838,9 @@ export function createLiveOutboundClient(options: LiveOutboundClientOptions = {}
     ...(options.magpie
       ? {
           callWebTool: (name: WebToolName, args: Record<string, unknown>, signal?: AbortSignal) =>
-            callMagpieWebTool(options.magpie!, name, args, signal),
+            name === "web_search"
+              ? searchViaMagpie(options.magpie!, args, options, signal)
+              : callMagpieWebTool(options.magpie!, name, args, signal),
         }
       : {}),
   };
@@ -717,7 +854,10 @@ export interface FakeOutboundHandlers {
   invokeModel?: (
     request: ModelInvocationRequest,
   ) => ModelInvocationResponse | Promise<ModelInvocationResponse>;
-  callWebTool?: (name: WebToolName, args: Record<string, unknown>) => string | Promise<string>;
+  callWebTool?: (
+    name: WebToolName,
+    args: Record<string, unknown>,
+  ) => string | WebToolResult | Promise<string | WebToolResult>;
 }
 
 export interface FakeOutboundClient extends OutboundClient {
@@ -770,8 +910,10 @@ export function createFakeOutboundClient(handlers: FakeOutboundHandlers = {}): F
 
     ...(handlers.callWebTool
       ? {
-          callWebTool: async (name: WebToolName, args: Record<string, unknown>) =>
-            handlers.callWebTool!(name, args),
+          callWebTool: async (name: WebToolName, args: Record<string, unknown>) => {
+            const result = await handlers.callWebTool!(name, args);
+            return typeof result === "string" ? { text: result } : result;
+          },
         }
       : {}),
   };

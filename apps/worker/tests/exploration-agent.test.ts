@@ -17,6 +17,7 @@ import {
   type ModelInvocationRequest,
   type ModelInvocationResponse,
   type ModelToolCall,
+  type WebToolResult,
 } from "@media-ref/core";
 import { createFakeOutboundClient, premieredOn } from "./bilibili-premiere.ts";
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
@@ -326,7 +327,7 @@ describe("Exploration agent: discover → judge → gate", () => {
     stub: StubOptions,
     invokeModel: (request: ModelInvocationRequest) => ModelInvocationResponse = markAllNotFound,
     explorationAgent: Record<string, unknown> = {},
-    callWebTool?: (name: string, args: Record<string, unknown>) => string,
+    callWebTool?: (name: string, args: Record<string, unknown>) => string | WebToolResult,
   ) {
     const testDb = await createTestDb();
     handles.push(testDb);
@@ -1500,16 +1501,37 @@ describe("Exploration agent: discover → judge → gate", () => {
       }
       return markAllNotFound(request);
     };
-    const { outbound, explore } = await setup({ kan360Rows: [] }, invokeModel, {}, (name, args) => {
-      searched.push({ name, args });
-      return "no results";
-    });
+    const { testDb, outbound, explore } = await setup(
+      { kan360Rows: [] },
+      invokeModel,
+      {},
+      (name, args) => {
+        searched.push({ name, args });
+        return {
+          text: "no results",
+          model: {
+            content: "no results",
+            toolCalls: [],
+            model: "search-model",
+            usage: { inputTokens: 400, outputTokens: 30, cacheReadTokens: 800 },
+          },
+        };
+      },
+    );
 
     await explore();
 
     expect(searched).toEqual([{ name: "web_search", args: { query: "咒术回战 腾讯视频" } }]);
     const toolReply = outbound.modelRequests[1]!.messages.find((m) => m.role === "tool")!;
     expect(JSON.parse(toolReply.content)).toEqual({ text: "no results" });
+    // The search's own model call is reported with the agent's turns, but not charged to the budget.
+    const budget = await testDb.readDb
+      .selectFrom("exploration_daily_budget")
+      .select("pi_usage")
+      .executeTakeFirstOrThrow();
+    expect(budget.pi_usage).toMatchObject({
+      "search-model": { input: 400, output: 30, cacheRead: 800, cacheWrite: 0, messages: 1 },
+    });
   });
 
   test("an upstream outage while the agent fetches a collection keeps that platform transient", async () => {

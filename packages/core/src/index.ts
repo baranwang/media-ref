@@ -577,6 +577,7 @@ export {
   type MagpieConfig,
   type OutboundClient,
   type WebToolName,
+  type WebToolResult,
   type OutboundProxyConfig,
 } from "./outbound.ts";
 export {

@@ -101,9 +101,12 @@ B 站无角标），会让后面的集号整体错位。所以由适配器统一
 
 ### 3. 模型
 
-经香港机器上的 magpie（`HK` 绑定加 `x-hk-service: magpie` 请求头），OpenAI chat completions 格式，
-pi 流式调用。配置：`AI_MODEL=group/cheap-first`，密钥 `MAGPIE_GATEWAY_KEY`；没有密钥时退回
-AI Gateway（`AI_GATEWAY_ID`）。同一任务的所有调用带同一个会话编号，保持路由和提示缓存不变。
+经香港机器上的 magpie（`HK` 绑定加 `x-hk-service: magpie` 请求头），OpenAI Responses 格式，
+pi 流式调用。配置：`AI_MODEL=group/auto`，密钥 `MAGPIE_GATEWAY_KEY`；没有密钥时退回
+AI Gateway（`AI_GATEWAY_ID`，chat completions 格式）。同一任务的所有调用带同一个会话编号，保持路由和提示缓存不变。
+每轮回复原样存下 pi 的消息，下一轮照原样发回，上游返回的加密推理（`store: false` 下只有带
+`encrypted_content` 的能回放）因此跨轮保留。请求带 `x-magpie-response-model: member`，回复里的
+`model` 才是实际作答的模型，token 按它上报。
 
 ### 3.1 开放工具
 
@@ -115,8 +118,10 @@ AI Gateway（`AI_GATEWAY_ID`）。同一任务的所有调用带同一个会话�
 - `resolve_link`：平台或豆瓣链接换成命名空间和合集编号；
 - `get_collection`：拉取一个合集和它的正片分集，唯一能把合集放进候选集合的工具；
 - `get_catalog_season`：基准目录的季与集；
-- `search_web`、`fetch_web_page`：magpie 的搜索 MCP（`web_search`、`web_fetch`；模型看到的名字不同，免得和提供方内置工具重名，见 #341）；另外模型自带的搜索也开着（`web_search_options`），
-  一个坏了还有另一个。
+- `search_web`：一次单独的模型调用，带 Responses 内置的 `web_search` 工具（`allowed_domains`
+  用它的 `filters`），token 计入上报，不占任务的 token 预算；不走 magpie 的搜索 MCP，因为那边
+  自己调模型，token 不会返回。`fetch_web_page`：magpie 搜索 MCP 的 `web_fetch`，不耗模型 token。
+  模型看到的名字和内置工具不同，免得重名（#341）。主模型自己的 `web_search` 也开着，一个坏了还有另一个。
 
 搜索结果和网页只是线索，提交前必须用 `get_collection` 拉过。每个任务最多 64 步、5 分钟、
 200 万 token（输入加输出，`EXPLORATION_MAX_TASK_TOKENS`）。步数或 token 用完时，没结论的平台
