@@ -1,0 +1,10 @@
+{
+  "ios": {
+    "Localizable.strings": {
+      "Search MediaRef": "搜索 MediaRef",
+      "Title": "片名",
+      "What do you want to watch?": "想看什么？",
+      "Search": "搜索"
+    }
+  }
+}
