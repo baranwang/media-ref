@@ -3212,6 +3212,26 @@ describe("Evidence Gate Step 2: parts of one installment mapped linearly (#354)"
     expect(gate(catalogOf({ episodeCount: 24 }), collectionOf()).decision).toBe("pass");
   });
 
+  test("case-numbered parts pass when the catalog titles name the same cases", () => {
+    const titles = ["01案：宝贝计划Ⅰ（上）", "01案：宝贝计划Ⅰ（下）"];
+    const collection: CollectionInfo = {
+      ...collectionOf(),
+      featureEpisodeCount: 2,
+      featureEpisodes: titles.map((title, i) => ({
+        index: i + 1,
+        title,
+        longTitle: title,
+        airDate: null,
+      })),
+    };
+    const catalog = catalogOf({
+      episodeCount: 3,
+      episodes: titles.map((title, i): CatalogRow => [i + 1, title, null]),
+    });
+    const result = gate(catalog, collection, [segment(false, 2)]);
+    expect(codes(result)).not.toContain("segment_split_installment_entries");
+  });
+
   test("a merged collection whose installment numbers restart each season is not held", () => {
     // 第1期 第2期 in S1, then 第1期 第2期 again in S2: one entry per episode, not parts.
     const collection: CollectionInfo = {

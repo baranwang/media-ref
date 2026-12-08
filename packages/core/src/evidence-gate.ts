@@ -7,7 +7,7 @@ import type {
 } from "@media-ref/client";
 import type { CollectionInfo, FeatureEpisode } from "./adapters/types.ts";
 import { isPlatformNamespace } from "@media-ref/client";
-import { broadcastInstallment, episodeInstallment } from "./adapters/variety.ts";
+import { episodeInstallment } from "./adapters/variety.ts";
 import { seasonCoverageConflict, subtitle, type SeasonEpisode } from "./season-coverage.ts";
 
 export type EvidenceGateDecision = "pass" | "needs_review";
@@ -1680,7 +1680,11 @@ function splitInstallmentConflict(
     if (known.length === group.length) {
       const dates = new Set(known.map((ep) => ep.airDate));
       catalogListsParts =
-        known.every((ep) => broadcastInstallment(ep.title ?? "")?.number === number) ||
+        known.every(
+          (ep) =>
+            episodeInstallment({ index: ep.episode, title: ep.title ?? undefined })?.number ===
+            number,
+        ) ||
         (dates.size === 1 && !dates.has(null)) ||
         group.every(
           ({ entry }, i) => Boolean(entry.airDate) && entry.airDate === known[i]!.airDate,
