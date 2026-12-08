@@ -9,6 +9,7 @@ import {
   type CollectionInfo,
   type EvidenceGateStep2Evaluator,
 } from "../src/index.ts";
+import placeholderTailTmdbSeason from "./fixtures/variety/placeholder-tail-tmdb-season.json" with { type: "json" };
 
 function makeTvCatalog(overrides: Partial<CatalogEvidence> = {}): CatalogEvidence {
   return {
@@ -3102,5 +3103,167 @@ describe("Evidence Gate: a work the platform files under the other media type (#
     expect(codes(grainRain({ runtimeMinutes: undefined }), grainRainSeries())).toEqual([
       "media_type_mismatch",
     ]);
+  });
+});
+
+// #354: 王牌对王牌 S7 on iQIYI splits each of 第1期..第12期 into (一)(二), 24 entries; TMDB counts one
+// episode per installment (27 listed, 13..27 placeholders). The linear S7 E1–open of change request
+// 03e3d087 passed the gate and put 第1期(二) on TMDB's episode 2. Collection and season as listed live.
+describe("Evidence Gate Step 2: parts of one installment mapped linearly (#354)", () => {
+  const sample = placeholderTailTmdbSeason["iqiyi:4722049533329101"];
+  type CatalogRow = [number, string | null, string | null];
+  const sampleCatalog = sample.catalogEpisodes as CatalogRow[];
+  const episodesOf = (rows: readonly CatalogRow[]) =>
+    rows.map(([episode, title, airDate]) => ({ episode, title, airDate }));
+  const catalogOf = ({
+    episodeCount = sampleCatalog.length,
+    episodes = null as CatalogRow[] | null,
+  } = {}): CatalogEvidence => ({
+    namespace: "tmdb",
+    canonicalId: sample.tmdb.slice("tmdb:".length),
+    title: sample.media,
+    year: 2016,
+    mediaType: "tv",
+    externalIds: {},
+    seasons: [
+      { season: sample.season, episodeCount, airYear: sample.airYear },
+      { season: 8, episodeCount: 41, airYear: 2023 },
+    ],
+    ...(episodes ? { seasonEpisodes: { [sample.season]: episodesOf(episodes) } } : {}),
+  });
+  const rows = sample.episodes as [string, string, string][];
+  const collectionOf = (entries: readonly [string, string, string][] = rows): CollectionInfo => ({
+    namespace: "iqiyi",
+    canonicalId: "4722049533329101",
+    title: sample.title,
+    year: sample.year,
+    mediaType: "tv",
+    featureEpisodeCount: entries.length,
+    featureEpisodes: entries.map(([title, longTitle, airDate], i) => ({
+      index: i + 1,
+      title,
+      longTitle,
+      airDate,
+    })),
+  });
+  const segment = (nonLinear: boolean, episodeEnd: number | null = null) => ({
+    season: sample.season,
+    episodeStart: 1,
+    episodeEnd,
+    targetEpisodeStart: 1,
+    baseline: "tmdb" as const,
+    nonLinear,
+    needsReview: false,
+  });
+  const gate = (
+    catalog: CatalogEvidence,
+    collection: CollectionInfo,
+    segments = [segment(false)],
+  ) => evaluateEvidenceGate({ catalog, collection, segments });
+  const codes = (result: ReturnType<typeof gate>) => result.conflicts.map((c) => c.code);
+
+  test("王牌对王牌 S7 E1–open over the 24 parts is held, with or without TMDB's episodes", () => {
+    const withoutEpisodes = gate(catalogOf(), collectionOf());
+    expect(withoutEpisodes.decision).toBe("needs_review");
+    expect(codes(withoutEpisodes)).toEqual(["segment_split_installment_entries"]);
+    expect(withoutEpisodes.conflicts[0]!.collectionValue).toEqual(["第1期(一)", "第1期(二)"]);
+    expect(withoutEpisodes.conflicts[0]!.catalogValue).toEqual(["S7E1", "S7E2"]);
+
+    const withEpisodes = gate(catalogOf({ episodes: sampleCatalog }), collectionOf());
+    expect(codes(withEpisodes)).toEqual(["segment_split_installment_entries"]);
+    // A closed range over the same positions is no different.
+    expect(codes(gate(catalogOf(), collectionOf(), [segment(false, 24)]))).toEqual([
+      "segment_split_installment_entries",
+    ]);
+  });
+
+  test("a non-linear whole-season mapping of the same collection is not held for the parts", () => {
+    const result = gate(catalogOf({ episodes: sampleCatalog }), collectionOf(), [segment(true)]);
+    expect(codes(result)).not.toContain("segment_split_installment_entries");
+  });
+
+  test("one entry per installment mapped linearly still passes", () => {
+    const whole = rows
+      .filter(([label]) => label.endsWith("(一)"))
+      .map(([label, longTitle, airDate]): [string, string, string] => [
+        label.replace("(一)", ""),
+        longTitle.replace("(一)", ""),
+        airDate,
+      ]);
+    expect(whole).toHaveLength(12);
+    const result = gate(catalogOf({ episodes: sampleCatalog }), collectionOf(whole));
+    expect(result.decision).toBe("pass");
+    expect(gate(catalogOf(), collectionOf(whole)).decision).toBe("pass");
+  });
+
+  test("parts pass linearly when the catalog lists them as episodes too", () => {
+    // By title: TMDB names each part as the platform does.
+    const byTitle = rows.map(([label, , airDate], i): CatalogRow => [i + 1, label, airDate]);
+    expect(gate(catalogOf({ episodeCount: 24, episodes: byTitle }), collectionOf()).decision).toBe(
+      "pass",
+    );
+    // By date: two catalog episodes aired with each installment's two parts.
+    const byDate = rows.map(([, , airDate], i): CatalogRow => [i + 1, `第 ${i + 1} 集`, airDate]);
+    expect(
+      gate(catalogOf({ episodeCount: 30, episodes: byDate }), collectionOf(), [segment(false, 24)])
+        .decision,
+    ).toBe("pass");
+    // Without episodes: a season counting exactly the platform's parts (豆瓣's 24 for 12 × 2).
+    expect(gate(catalogOf({ episodeCount: 24 }), collectionOf()).decision).toBe("pass");
+  });
+
+  test("case-numbered parts pass when the catalog titles name the same cases", () => {
+    const titles = ["01案：宝贝计划Ⅰ（上）", "01案：宝贝计划Ⅰ（下）"];
+    const collection: CollectionInfo = {
+      ...collectionOf(),
+      featureEpisodeCount: 2,
+      featureEpisodes: titles.map((title, i) => ({
+        index: i + 1,
+        title,
+        longTitle: title,
+        airDate: null,
+      })),
+    };
+    const catalog = catalogOf({
+      episodeCount: 3,
+      episodes: titles.map((title, i): CatalogRow => [i + 1, title, null]),
+    });
+    const result = gate(catalog, collection, [segment(false, 2)]);
+    expect(codes(result)).not.toContain("segment_split_installment_entries");
+  });
+
+  test("a merged collection whose installment numbers restart each season is not held", () => {
+    // 第1期 第2期 in S1, then 第1期 第2期 again in S2: one entry per episode, not parts.
+    const collection: CollectionInfo = {
+      ...collectionOf(),
+      featureEpisodeCount: 4,
+      featureEpisodes: ["第1期", "第2期", "第1期", "第2期"].map((title, i) => ({
+        index: i + 1,
+        title,
+        longTitle: title,
+        airDate: null,
+      })),
+    };
+    const catalog: CatalogEvidence = {
+      ...catalogOf(),
+      seasons: [
+        { season: 1, episodeCount: 2, airYear: 2016 },
+        { season: 2, episodeCount: 2, airYear: 2017 },
+      ],
+      // Generic titles and no dates: nothing in the catalog itself tells the parts apart.
+      seasonEpisodes: Object.fromEntries(
+        [1, 2].map((season) => [
+          season,
+          [1, 2].map((episode) => ({ episode, title: `第 ${episode} 集`, airDate: null })),
+        ]),
+      ),
+    };
+    const seasonSegment = (season: number, targetEpisodeStart: number) => ({
+      ...segment(false, 2),
+      season,
+      targetEpisodeStart,
+    });
+    const result = gate(catalog, collection, [seasonSegment(1, 1), seasonSegment(2, 3)]);
+    expect(codes(result)).not.toContain("segment_split_installment_entries");
   });
 });

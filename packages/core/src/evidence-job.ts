@@ -6,6 +6,7 @@ import {
   isTier2Adapter,
   type AdapterRegistry,
 } from "./adapters/index.ts";
+import { hasSplitInstallments } from "./adapters/variety.ts";
 import {
   CATALOG_EVIDENCE_PRIORITY,
   parseCatalogTargetKey,
@@ -558,6 +559,21 @@ function createUnguardedEvidenceCheck(options: EvidenceCheckJobOptions): JobHand
         tmdbGateway,
         catalogEvidence,
         changeRequest.segments,
+      );
+    }
+    // Parts of one installment (第1期(一)(二)) mapped linearly hold only where the catalog lists
+    // the parts as episodes too: the gate compares them with the mapped episodes (#354).
+    const linearSegments = changeRequest.segments.filter((s) => !s.nonLinear);
+    if (
+      collectionResult.status === "found" &&
+      catalogEvidence.mediaType === "tv" &&
+      linearSegments.length > 0 &&
+      hasSplitInstallments(collectionResult.info.featureEpisodes)
+    ) {
+      catalogEvidence = await withSegmentSeasonEpisodes(
+        tmdbGateway,
+        catalogEvidence,
+        linearSegments,
       );
     }
     // An empty collection fits only a season that has not premiered yet; existing associations
