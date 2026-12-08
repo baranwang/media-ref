@@ -205,6 +205,35 @@ describe("BrowseService", () => {
     expect(res.items.map((card) => card.mediaId)).toEqual([mediaId, older.id]);
   });
 
+  test("Search ranks the exact title first, then titles starting with the query", async () => {
+    const { rpc, testDb, mediaId } = await setup();
+    const newer = new Date(Date.now() + 60_000);
+    const [contains, prefix] = await testDb.writeDb
+      .insertInto("media")
+      .values([
+        { type: "movie", baseline: "tmdb", title: "剧场版 咒术回战", updated_at: newer },
+        { type: "movie", baseline: "tmdb", title: "咒术回战 0", updated_at: newer },
+      ])
+      .returning("id")
+      .execute();
+
+    const res = await rpc.browse.search({ query: "咒术回战", limit: 3 });
+    expect(res.items.map((card) => card.mediaId)).toEqual([mediaId, prefix!.id, contains!.id]);
+  });
+
+  test("Search answers without artwork when the catalog site is slow", async () => {
+    const { rpc, mediaId } = await setup(async (req) => {
+      if (req.url.includes("/tv/95479")) await new Promise((r) => setTimeout(r, 1500));
+      return tmdbStub(req);
+    });
+
+    const startedAt = Date.now();
+    const res = await rpc.browse.search({ query: "咒术" });
+    expect(Date.now() - startedAt).toBeLessThan(1200);
+    expect(res.items[0]?.mediaId).toBe(mediaId);
+    expect(res.items[0]?.posterUrl).toBeUndefined();
+  });
+
   test("Search accepts 200 characters and rejects longer queries", async () => {
     const { rpc } = await setup();
     const query = "🍿".repeat(200);
