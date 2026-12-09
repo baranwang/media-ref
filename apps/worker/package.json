@@ -12,14 +12,15 @@
   },
   "devDependencies": {
     "@bufbuild/protobuf": "catalog:",
+    "@cloudflare/vite-plugin": "catalog:",
     "@cloudflare/workers-types": "catalog:",
     "@connectrpc/connect": "catalog:",
     "@media-ref/api": "workspace:*",
     "@media-ref/client": "workspace:*",
     "@types/node": "catalog:",
+    "cf": "catalog:",
     "kysely": "catalog:",
     "typescript": "catalog:",
-    "vite-plus": "catalog:",
-    "wrangler": "catalog:"
+    "vite-plus": "catalog:"
   }
 }

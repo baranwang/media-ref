@@ -11,6 +11,7 @@ node_modules
 dist
 dist-ssr
 .wrangler
+.cloudflare
 *.local
 
 # dotenv environment variable files
@@ -46,4 +47,3 @@ dist-ssr
 /packages/client/src/gen/
 /apps/api/src/gen/
 /apps/website/src/routeTree.gen.ts
-/apps/website/worker-configuration.d.ts

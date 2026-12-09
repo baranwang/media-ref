@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite-plus";
 import { paraglideVitePlugin } from "@inlang/paraglide-js";
 
@@ -8,14 +9,16 @@ import tailwindcss from "@tailwindcss/vite";
 import { cloudflare } from "@cloudflare/vite-plugin";
 import { fumadocsMdx } from "fumadocs-mdx/vite";
 
+import api from "../api/cloudflare.config.ts";
+
 const gen = ["@media-ref/client#gen"];
 
 const config = defineConfig(({ command }) => ({
   run: {
     tasks: {
-      // worker-configuration.d.ts. src/routeTree.gen.ts has no generator of its own: the TanStack Start
+      // .cloudflare/types. src/routeTree.gen.ts has no generator of its own: the TanStack Start
       // plugin writes it during `build` and `dev`, so the root `gen` script builds the site.
-      gen: "wrangler types",
+      gen: "cf workers types",
       // `dev` also runs the API Worker (auxiliaryWorkers below), which needs the API's generated files.
       dev: {
         command: "vp dev --port 3000",
@@ -26,11 +29,13 @@ const config = defineConfig(({ command }) => ({
       test: { command: "vp test --run", dependsOn: gen },
       deploy: {
         command:
-          "VITE_API_BASE_URL=${VITE_API_BASE_URL:-https://api.mediaref.org} vp run build && wrangler deploy",
+          "VITE_API_BASE_URL=${VITE_API_BASE_URL:-https://api.mediaref.org} vp run build && cf deploy --prebuilt --force",
         cache: false,
       },
     },
   },
+  // Keep Worker source maps in the build output: cf deploy uploads them for readable stack traces.
+  environments: { ssr: { build: { sourcemap: true } } },
   resolve: { tsconfigPaths: true },
   plugins: [
     fumadocsMdx(),
@@ -42,7 +47,17 @@ const config = defineConfig(({ command }) => ({
     cloudflare({
       viteEnvironment: { name: "ssr" },
       // Dev only: run the API Worker next to the site so the `API` service binding resolves locally.
-      auxiliaryWorkers: command === "serve" ? [{ configPath: "../api/wrangler.jsonc" }] : [],
+      auxiliaryWorkers:
+        command === "serve"
+          ? [
+              {
+                config: {
+                  ...api.worker,
+                  entrypoint: fileURLToPath(new URL("../api/src/worker.ts", import.meta.url)),
+                },
+              },
+            ]
+          : [],
     }),
     tailwindcss(),
     tanstackStart({

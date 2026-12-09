@@ -29,7 +29,7 @@ bun install
 vp run gen
 ```
 
-`vp run gen` writes the Protobuf-ES descriptors (`packages/client/src/gen`), the OpenAPI document and MCP App card (`apps/api/src/gen`), the website route tree (`apps/website/src/routeTree.gen.ts`, by building the site) and the website's Worker types (`apps/website/worker-configuration.d.ts`). All of them are gitignored. Each package's `test`, `build`, `dev`, `deploy` and `check` tasks regenerate what they read through `dependsOn`, so `vp run <task>` (not `bun run`) keeps them current; root `vp check` does not, so rerun `vp run gen` before it when `proto/`, `packages/mcp-app` or the routes change. The OpenAPI step calls a [Buf remote plugin](https://buf.build/community/sudorandom-connect-openapi), so it needs network access.
+`vp run gen` writes the Protobuf-ES descriptors (`packages/client/src/gen`), the OpenAPI document and MCP App card (`apps/api/src/gen`), the website route tree (`apps/website/src/routeTree.gen.ts`, by building the site) and the website's Worker types (`apps/website/.cloudflare/types`). All of them are gitignored. Each package's `test`, `build`, `dev`, `deploy` and `check` tasks regenerate what they read through `dependsOn`, so `vp run <task>` (not `bun run`) keeps them current; root `vp check` does not, so rerun `vp run gen` before it when `proto/`, `packages/mcp-app` or the routes change. The OpenAPI step calls a [Buf remote plugin](https://buf.build/community/sudorandom-connect-openapi), so it needs network access.
 
 ## Protobuf & ConnectRPC Codegen
 

@@ -1,3 +1,4 @@
+import { cloudflare } from "@cloudflare/vite-plugin";
 import { defineConfig } from "vite-plus";
 
 const VIRTUAL_CLOUDFLARE_WORKERS_ID = "\0virtual:cloudflare-workers-test-shim";
@@ -19,28 +20,34 @@ const genWithApi = [...gen, "@media-ref/api#gen"];
 export default defineConfig({
   run: {
     tasks: {
-      dev: { command: "wrangler dev", dependsOn: gen, cache: false },
-      build: { command: "wrangler deploy --dry-run --outdir dist", dependsOn: gen },
-      deploy: { command: "wrangler deploy", dependsOn: gen, cache: false },
+      dev: { command: "vp dev", dependsOn: gen, cache: false },
+      build: { command: "vp build", dependsOn: gen },
+      // --force: overwrite like `wrangler deploy` did; CI has no one to answer a prompt.
+      deploy: { command: "vp build && cf deploy --prebuilt --force", dependsOn: gen, cache: false },
       test: { command: "vp test --run", dependsOn: genWithApi },
       check: { command: "vp check", dependsOn: genWithApi },
     },
   },
-  plugins: [
-    {
-      name: "cloudflare-workers-test-shim",
-      resolveId(id) {
-        if (id === "cloudflare:workers") {
-          return VIRTUAL_CLOUDFLARE_WORKERS_ID;
-        }
-        return null;
-      },
-      load(id) {
-        if (id === VIRTUAL_CLOUDFLARE_WORKERS_ID) {
-          return CLOUDFLARE_WORKERS_SHIM_SOURCE;
-        }
-        return null;
-      },
-    },
-  ],
+  // Tests run in Node with a stand-in for `cloudflare:workers`; builds run in workerd.
+  plugins: process.env.VITEST
+    ? [
+        {
+          name: "cloudflare-workers-test-shim",
+          resolveId(id) {
+            if (id === "cloudflare:workers") {
+              return VIRTUAL_CLOUDFLARE_WORKERS_ID;
+            }
+            return null;
+          },
+          load(id) {
+            if (id === VIRTUAL_CLOUDFLARE_WORKERS_ID) {
+              return CLOUDFLARE_WORKERS_SHIM_SOURCE;
+            }
+            return null;
+          },
+        },
+      ]
+    : [cloudflare()],
+  // Keep Worker source maps in the build output: cf deploy uploads them for readable stack traces.
+  environments: { ssr: { build: { sourcemap: true } } },
 });

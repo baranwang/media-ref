@@ -6,11 +6,11 @@ Cloudflare Background Task Worker (`media-ref-worker`) providing the `scheduled`
 
 - `createBackgroundWorker(deps)` in [`src/worker.ts`](./src/worker.ts): constructs `{ scheduled, queue }` handlers with injectable `db`, `outbound`, `queue`, `handlers`, `config`, and clock (`now`) so tests can deterministically exercise lease expiration, duplicate queue delivery, and dispatch failures against real PostgreSQL 19.
 - Default export in [`src/index.ts`](./src/index.ts): Cloudflare Worker `scheduled(controller, env, ctx)` and `queue(batch, env, ctx)` handlers binding `HYPERDRIVE_WRITE`, `JOBS_QUEUE`, and optional `AI`, cleaning up per-invocation `pg` pools via `ctx.waitUntil(...)`.
-- Wrangler config in [`wrangler.jsonc`](./wrangler.jsonc) enables `nodejs_compat` and declares `HYPERDRIVE_WRITE`, `queues.producers`/`consumers` (`media-ref-jobs`), `triggers.crons`, and `ai`.
+- [`cloudflare.config.ts`](./cloudflare.config.ts) enables `nodejs_compat` and declares `HYPERDRIVE_WRITE`, the `JOBS_QUEUE` producer and `media-ref-jobs` consumer, the cron trigger, and `AI`.
 
 ## Environment
 
-For local overrides, copy the entries you need from [`.dev.vars.example`](./.dev.vars.example) into `.dev.vars`. Configure resource bindings in [`wrangler.jsonc`](./wrangler.jsonc). The production column describes the checked-in Wrangler configuration.
+For local overrides, copy the entries you need from [`.dev.vars.example`](./.dev.vars.example) into `.dev.vars`. Configure resource bindings in [`cloudflare.config.ts`](./cloudflare.config.ts). The production column describes that checked-in configuration. Only keys declared in `cloudflare.config.ts` reach the Worker in local dev: plain variables keep their configured value, and `.dev.vars` supplies only `bindings.secret()` entries.
 
 | Settings or bindings                                                                                                                                        | Required for                     | Code default and production configuration                                                                                       |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
