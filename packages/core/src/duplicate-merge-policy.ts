@@ -496,6 +496,10 @@ function catalogEntryOwnSeason(
  * - failing that, the same-year regular season the entry's title names, when TMDB counts one
  *   episode more there (「万物生灵 第二季」, 6 集 → TMDB S2's 7, the last a Christmas special,
  *   #291). The entry is that season's E1–E(N): an open end stops at its own last episode.
+ * - failing that, the same-year season the entry's title names, when it is the target's last
+ *   regular season and TMDB lists fewer episodes there than the entry: that season still airing
+ *   beside an earlier season of the same year (「法警小队 第二季」, 12 集 → TMDB S2's 10 aired so
+ *   far, beside S1's 13, both 2026, #371);
  * - failing that, for an entry whose title names a show's 「年番1」, the target's only regular
  *   season, when it started in the entry's year and counts more episodes: TMDB numbers the yearly
  *   parts on in one season (「大主宰 年番1」, 52 集 of 2023 → TMDB S1's 157 of 2023, #317). The
@@ -531,6 +535,17 @@ export function placeCatalogEntrySeason(
       entryEpisodes: only.episodeCount,
     };
   const regular = target.seasons.filter((s) => s.season > 0);
+  // Several seasons of the entry's year, the one its title names still airing: TMDB lists fewer
+  // episodes there than the entry, and it is the series' last regular season (「法警小队 第二季」,
+  // 12 集 on Douban, 10 so far in TMDB S2 2026 beside S1's 13 of 2026, #371).
+  const airingNamed = sameYear.find(
+    (s) =>
+      s.season === named &&
+      s.episodeCount > 0 &&
+      s.episodeCount < only.episodeCount &&
+      s.season === Math.max(...regular.map((r) => r.season)),
+  );
+  if (airingNamed) return { season: airingNamed.season, rule: "airing_same_year" };
   return namesFirstAnnualPart(source.title) &&
     regular.length === 1 &&
     sameYear.length === 1 &&
