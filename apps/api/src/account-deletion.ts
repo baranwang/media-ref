@@ -5,7 +5,8 @@ import { MCP_OAUTH_ROW_PREFIXES } from "./mcp-oauth.ts";
 /** Public contributions of a deleted account are re-attributed to this row (ADR 0008). */
 export const DELETED_USER_ID = "system:deleted-user";
 export const DELETED_USER_NAME = "已注销用户";
-const DELETED_USER_EMAIL = "deleted-user@system.mediaref.internal";
+// Not a valid address, so no sign-up or OAuth profile can take it before the row exists.
+export const DELETED_USER_EMAIL = "system:deleted-user";
 
 /**
  * Runs before Better Auth deletes the user row (which cascades `session` and `account`).

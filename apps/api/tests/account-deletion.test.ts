@@ -2,7 +2,7 @@ import { createAdapterRegistry, createFakeOutboundClient } from "@media-ref/core
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
 import { sql } from "kysely";
 import { afterEach, expect, test } from "vite-plus/test";
-import { DELETED_USER_ID, DELETED_USER_NAME } from "../src/account-deletion.ts";
+import { DELETED_USER_EMAIL, DELETED_USER_ID, DELETED_USER_NAME } from "../src/account-deletion.ts";
 import { createApiApp } from "../src/lib.ts";
 import { createRpcClients, issueApiKeyRpc, signUpUser, TEST_BASE_URL } from "./rpc-helpers.ts";
 
@@ -199,4 +199,19 @@ test("every foreign key to user is cascaded, nulled or re-attributed on deletion
     "invalidation_reports.reporter_user_id",
     "leads.reporter_user_id",
   ]);
+});
+
+test("nobody can sign up with the placeholder's email and block later deletions", async () => {
+  const { app, deleteUser, userExists } = await setup();
+  const res = await app.fetch(
+    new Request(`${TEST_BASE_URL}/api/auth/sign-up/email`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: DELETED_USER_EMAIL, password: PASSWORD, name: "squatter" }),
+    }),
+  );
+  expect(res.status).toBe(400);
+
+  expect((await deleteUser({})).status).toBe(200);
+  expect(await userExists()).toBe(false);
 });

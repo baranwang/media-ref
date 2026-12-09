@@ -16,7 +16,7 @@
 
 ## 决定
 
-**贡献改挂到占位用户 `system:deleted-user`（名字「已注销用户」）。** 和审核 agent、探索 agent 一样是一行系统用户，没有登录方式；删除时按需插入，不用迁移。外键不动：
+**贡献改挂到占位用户 `system:deleted-user`（名字「已注销用户」）。** 和审核 agent、探索 agent 一样是一行系统用户，没有登录方式；删除时按需插入，不用迁移。它的邮箱填的是 `system:deleted-user`，不是合法地址，注册和第三方登录都占不到，否则有人先注册这个邮箱，之后每次删除都会撞上邮箱唯一约束。外键不动：
 
 - 删除走 Better Auth 的 `POST /api/auth/delete-user`（`user.deleteUser`）。它要求请求带密码，或者会话在 15 分钟内建立（`session.freshAge`）；用 GitHub、Trakt 登录、没有密码的账号退出后重新登录即可。网站入口在「API 密钥」页底部。
 - 删除用户之前（`beforeDelete`，`apps/api/src/account-deletion.ts`）在一个事务里：把上面四列从该用户改成占位用户；删除该用户的全部 `apikey`（MCP 授权也是密钥，见 ADR 0006）；删除 `verification` 里值是该用户 id 的行，以及属于他的 MCP 授权码、刷新令牌和已用刷新令牌记录。随后 Better Auth 删除用户，`session`、`account` 级联删除；`association_revisions.actor_user_id`、`change_requests.reviewer_user_id`、`review_alerts.resolved_by_user_id` 本来就是 `SET NULL`。
