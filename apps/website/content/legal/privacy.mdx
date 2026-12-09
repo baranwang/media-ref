@@ -58,15 +58,15 @@ MediaRef（mediaref.org 网站、api.mediaref.org 接口和 MediaRef iOS App）�
 
 ## 保存多久 [#retention]
 
-- 账号资料、会话记录（含 IP 和 User-Agent）、已绑定的第三方令牌：目前随账号一直保存。
-- API 密钥：你删除密钥时即删除。
-- 贡献、评论和审核记录：作为公开的修改历史长期保存。
-- API 用量统计、Cloudflare 请求日志：按 Cloudflare 的保留期限自动过期。
+- 账号资料、会话记录（含 IP 和 User-Agent）、已绑定的第三方令牌：保存到你删除账号为止，删除账号时立即删除。
+- API 密钥（含 MCP 授权）：你删除密钥或删除账号时即删除。
+- 贡献、评论和审核记录：作为公开的修改历史长期保存。删除账号后仍然保留，但署名改为「已注销用户」，不再和你的账号关联。
+- API 用量统计、Cloudflare 请求日志：按 Cloudflare 的保留期限自动过期。用量统计无法逐条删除，删除账号后也要等到期才会清除。
 - iOS App 的本地数据：直到你删除 App。
 
 ## 你的权利 [#rights]
 
-你可以随时在网站上查看自己的账号资料和 API 密钥、删除密钥或退出登录。网站目前还不能删除账号；上线自助删除账号功能后，我们会更新本页。有关隐私的其他问题，请通过 [GitHub Issues](https://github.com/baranwang/media-ref/issues) 联系我们，不要在公开 Issue 中贴出邮箱等个人信息。
+你可以随时在网站上查看自己的账号资料和 API 密钥、删除密钥或退出登录。登录后在「API 密钥」页底部点「删除账号」即可自行删除账号，需要输入密码，或在 15 分钟内重新登录过（适用于用 GitHub、Trakt 登录的账号）。删除立即生效、无法恢复：账号资料、登录会话、第三方登录令牌和全部 API 密钥（含 MCP 授权）随之删除；公开的贡献保留，署名改为「已注销用户」。有关隐私的其他问题，请通过 [GitHub Issues](https://github.com/baranwang/media-ref/issues) 联系我们，不要在公开 Issue 中贴出邮箱等个人信息。
 
 ## 儿童 [#children]
 
@@ -115,11 +115,11 @@ Cloudflare runs the website and API and handles email, caching, rate limiting, u
 
 ### Retention
 
-Account data, sessions (with IP and user agent) and linked tokens are currently kept for as long as the account exists. API keys are deleted when you delete them. Contributions are kept as public edit history. Usage statistics and Cloudflare logs expire on Cloudflare's schedule. App data stays on your device until you delete the app.
+Account data, sessions (with IP and user agent) and linked tokens are kept until you delete your account, and are deleted at that moment. API keys, MCP grants included, are deleted when you delete them or your account. Contributions are kept as public edit history; after account deletion they stay, credited to "已注销用户" (deleted user) and no longer linked to your account. Usage statistics and Cloudflare logs expire on Cloudflare's schedule; usage statistics cannot be deleted record by record, so they remain until they expire even after account deletion. App data stays on your device until you delete the app.
 
 ### Your rights
 
-You can view your account and keys, delete keys and sign out on the website. Accounts cannot be deleted yet; we will update this page when self-service account deletion is available. For other privacy questions, open an issue at [GitHub Issues](https://github.com/baranwang/media-ref/issues), and do not post your email publicly.
+You can view your account and keys, delete keys and sign out on the website. To delete your account, sign in and choose "删除账号" (delete account) at the bottom of the API keys page; you need your password, or to have signed in within the last 15 minutes (for accounts that sign in with GitHub or Trakt). Deletion is immediate and cannot be undone: your account data, sessions, third-party sign-in tokens and all API keys (MCP grants included) are deleted, and your public contributions stay, credited to "已注销用户" (deleted user). For other privacy questions, open an issue at [GitHub Issues](https://github.com/baranwang/media-ref/issues), and do not post your email publicly.
 
 ### Children, changes and contact
 

@@ -16,7 +16,8 @@
     "@media-ref/core": "workspace:*",
     "@media-ref/db": "workspace:*",
     "@modelcontextprotocol/server": "2.4.0",
-    "better-auth": "1.7.29"
+    "better-auth": "1.7.29",
+    "kysely": "catalog:"
   },
   "devDependencies": {
     "@bufbuild/buf": "catalog:",

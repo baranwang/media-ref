@@ -2,6 +2,7 @@ import { apiKey } from "@better-auth/api-key";
 import type { OutboundClient } from "@media-ref/core";
 import type { Db } from "@media-ref/db";
 import { betterAuth } from "better-auth";
+import { releaseAccountData } from "./account-deletion.ts";
 import { buildOAuthAuthOptions, type OAuthConfig } from "./oauth.ts";
 
 export const AUTH_BASE_PATH = "/api/auth";
@@ -15,6 +16,9 @@ export const DEFAULT_EMAIL_FROM = "noreply@mediaref.org";
 // and the callback fails with "State not persisted correctly". Align the cookie with
 // the row so both checks expire together; the cookie check itself stays on.
 export const OAUTH_STATE_TTL_SECONDS = 10 * 60;
+
+// Deleting an account without the password needs a session signed in within this window.
+export const FRESH_SESSION_SECONDS = 15 * 60;
 
 export interface AuthConfig {
   baseUrl?: string;
@@ -181,7 +185,14 @@ export function createAuth(deps: AuthDeps) {
         });
       },
     },
+    session: {
+      freshAge: FRESH_SESSION_SECONDS,
+    },
     user: {
+      deleteUser: {
+        enabled: true,
+        beforeDelete: (user) => releaseAccountData(deps.dbWrite, user.id),
+      },
       additionalFields: {
         role: {
           type: "string",

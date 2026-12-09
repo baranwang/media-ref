@@ -72,7 +72,7 @@ import { ConnectError } from "@connectrpc/connect";
 import { extractConnectErrorInfo } from "@media-ref/client";
 import { ApiKeyScope } from "@media-ref/client/internal";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { KeyPermissionsField } from "#/components/key-permissions-field";
@@ -124,8 +124,9 @@ function formatAxis(n: number): string {
 }
 
 function ApiKeysPage() {
-  const { user, sessionChecked, resendVerificationEmail } = useAppStore();
+  const { user, sessionChecked, resendVerificationEmail, deleteAccount } = useAppStore();
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
 
   const isEmailVerified = user?.emailVerified ?? false;
   const isReviewer = user?.role === "reviewer" || user?.role === "owner";
@@ -162,6 +163,10 @@ function ApiKeysPage() {
   const [renamingKey, setRenamingKey] = useState<ApiKeyItem | null>(null);
   const [revokingKey, setRevokingKey] = useState<ApiKeyItem | null>(null);
   const [renameInput, setRenameInput] = useState("");
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deletePassword, setDeletePassword] = useState("");
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -410,6 +415,19 @@ function ApiKeysPage() {
     const id = renamingKey.id;
     setRenamingKey(null);
     void runAction(() => browserClients().account.updateApiKey({ id, name: renameInput.trim() }));
+  };
+
+  const handleDeleteAccount = async () => {
+    setDeleting(true);
+    setDeleteError(null);
+    const result = await deleteAccount(deletePassword);
+    setDeleting(false);
+    if (!result.ok) {
+      setDeleteError(result.error ?? "删除失败，请稍后重试");
+      return;
+    }
+    queryClient.clear();
+    void navigate({ to: "/" });
   };
 
   const handleCopySecret = async () => {
@@ -883,6 +901,29 @@ function ApiKeysPage() {
             </section>
           </>
         )}
+
+        {user && (
+          <section className="mt-6 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border bg-card p-5">
+            <div className="flex max-w-2xl flex-col gap-1">
+              <h2 className="text-base font-semibold text-foreground">删除账号</h2>
+              <p className="text-sm text-muted-foreground">
+                账号、登录会话和全部 API 密钥（包括 MCP
+                授权）会立即删除，无法恢复。你提交的变更单、评论和上报会继续公开，署名改为「已注销用户」。
+              </p>
+            </div>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                setDeletePassword("");
+                setDeleteError(null);
+                setDeleteOpen(true);
+              }}
+            >
+              <RiDeleteBinLine />
+              删除账号
+            </Button>
+          </section>
+        )}
       </main>
 
       {/* 05C: Create API Key Dialog */}
@@ -968,6 +1009,51 @@ function ApiKeysPage() {
             </Button>
             <Button variant="default" onClick={handleRename}>
               保存
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Account deletion: the API asks for the password or a session signed in within 15 minutes */}
+      <Dialog open={deleteOpen} onOpenChange={(open) => !deleting && setDeleteOpen(open)}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>永久删除账号？</DialogTitle>
+            <DialogDescription>
+              {user ? `${maskEmail(user.email)} 的账号和全部 API 密钥会被删除，` : ""}
+              用这些密钥的播放器或脚本最多 75
+              秒内无法调用。公开的贡献会保留，署名改为「已注销用户」。
+            </DialogDescription>
+          </DialogHeader>
+          <Field>
+            <FieldLabel htmlFor="delete-password">密码</FieldLabel>
+            <Input
+              id="delete-password"
+              type="password"
+              autoComplete="current-password"
+              value={deletePassword}
+              onChange={(e) => setDeletePassword(e.target.value)}
+            />
+            <FieldDescription>
+              用 GitHub 等第三方账号登录、没有设置密码的，留空即可，但需要在 15 分钟内登录过。
+            </FieldDescription>
+          </Field>
+          {deleteError && (
+            <Alert variant="destructive">
+              <RiErrorWarningLine className="size-4" />
+              <AlertTitle>{deleteError}</AlertTitle>
+            </Alert>
+          )}
+          <DialogFooter>
+            <Button variant="outline" disabled={deleting} onClick={() => setDeleteOpen(false)}>
+              取消
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={deleting}
+              onClick={() => void handleDeleteAccount()}
+            >
+              {deleting ? "删除中…" : "永久删除"}
             </Button>
           </DialogFooter>
         </DialogContent>
