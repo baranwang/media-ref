@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.0](https://github.com/baranwang/media-ref/compare/client-v1.4.0...client-v1.5.0) (2026-12-09)
+
+
+### Features
+
+* close change requests the live collection already covers instead of rejecting them ([#375](https://github.com/baranwang/media-ref/issues/375)) ([55773d2](https://github.com/baranwang/media-ref/commit/55773d2896d7288e39c783b00c7e378b36858a70))
+
 ## [1.4.0](https://github.com/baranwang/media-ref/compare/client-v1.3.0...client-v1.4.0) (2026-12-01)
 
 
