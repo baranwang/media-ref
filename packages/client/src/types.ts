@@ -181,7 +181,12 @@ export interface Variant {
 export type AssociationStatus = "confirmed" | "seed_unconfirmed" | "delisted";
 export type FeatureAvailability = "feature" | "preview_only";
 
-export type ChangeRequestStatus = "pending_evidence" | "approved" | "needs_review" | "rejected";
+export type ChangeRequestStatus =
+  | "pending_evidence"
+  | "approved"
+  | "needs_review"
+  | "rejected"
+  | "closed";
 
 export type UnconfirmedAssociationSource = "seed_unconfirmed" | "change_request";
 

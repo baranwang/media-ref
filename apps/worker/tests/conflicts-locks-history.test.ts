@@ -5,6 +5,7 @@ import * as internalProto from "@media-ref/client/internal";
 import {
   bilibiliAdapter,
   createAdapterRegistry,
+  createChangeRequestComment,
   createTier1Adapter,
   EVIDENCE_CHECK_JOB_TYPE,
   type ExternalHttpRequest,
@@ -1635,6 +1636,124 @@ describe("Conflict resolution 4-way matrix, timeouts, locks, and revision histor
       oldPassed: true,
       outcome: "auto_replace",
     });
+  });
+
+  test("a request the same effective collection already covers is closed, not rejected", async () => {
+    const testDb = await createTestDb();
+    handles.push(testDb);
+
+    const t0 = new Date("2026-11-27T10:00:00.000Z");
+    // Runs once, mid-check, on the next TMDB season fetch: after the covering association was read.
+    let onTmdb: (() => Promise<void>) | null = null;
+    const stub = createConflictTestStub();
+    const outbound = createFakeOutboundClient({
+      async fetchExternal(request) {
+        if (onTmdb && request.namespace === "tmdb" && request.url.includes("/season/")) {
+          const run = onTmdb;
+          onTmdb = null;
+          await run();
+        }
+        return stub(request);
+      },
+    });
+    const app = createApiApp({
+      dbRead: testDb.readDb,
+      dbWrite: testDb.writeDb,
+      outbound,
+      config: {
+        baseUrl: TEST_BASE_URL,
+        authSecret: TEST_AUTH_SECRET,
+        now: () => t0,
+        tmdb: { accessToken: "test-tmdb-token" },
+        submitBaseHourlyLimit: 20,
+      },
+    });
+    const user = await setupUser(app, outbound, "closed-user@example.com");
+    const emitted: JobQueueMessage[] = [];
+    const worker = createBackgroundWorker({
+      db: testDb.writeDb,
+      outbound,
+      queue: {
+        async send(message) {
+          emitted.push(message);
+        },
+      },
+      config: { tmdb: { accessToken: "test-tmdb-token" }, enableDailyTmdbSync: false },
+      now: () => t0,
+    });
+    const submitRpc = createRpcClients(app, { apiKey: user.submitKey });
+    const submit = async (
+      episodeStart: number,
+      episodeEnd: number | null,
+      commentWhilePending?: string,
+    ) => {
+      const res = await submitRpc.changeRequest.createChangeRequest({
+        target: mediaRef("tmdb:tv:95479"),
+        namespace: "bilibili",
+        nativeId: "ss34430",
+        variantDescription: "原声",
+        segments: [
+          toProtoSegmentInput({
+            season: 1,
+            episodeStart,
+            episodeEnd,
+            targetEpisodeStart: episodeStart,
+            baseline: "tmdb",
+          }),
+        ],
+      });
+      if (commentWhilePending) {
+        await createChangeRequestComment(testDb.writeDb, {
+          changeRequestId: res.changeRequest!.id,
+          authorUserId: user.userId,
+          content: commentWhilePending,
+          now: t0,
+        });
+      }
+      await worker.scheduled(createScheduledController(t0));
+      await worker.queue(createQueueBatch(emitted.splice(0), t0).batch);
+      return getChangeRequestStateRpc(app, { apiKey: user.readKey }, res.changeRequest!.id);
+    };
+
+    expect((await submit(1, 24)).status).toBe("approved");
+    // "From episode 1" of a 24-episode season adds nothing to 1–24.
+    const state = await submit(1, null);
+    expect(state.status).toBe("closed");
+    expect(state.conflictReason).toBeNull();
+    expect(state.decisionReason).toBe("same_collection_in_effect");
+    await expect(
+      createChangeRequestComment(testDb.writeDb, {
+        changeRequestId: state.id,
+        authorUserId: user.userId,
+        content: "通过",
+        now: t0,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_CHANGE_REQUEST_STATE" });
+
+    // The covering association changes during the check: the stale snapshot closes nothing, and
+    // a fresh check decides on the association as it is now (open-ended, so identical: approved).
+    onTmdb = async () => {
+      await testDb.writeDb
+        .updateTable("segments")
+        .set({ episode_end: null })
+        .where("association_id", "in", (eb) =>
+          eb.selectFrom("associations").select("id").where("native_id", "=", "ss34430"),
+        )
+        .execute();
+    };
+    const raced = await submit(1, null);
+    expect(onTmdb).toBeNull();
+    expect(raced.status).toBe("pending_evidence");
+    await worker.scheduled(createScheduledController(t0));
+    await worker.queue(createQueueBatch(emitted.splice(0), t0).batch);
+    expect((await getChangeRequestStateRpc(app, { apiKey: user.readKey }, raced.id)).status).toBe(
+      "approved",
+    );
+
+    // A comment written during the evidence check still gets a review instead of being stranded.
+    const commented = await submit(1, 24, "这是第二季");
+    expect(commented.status).toBe("needs_review");
+    expect(commented.conflictReason).toBe("both_passed_evidence_gate");
   });
 
   test("changing nonLinear flag on the same unlocked confirmed collection goes through conflict review instead of auto-approving", async () => {

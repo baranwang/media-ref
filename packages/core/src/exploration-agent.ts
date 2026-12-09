@@ -1417,6 +1417,9 @@ async function prepareTarget(
     )
     .executeTakeFirst();
   if (existingCr) {
+    if (existingCr.status === "closed") {
+      return { outcome: { namespace, status: "already_confirmed", reason: "already_confirmed" } };
+    }
     if (existingCr.status === "rejected") {
       return {
         outcome: {

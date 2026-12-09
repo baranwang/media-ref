@@ -70,6 +70,14 @@ export async function createChangeRequestComment(
     if (!cr) {
       throw new MediaServiceError("CHANGE_REQUEST_NOT_FOUND", 404, "Change request not found");
     }
+    // Nothing is left to decide on a closed request: no review would ever answer the comment.
+    if (cr.status === "closed") {
+      throw new MediaServiceError(
+        "INVALID_CHANGE_REQUEST_STATE",
+        409,
+        "A closed change request takes no comments; submit a new one to change the collection",
+      );
+    }
     // Serializes one user's comments so concurrent ones cannot overshoot the cap.
     await sql`select pg_advisory_xact_lock(hashtext(${`comment:${input.authorUserId}`}))`.execute(
       trx,

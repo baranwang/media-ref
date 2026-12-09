@@ -38,6 +38,9 @@ enum ChangeRequestStatus {
   CHANGE_REQUEST_STATUS_NEEDS_REVIEW = 3;
   // Rejected; the reason is in `decision_reason`.
   CHANGE_REQUEST_STATUS_REJECTED = 4;
+  // Closed without a change: the same collection is already in effect and covers everything it
+  // asked for. Not a rejection; the reason is in `decision_reason`.
+  CHANGE_REQUEST_STATUS_CLOSED = 5;
 }
 
 enum UnconfirmedAssociationSource {

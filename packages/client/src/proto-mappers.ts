@@ -736,6 +736,8 @@ export function toProtoChangeRequestStatus(
       return ProtoChangeRequestStatus.NEEDS_REVIEW;
     case "rejected":
       return ProtoChangeRequestStatus.REJECTED;
+    case "closed":
+      return ProtoChangeRequestStatus.CLOSED;
     default:
       return ProtoChangeRequestStatus.UNSPECIFIED;
   }
@@ -753,6 +755,8 @@ export function fromProtoChangeRequestStatus(
       return "needs_review";
     case ProtoChangeRequestStatus.REJECTED:
       return "rejected";
+    case ProtoChangeRequestStatus.CLOSED:
+      return "closed";
     default:
       return undefined;
   }

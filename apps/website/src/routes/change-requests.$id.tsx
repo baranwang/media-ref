@@ -138,7 +138,9 @@ function ChangeRequestDetailPage() {
       ? { label: "已通过", variant: "confirmed" as const }
       : cr.status === "rejected"
         ? { label: "已驳回", variant: "destructive" as const }
-        : { label: "待审核", variant: "warning" as const };
+        : cr.status === "closed"
+          ? { label: "已关闭", variant: "secondary" as const }
+          : { label: "待审核", variant: "warning" as const };
 
   return (
     <div className="relative flex-1 bg-background text-foreground">
@@ -227,7 +229,7 @@ function ChangeRequestDetailPage() {
             <Alert variant="confirmed">
               <AlertTitle>这个合集已经生效</AlertTitle>
               <AlertDescription>
-                后来另一张变更单把它关联上了，按集查询已经能用。
+                另一张变更单已经把它关联上了，按集查询已经能用。
                 <Link
                   to="/change-requests/$id"
                   params={{ id: cr.liveChangeRequestId }}
@@ -392,13 +394,15 @@ function ChangeRequestDetailPage() {
             <div>
               <h2 className="text-xl leading-7 font-bold tracking-tight text-foreground">留言</h2>
               <p className="mt-0.5 text-sm text-muted-foreground">
-                觉得哪里不对，或者想让它通过、驳回，就在这里说。留言是给审核 agent 的线索，不是决定
+                {cr.status === "closed"
+                  ? "已关闭的变更单不再接受留言。想改这个合集的集数，请提交新的变更单"
+                  : "觉得哪里不对，或者想让它通过、驳回，就在这里说。留言是给审核 agent 的线索，不是决定"}
               </p>
             </div>
             <Card>
               <CardContent className="flex flex-col gap-6 pt-4">
                 <CommentThread changeRequestId={cr.id} />
-                <CommentComposer changeRequestId={cr.id} />
+                {cr.status !== "closed" && <CommentComposer changeRequestId={cr.id} />}
               </CardContent>
             </Card>
           </section>
@@ -415,9 +419,11 @@ function ChangeRequestDetailPage() {
                   : "关联已经生效"
                 : cr.status === "rejected"
                   ? "本次变更单已被驳回"
-                  : cr.status === "pending_evidence"
-                    ? "正在自动核对平台页面"
-                    : "正在等待审核 agent 判定"}
+                  : cr.status === "closed"
+                    ? "这个合集已经生效，变更单已关闭"
+                    : cr.status === "pending_evidence"
+                      ? "正在自动核对平台页面"
+                      : "正在等待审核 agent 判定"}
             </p>
           </div>
 
