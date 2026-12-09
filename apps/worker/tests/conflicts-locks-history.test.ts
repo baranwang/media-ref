@@ -5,6 +5,7 @@ import * as internalProto from "@media-ref/client/internal";
 import {
   bilibiliAdapter,
   createAdapterRegistry,
+  createChangeRequestComment,
   createTier1Adapter,
   EVIDENCE_CHECK_JOB_TYPE,
   type ExternalHttpRequest,
@@ -1635,6 +1636,75 @@ describe("Conflict resolution 4-way matrix, timeouts, locks, and revision histor
       oldPassed: true,
       outcome: "auto_replace",
     });
+  });
+
+  test("a request the same effective collection already covers is closed, not rejected", async () => {
+    const testDb = await createTestDb();
+    handles.push(testDb);
+
+    const t0 = new Date("2026-11-27T10:00:00.000Z");
+    const outbound = createFakeOutboundClient({ fetchExternal: createConflictTestStub() });
+    const app = createApiApp({
+      dbRead: testDb.readDb,
+      dbWrite: testDb.writeDb,
+      outbound,
+      config: {
+        baseUrl: TEST_BASE_URL,
+        authSecret: TEST_AUTH_SECRET,
+        now: () => t0,
+        tmdb: { accessToken: "test-tmdb-token" },
+        submitBaseHourlyLimit: 20,
+      },
+    });
+    const user = await setupUser(app, outbound, "closed-user@example.com");
+    const emitted: JobQueueMessage[] = [];
+    const worker = createBackgroundWorker({
+      db: testDb.writeDb,
+      outbound,
+      queue: {
+        async send(message) {
+          emitted.push(message);
+        },
+      },
+      config: { tmdb: { accessToken: "test-tmdb-token" }, enableDailyTmdbSync: false },
+      now: () => t0,
+    });
+    const submitRpc = createRpcClients(app, { apiKey: user.submitKey });
+    const submit = async (episodeStart: number, episodeEnd: number | null) => {
+      const res = await submitRpc.changeRequest.createChangeRequest({
+        target: mediaRef("tmdb:tv:95479"),
+        namespace: "bilibili",
+        nativeId: "ss34430",
+        variantDescription: "原声",
+        segments: [
+          toProtoSegmentInput({
+            season: 1,
+            episodeStart,
+            episodeEnd,
+            targetEpisodeStart: episodeStart,
+            baseline: "tmdb",
+          }),
+        ],
+      });
+      await worker.scheduled(createScheduledController(t0));
+      await worker.queue(createQueueBatch(emitted.splice(0), t0).batch);
+      return getChangeRequestStateRpc(app, { apiKey: user.readKey }, res.changeRequest!.id);
+    };
+
+    expect((await submit(1, 24)).status).toBe("approved");
+    // "From episode 1" of a 24-episode season adds nothing to 1–24.
+    const state = await submit(1, null);
+    expect(state.status).toBe("closed");
+    expect(state.conflictReason).toBeNull();
+    expect(state.decisionReason).toBe("same_collection_in_effect");
+    await expect(
+      createChangeRequestComment(testDb.writeDb, {
+        changeRequestId: state.id,
+        authorUserId: user.userId,
+        content: "通过",
+        now: t0,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_CHANGE_REQUEST_STATE" });
   });
 
   test("changing nonLinear flag on the same unlocked confirmed collection goes through conflict review instead of auto-approving", async () => {

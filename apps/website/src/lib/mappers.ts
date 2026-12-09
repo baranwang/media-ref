@@ -348,7 +348,12 @@ function timelineFor(
   steps.push({
     label: "自动核对",
     time: "",
-    detail: status === "needs_review" ? "有拿不准的地方，已转交审核 agent" : "核对完成",
+    detail:
+      status === "needs_review"
+        ? "有拿不准的地方，已转交审核 agent"
+        : status === "closed"
+          ? "核对完成，这个合集已经生效"
+          : "核对完成",
     state: "done",
   });
   if (status === "needs_review") {
@@ -367,6 +372,13 @@ function timelineFor(
         : cr.reviewerUserId
           ? "审核员已批准，关联已经生效"
           : "自动核对通过，已自动生效",
+      state: "done",
+    });
+  } else if (status === "closed") {
+    steps.push({
+      label: "已关闭",
+      time: formatDateTime(cr.reviewedAt),
+      detail: "库里已有这个合集并已生效，提交的集数都已覆盖，无需改动",
       state: "done",
     });
   } else if (status === "rejected") {

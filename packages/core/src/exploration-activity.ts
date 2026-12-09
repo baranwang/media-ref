@@ -487,6 +487,25 @@ export async function listExplorationActivity(
             }
             if (o.status === "submitted" || o.status === "rejected") {
               const cr = crId ? crById.get(crId) : undefined;
+              if (cr?.status === "closed") {
+                const live = findLiveCoverage(
+                  cr.mediaId ?? mediaId,
+                  cr.namespace,
+                  cr.nativeId,
+                  outcomeSeason(o),
+                );
+                return [
+                  {
+                    namespace: o.namespace,
+                    season: outcomeSeason(o),
+                    status: "covered",
+                    reason: "提交时这个合集已经生效，变更单已关闭",
+                    changeRequestId: crId,
+                    liveChangeRequestId:
+                      live?.approvedCrId && live.approvedCrId !== crId ? live.approvedCrId : null,
+                  },
+                ];
+              }
               const resolvedStatus = crStatus(
                 cr?.status ?? (o.status === "rejected" ? "rejected" : undefined),
               );

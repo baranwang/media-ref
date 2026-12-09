@@ -121,7 +121,12 @@ export type AssociationNamespaceRow =
 export type NamespaceVerificationModeRow = "sync" | "evidence";
 export type AssociationStatusRow = "confirmed" | "seed_unconfirmed" | "delisted";
 export type AssociationAvailabilityRow = "feature" | "preview_only";
-export type ChangeRequestStatusRow = "pending_evidence" | "approved" | "needs_review" | "rejected";
+export type ChangeRequestStatusRow =
+  | "pending_evidence"
+  | "approved"
+  | "needs_review"
+  | "rejected"
+  | "closed";
 export type SubmitterTypeRow = "human" | "agent";
 export type DemandNamespaceGroupRow = "platform" | "catalog";
 export type DemandStatusRow =

@@ -25,6 +25,7 @@ import {
   type CatalogEvidence,
   type EvidenceGateStep2Evaluator,
 } from "./evidence-gate.ts";
+import { reopenDemandAfterRejectionInTx } from "./demands.ts";
 import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
 import {
   fetchSegmentEpisodeEvidence,
@@ -127,6 +128,34 @@ async function markChangeRequestNeedsReviewInTx(
     });
   }
   return marked;
+}
+
+/**
+ * Closes a request the same, already effective collection covers: nothing to apply and nothing
+ * wrong with it, so it is neither approved nor rejected. Its demand settles as after a decision
+ * (fulfilled when covered). A request no longer `pending_evidence` is left as it is.
+ */
+async function closeChangeRequestInTx(
+  trx: Transaction<Database>,
+  input: { changeRequestId: string; evidence: JsonObject; decisionReason: string; now: Date },
+): Promise<void> {
+  const closed = await trx
+    .updateTable("change_requests")
+    .set({
+      status: "closed",
+      evidence: JSON.stringify(input.evidence),
+      conflict_reason: null,
+      decision_reason: input.decisionReason,
+      reviewed_at: input.now,
+      updated_at: input.now,
+    })
+    .where("id", "=", input.changeRequestId)
+    .where("status", "=", "pending_evidence")
+    .returning("demand_id")
+    .executeTakeFirst();
+  if (closed?.demand_id) {
+    await reopenDemandAfterRejectionInTx(trx, { demandId: closed.demand_id, now: input.now });
+  }
 }
 
 const MAX_PENDING_EVIDENCE_AGE_MS = 24 * 60 * 60_000;
@@ -663,6 +692,21 @@ function createUnguardedEvidenceCheck(options: EvidenceCheckJobOptions): JobHand
               changeRequestId: changeRequest.id,
               evidence: mergedConflictEvidence,
               conflictReason: conflictResolution.conflictReason,
+              decisionReason: conflictResolution.decisionReason,
+              now: ctx.now,
+            });
+          },
+        };
+      }
+
+      if (conflictResolution.kind === "close") {
+        return {
+          status: "completed",
+          result: { changeRequestId: changeRequest.id, decision: "closed" },
+          async onCommit(trx) {
+            await closeChangeRequestInTx(trx, {
+              changeRequestId: changeRequest.id,
+              evidence: mergedConflictEvidence,
               decisionReason: conflictResolution.decisionReason,
               now: ctx.now,
             });

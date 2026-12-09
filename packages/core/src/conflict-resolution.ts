@@ -46,6 +46,10 @@ export const CONFLICT_REASONS = {
   EXISTING_ADAPTER_TIER_1: "existing_adapter_tier_1",
 } as const;
 
+export const CLOSE_REASONS = {
+  SAME_COLLECTION_IN_EFFECT: "same_collection_in_effect",
+} as const;
+
 export type ConflictMatrixAction = "auto_replace" | "needs_review";
 
 export interface ConflictMatrixDecision {
@@ -111,6 +115,12 @@ export type ConflictCheckResolution =
   | {
       kind: "needs_review";
       conflictReason: string;
+      decisionReason: string;
+      evidenceRecord: JsonObject;
+    }
+  | {
+      /** The same collection is already in effect and covers the request: nothing to apply. */
+      kind: "close";
       decisionReason: string;
       evidenceRecord: JsonObject;
     };
@@ -958,7 +968,8 @@ function sameBaselineSegments(
   return existing.filter((s) => baselines.has(s.baseline));
 }
 
-function canAutoMergeSameUnlockedCollection(
+/** The request names the one unlocked association it conflicts with, in the same variant. */
+function isSameUnlockedCollection(
   input: EvaluateEvidenceCheckConflictInput,
   existing: ConflictingAssociationSnapshot,
   effectiveVariantDescription: string | null | undefined,
@@ -975,12 +986,49 @@ function canAutoMergeSameUnlockedCollection(
     return false;
   }
   const normVariant = (val: string | null | undefined) => (val ?? "原声").trim();
-  if (
-    existing.variantDescription !== null &&
-    normVariant(existing.variantDescription) !== normVariant(effectiveVariantDescription)
-  ) {
+  return (
+    existing.variantDescription === null ||
+    normVariant(existing.variantDescription) === normVariant(effectiveVariantDescription)
+  );
+}
+
+/**
+ * Every incoming segment lies inside an existing one with the same season, baseline, episode
+ * offset and flags: approving it would add nothing. An open end counts up to the season's
+ * catalog episode count (unknown: unbounded), so "from episode 1" matches "1–42" of a 42-episode
+ * season.
+ */
+function isCoveredByExistingSegments(
+  existing: readonly NormalizedSegment[],
+  incoming: readonly NormalizedSegment[],
+  seasons: CatalogEvidence["seasons"],
+): boolean {
+  if (existing.length === 0 || incoming.length === 0) return false;
+  const end = (s: NormalizedSegment) =>
+    s.episodeEnd ?? seasons.find((x) => x.season === s.season)?.episodeCount ?? Infinity;
+  return incoming.every((inc) =>
+    existing.some(
+      (ex) =>
+        ex.season === inc.season &&
+        ex.baseline === inc.baseline &&
+        ex.targetEpisodeStart - ex.episodeStart === inc.targetEpisodeStart - inc.episodeStart &&
+        Boolean(ex.nonLinear) === Boolean(inc.nonLinear) &&
+        Boolean(ex.needsReview) === Boolean(inc.needsReview) &&
+        ex.episodeStart <= inc.episodeStart &&
+        end(inc) <= end(ex),
+    ),
+  );
+}
+
+function canAutoMergeSameUnlockedCollection(
+  input: EvaluateEvidenceCheckConflictInput,
+  existing: ConflictingAssociationSnapshot,
+  effectiveVariantDescription: string | null | undefined,
+): boolean {
+  if (!isSameUnlockedCollection(input, existing, effectiveVariantDescription)) {
     return false;
   }
+  const cr = input.changeRequest;
 
   const existingSegs = existing.segments;
   const incomingSegs = cr.segments;
@@ -1340,6 +1388,22 @@ export async function evaluateEvidenceCheckConflict(
       decisionReason: matrix.decisionReason,
       evidenceRecord,
       conflictingAssociations,
+    };
+  }
+
+  if (
+    newPassed &&
+    anyOldPassed &&
+    isSameUnlockedCollection(input, primary, effectiveVariantDescription) &&
+    isCoveredByExistingSegments(primary.segments, changeRequest.segments, catalogEvidence.seasons)
+  ) {
+    return {
+      kind: "close",
+      decisionReason: CLOSE_REASONS.SAME_COLLECTION_IN_EFFECT,
+      evidenceRecord: {
+        ...evidenceRecord,
+        conflict: { ...(evidenceRecord.conflict as JsonObject), outcome: "close" },
+      },
     };
   }
 

@@ -30,6 +30,7 @@ service ContributorService {
   rpc ListMyChangeRequests(ListMyChangeRequestsRequest) returns (ListMyChangeRequestsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
-  // A comment queues a review agent session.
+  // A comment queues a review agent session. A closed change request takes none
+  // (INVALID_CHANGE_REQUEST_STATE).
   rpc CreateChangeRequestComment(CreateChangeRequestCommentRequest) returns (CreateChangeRequestCommentResponse);
 }

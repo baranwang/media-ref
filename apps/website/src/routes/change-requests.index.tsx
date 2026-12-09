@@ -116,14 +116,18 @@ function ChangeRequestsListPage() {
                                 ? "confirmed"
                                 : cr.status === "rejected"
                                   ? "destructive"
-                                  : "warning"
+                                  : cr.status === "closed"
+                                    ? "secondary"
+                                    : "warning"
                             }
                           >
                             {cr.status === "approved"
                               ? "已通过"
                               : cr.status === "rejected"
                                 ? "已驳回"
-                                : "待审核"}
+                                : cr.status === "closed"
+                                  ? "已关闭"
+                                  : "待审核"}
                           </Badge>
                         </div>
                         <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">

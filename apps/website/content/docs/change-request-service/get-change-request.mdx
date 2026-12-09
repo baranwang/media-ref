@@ -40,12 +40,13 @@ description: 查一张变更单现在的状态：还在核对、已经生效，�
 | `appliedAssociationId`    | string              | 生效后对应关系的 ID    |
 | `createdAt` / `updatedAt` | string              | 创建和最后更新时间     |
 
-| 状态                                     | 意思                                |
-| ---------------------------------------- | ----------------------------------- |
-| `CHANGE_REQUEST_STATUS_PENDING_EVIDENCE` | 正在自动核对                        |
-| `CHANGE_REQUEST_STATUS_NEEDS_REVIEW`     | 自动核对拿不准，交给审核 agent 判定 |
-| `CHANGE_REQUEST_STATUS_APPROVED`         | 已经生效                            |
-| `CHANGE_REQUEST_STATUS_REJECTED`         | 被驳回，原因在 `decisionReason`     |
+| 状态                                     | 意思                                                       |
+| ---------------------------------------- | ---------------------------------------------------------- |
+| `CHANGE_REQUEST_STATUS_PENDING_EVIDENCE` | 正在自动核对                                               |
+| `CHANGE_REQUEST_STATUS_NEEDS_REVIEW`     | 自动核对拿不准，交给审核 agent 判定                        |
+| `CHANGE_REQUEST_STATUS_APPROVED`         | 已经生效                                                   |
+| `CHANGE_REQUEST_STATUS_REJECTED`         | 被驳回，原因在 `decisionReason`                            |
+| `CHANGE_REQUEST_STATUS_CLOSED`           | 同一个合集已经生效、提交的集数都已覆盖，无需改动，不算驳回 |
 
 ## 错误 [#errors]
 
