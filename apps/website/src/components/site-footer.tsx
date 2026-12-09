@@ -56,7 +56,11 @@ export function SiteFooter() {
           {/* TMDB's API terms require this notice wherever its data is shown. */}
           <p>影视资料来自 TMDB、豆瓣、Bangumi。本产品使用 TMDB API，但未经 TMDB 认可或认证。</p>
           <p className="flex shrink-0 gap-4">
-            <Link to="/privacy" className="transition-colors hover:text-foreground">
+            <Link
+              to="/legal/$"
+              params={{ _splat: "privacy" }}
+              className="transition-colors hover:text-foreground"
+            >
               隐私政策
             </Link>
             <span>© {new Date().getFullYear()} MediaRef</span>

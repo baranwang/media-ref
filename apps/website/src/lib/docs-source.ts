@@ -62,4 +62,18 @@ export const docsSource = loader({
   source: docs.toFumadocsSource(),
 });
 
+// Legal pages (privacy policy, …): same MDX pipeline, but kept out of the developer docs and llms.txt.
+const legal = defineDocs({
+  dir: "content/legal",
+  docs: {
+    schema: pageSchema.extend({ effectiveDate: z.string() }),
+    mdxOptions: applyMdxPreset({ rehypeCodeOptions: false }),
+  },
+});
+
+export const legalSource = loader({
+  baseUrl: "/legal",
+  source: legal.toFumadocsSource(),
+});
+
 export const DOCS_SITE_URL = "https://mediaref.org";
