@@ -1,7 +1,3 @@
-# Cloudflare AI Gateway identifier.
-AI_GATEWAY_ID=
-# Provider for unqualified AI Gateway model IDs.
-AI_PROVIDER=
 # Model used for exploration and review.
 AI_MODEL=
 # Magpie credential for model calls and web tools through HK.

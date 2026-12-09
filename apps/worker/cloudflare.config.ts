@@ -61,15 +61,10 @@ export default defineConfig({
       // wait for the next day; nothing is left for a person (CONSTITUTION.md).
       REVIEW_AGENT_DAILY_BUDGET: bindings.text("1000"),
       ENABLE_DAILY_TMDB_EXPORTS_SYNC: bindings.text("false"),
-      // Agent model: a magpie routing group, through HK (MAGPIE_GATEWAY_KEY secret). Its rules pick
-      // the model per session (exploration, TMDB lookup, review) from the system prompt.
-      // Without that secret the worker falls back to AI Gateway (AI_GATEWAY_ID) over the AI binding.
-      AI_MODEL: bindings.text("group/auto"),
-      AI_GATEWAY_ID: bindings.text("gateway"),
       // Bilibili answers HTTP 412 and Youku its CAPTCHA to Cloudflare egress IPs; send them out of
       // greencloud-hk instead.
       OUTBOUND_PROXY_CONFIG: bindings.text(
-        '{"bilibili":{"mode":"egress"},"youku":{"mode":"egress"}}',
+        JSON.stringify({ bilibili: { mode: "egress" }, youku: { mode: "egress" } }),
       ),
       HYPERDRIVE_WRITE: bindings.hyperdrive({
         id: "ec209a2e573947d0bffa6ee0e5b7f4cc",
@@ -88,7 +83,6 @@ export default defineConfig({
       JOBS_QUEUE: bindings.queue({
         name: "media-ref-jobs",
       }),
-      AI: bindings.ai({}),
     },
   },
 });

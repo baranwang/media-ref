@@ -4,14 +4,7 @@ import type {
   Message,
   Model,
   SimpleStreamOptions,
-  StreamFunction,
 } from "@earendil-works/pi-ai";
-import {
-  CLOUDFLARE_GATEWAY_BINDING_AUTH_SENTINEL,
-  createAiBindingFetch,
-  type AiBinding,
-} from "@earendil-works/pi-ai/api/cloudflare-ai-binding";
-import { streamSimple as streamOpenAiCompletions } from "@earendil-works/pi-ai/api/openai-completions";
 import { streamSimple as streamOpenAiResponses } from "@earendil-works/pi-ai/api/openai-responses";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 
@@ -80,14 +73,8 @@ export interface CloudflareSendEmailBinding {
   send(builder: CloudflareSendEmailPayload): Promise<unknown>;
 }
 
-/**
- * The Workers AI binding (`env.AI`). Model calls go through its `fetch` passthrough to AI Gateway
- * (pi's `createAiBindingFetch`), so no API token is needed inside the account.
- */
-export type CloudflareAiBinding = AiBinding;
-
-export const DEFAULT_AI_PROVIDER = "workers-ai";
-export const DEFAULT_AI_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+/** A magpie routing group: its rules pick the model per session from the system prompt. */
+export const DEFAULT_AI_MODEL = "group/auto";
 
 export type ModelFinishReason = "stop" | "tool_calls" | "length" | "error" | "unknown";
 
@@ -114,9 +101,7 @@ export interface ModelToolCall {
 }
 
 export interface ModelInvocationRequest {
-  provider?: string;
   model?: string;
-  gatewayId?: string;
   messages: ModelMessage[];
   tools?: ModelToolDefinition[];
   temperature?: number;
@@ -124,15 +109,12 @@ export interface ModelInvocationRequest {
   timeoutMs?: number;
   signal?: AbortSignal;
   /**
-   * Keeps one conversation's calls together: sent as session-affinity headers so a dynamic route
-   * stays on one model/replica and its prompt cache, and as `cf-aig-metadata` for gateway logs.
+   * Keeps one conversation's calls together: sent as session-affinity headers so a routing group
+   * stays on one model/replica and its prompt cache.
    */
   sessionId?: string;
-  /** Extra AI Gateway log metadata (string values), e.g. demand and task ids. */
-  metadata?: Record<string, string>;
   /**
-   * Let the model use its provider's built-in web search (magpie: the Responses `web_search` tool;
-   * AI Gateway: `web_search_options`). `allowedDomains` limits it to those sites (magpie only).
+   * Let the model use the Responses `web_search` tool. `allowedDomains` limits it to those sites.
    */
   webSearch?: boolean | { allowedDomains: string[] };
 }
@@ -184,12 +166,8 @@ export interface LiveOutboundClientOptions {
   emailBinding?: CloudflareSendEmailBinding;
   defaultEmailFrom?: string;
   invokeModel?: (request: ModelInvocationRequest) => Promise<ModelInvocationResponse>;
-  aiBinding?: CloudflareAiBinding;
-  aiGatewayId?: string;
-  aiProvider?: string;
   aiModel?: string;
-  aiHeaders?: Record<string, string>;
-  /** When set, model calls and web tools go to magpie instead of AI Gateway. */
+  /** When set, model calls and web tools go to magpie. */
   magpie?: MagpieConfig;
 }
 
@@ -298,8 +276,6 @@ const ZERO_USAGE = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
 
-type OpenAiApi = "openai-completions" | "openai-responses";
-
 /**
  * pi's message without the reasoning items it cannot replay: with `store: false` only an item
  * carrying its `encrypted_content` resolves upstream; any other is a 400.
@@ -324,7 +300,7 @@ function hasEncryptedReasoning(signature: string | undefined): boolean {
 }
 
 /** Our model-agnostic transcript as a pi context. */
-function toPiContext(request: ModelInvocationRequest, model: Model<OpenAiApi>) {
+function toPiContext(request: ModelInvocationRequest, model: Model<"openai-responses">) {
   const now = Date.now();
   const system: string[] = [];
   const messages: Message[] = [];
@@ -376,15 +352,11 @@ const FINISH_REASONS: Partial<Record<AssistantMessage["stopReason"], ModelFinish
   length: "length",
 };
 
-/** Adds built-in web search to the request body, in each API's own form. */
+/** Adds built-in web search to the Responses request body. */
 function withWebSearch(
-  api: OpenAiApi,
   payload: Record<string, unknown>,
   webSearch: ModelInvocationRequest["webSearch"],
 ): Record<string, unknown> {
-  if (api === "openai-completions") {
-    return webSearch ? { ...payload, web_search_options: {} } : payload;
-  }
   // Reasoning items come back encrypted so the next turn can replay them (`store` is false).
   const body = { ...payload, include: ["reasoning.encrypted_content"] };
   if (!webSearch) {
@@ -398,10 +370,9 @@ function withWebSearch(
   return { ...body, tools: [...((payload.tools as unknown[] | undefined) ?? []), tool] };
 }
 
-/** One streamed OpenAI-compatible call through pi, mapped back to our response shape. */
-async function invokeOpenAiCompatible<TApi extends OpenAiApi>(
-  stream: StreamFunction<TApi, SimpleStreamOptions>,
-  model: Model<TApi>,
+/** One streamed Responses API call through pi, mapped back to our response shape. */
+async function invokeResponses(
+  model: Model<"openai-responses">,
   request: ModelInvocationRequest,
   streamOptions: SimpleStreamOptions,
   provider: string,
@@ -409,10 +380,10 @@ async function invokeOpenAiCompatible<TApi extends OpenAiApi>(
   /** Names the transport in errors. */
   label: string,
 ): Promise<ModelInvocationResponse> {
-  const message = await stream(model, toPiContext(request, model), {
+  const message = await streamOpenAiResponses(model, toPiContext(request, model), {
     ...streamOptions,
     onPayload: (payload: unknown) =>
-      withWebSearch(model.api, payload as Record<string, unknown>, request.webSearch),
+      withWebSearch(payload as Record<string, unknown>, request.webSearch),
     ...(request.sessionId ? { sessionId: request.sessionId } : {}),
     ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
     ...(request.maxTokens !== undefined ? { maxTokens: request.maxTokens } : {}),
@@ -445,7 +416,7 @@ async function invokeOpenAiCompatible<TApi extends OpenAiApi>(
       cacheReadTokens: message.usage.cacheRead,
       cacheWriteTokens: message.usage.cacheWrite,
     },
-    ...(model.api === "openai-responses" ? { piMessage: message } : {}),
+    piMessage: message,
   };
 }
 
@@ -467,76 +438,6 @@ function magpieModel(id: string, request: ModelInvocationRequest): Model<"openai
     maxTokens: request.maxTokens ?? 1024,
     compat: { sessionAffinityFormat: "openai" },
   };
-}
-
-function openAiModel(
-  id: string,
-  baseUrl: string,
-  request: ModelInvocationRequest,
-): Model<"openai-completions"> {
-  return {
-    id,
-    name: id,
-    api: "openai-completions",
-    provider: "openai-compatible",
-    baseUrl,
-    reasoning: false,
-    input: ["text"],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 128_000,
-    maxTokens: request.maxTokens ?? 1024,
-    compat: { sendSessionAffinityHeaders: true, sessionAffinityFormat: "openai" },
-  };
-}
-
-/**
- * One model call through AI Gateway's OpenAI-compatible endpoint over the AI binding, streamed
- * by pi. The model id is a gateway route (`dynamic/cheap`) or `provider/model`.
- */
-async function invokeViaAiGateway(
-  aiBinding: CloudflareAiBinding,
-  request: ModelInvocationRequest,
-  options: LiveOutboundClientOptions,
-  signal: AbortSignal | undefined,
-): Promise<ModelInvocationResponse> {
-  const provider = (request.provider ?? options.aiProvider ?? DEFAULT_AI_PROVIDER).trim();
-  const rawModel = (request.model ?? options.aiModel ?? DEFAULT_AI_MODEL).trim();
-  const gatewayId = (request.gatewayId ?? options.aiGatewayId)?.trim();
-  if (!gatewayId) {
-    throw new Error("Outbound AI gateway id (AI_GATEWAY_ID) is not configured");
-  }
-  const modelId =
-    rawModel.includes("/") && !rawModel.startsWith("@") ? rawModel : `${provider}/${rawModel}`;
-  const model = openAiModel(
-    modelId,
-    `https://workers-binding.ai/ai-gateway/gateways/${encodeURIComponent(gatewayId)}/compat`,
-    request,
-  );
-  const metadata = {
-    ...request.metadata,
-    ...(request.sessionId ? { "session.id": request.sessionId } : {}),
-  };
-  return invokeOpenAiCompatible(
-    streamOpenAiCompletions,
-    model,
-    request,
-    {
-      fetch: createAiBindingFetch(aiBinding),
-      headers: {
-        // Binding calls are pre-authenticated; the sentinel only satisfies pi's auth check.
-        "cf-aig-authorization": `Bearer ${CLOUDFLARE_GATEWAY_BINDING_AUTH_SENTINEL}`,
-        Authorization: null,
-        "x-api-key": null,
-        ...(Object.keys(metadata).length > 0
-          ? { "cf-aig-metadata": JSON.stringify(metadata) }
-          : {}),
-        ...options.aiHeaders,
-      },
-    },
-    provider,
-    signal,
-    "AI Gateway",
-  );
 }
 
 /** The HK binding routes by service, so the host is a placeholder; Caddy picks magpie by header. */
@@ -568,8 +469,7 @@ async function invokeViaMagpie(
   signal: AbortSignal | undefined,
 ): Promise<ModelInvocationResponse> {
   const modelId = (request.model ?? options.aiModel ?? DEFAULT_AI_MODEL).trim();
-  return invokeOpenAiCompatible(
-    streamOpenAiResponses,
+  return invokeResponses(
     magpieModel(modelId, request),
     request,
     { fetch: magpieFetch(magpie), apiKey: magpie.apiKey },
@@ -800,13 +700,6 @@ export function createLiveOutboundClient(options: LiveOutboundClientOptions = {}
       if (options.magpie) {
         return raceWithAbortSignal(
           invokeViaMagpie(options.magpie, request, options, signal),
-          signal,
-          "Model invocation aborted",
-        );
-      }
-      if (options.aiBinding) {
-        return raceWithAbortSignal(
-          invokeViaAiGateway(options.aiBinding, request, options, signal),
           signal,
           "Model invocation aborted",
         );

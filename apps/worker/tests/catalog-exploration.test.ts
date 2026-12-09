@@ -1560,7 +1560,7 @@ describe("catalog-group exploration", () => {
   });
 
   function concludeCatalogMiss(request: ModelInvocationRequest): ModelInvocationResponse {
-    const tmdb = request.metadata?.namespace === "tmdb";
+    const tmdb = request.sessionId?.endsWith(":tmdb");
     return {
       content: null,
       model: "test-model",
@@ -1634,7 +1634,7 @@ describe("catalog-group exploration", () => {
           return json(request.url, { results: [] });
         },
         invokeModel(request) {
-          if (request.metadata?.namespace === "tmdb") clockMs += modelMs;
+          if (request.sessionId?.endsWith(":tmdb")) clockMs += modelMs;
           return concludeCatalogMiss(request);
         },
       });
