@@ -55,7 +55,16 @@ export function SiteFooter() {
         <div className="container flex flex-col gap-1.5 py-5 text-2xs leading-5 text-muted-foreground/80 md:flex-row md:justify-between md:gap-6">
           {/* TMDB's API terms require this notice wherever its data is shown. */}
           <p>影视资料来自 TMDB、豆瓣、Bangumi。本产品使用 TMDB API，但未经 TMDB 认可或认证。</p>
-          <p className="shrink-0">© {new Date().getFullYear()} MediaRef</p>
+          <p className="flex shrink-0 gap-4">
+            <Link
+              to="/legal/$"
+              params={{ _splat: "privacy" }}
+              className="transition-colors hover:text-foreground"
+            >
+              隐私政策
+            </Link>
+            <span>© {new Date().getFullYear()} MediaRef</span>
+          </p>
         </div>
       </div>
     </footer>
