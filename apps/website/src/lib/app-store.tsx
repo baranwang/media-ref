@@ -31,6 +31,8 @@ interface AppStoreActions {
   signUp: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   signOut: () => Promise<void>;
   resendVerificationEmail: (email: string) => Promise<{ ok: boolean; error?: string }>;
+  /** An empty password relies on a session signed in within the last 15 minutes. */
+  deleteAccount: (password: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
 export type AppStoreValue = AppState & AppStoreActions;
@@ -166,9 +168,34 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     [authFetch],
   );
 
+  const deleteAccount = useCallback(
+    async (password: string) => {
+      try {
+        const res = await authFetch("delete-user", password ? { password } : {});
+        if (res.ok) {
+          store.setState((prev) => ({ ...prev, user: null }));
+          return { ok: true };
+        }
+        const { code } = (await res.json().catch(() => ({}))) as { code?: string };
+        const error =
+          code === "INVALID_PASSWORD"
+            ? "密码不对"
+            : code === "CREDENTIAL_ACCOUNT_NOT_FOUND"
+              ? "这个账号没有设置密码，请留空密码，退出后重新登录再删除"
+              : code === "SESSION_EXPIRED"
+                ? "登录已超过 15 分钟：请输入密码，或退出后重新登录再删除"
+                : "删除失败，请稍后重试";
+        return { ok: false, error };
+      } catch {
+        return { ok: false, error: "无法连接认证服务，请稍后重试" };
+      }
+    },
+    [authFetch, store],
+  );
+
   const actions = useMemo<AppStoreActions>(
-    () => ({ refreshUser, signIn, signUp, signOut, resendVerificationEmail }),
-    [refreshUser, signIn, signUp, signOut, resendVerificationEmail],
+    () => ({ refreshUser, signIn, signUp, signOut, resendVerificationEmail, deleteAccount }),
+    [refreshUser, signIn, signUp, signOut, resendVerificationEmail, deleteAccount],
   );
   const contextValue = useMemo(() => ({ store, actions }), [store, actions]);
 

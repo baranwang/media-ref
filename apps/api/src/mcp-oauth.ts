@@ -28,6 +28,12 @@ const ROW_PREFIX = "mcp-oauth:";
 const CODE_ROW_PREFIX = `${ROW_PREFIX}code:`;
 const REFRESH_ROW_PREFIX = `${ROW_PREFIX}refresh:`;
 const USED_REFRESH_ROW_PREFIX = `${ROW_PREFIX}used:`;
+/** Code rows hold the user id (`uid`), refresh rows the key id (`k`), used rows the bare key id. */
+export const MCP_OAUTH_ROW_PREFIXES = {
+  code: CODE_ROW_PREFIX,
+  refresh: REFRESH_ROW_PREFIX,
+  used: USED_REFRESH_ROW_PREFIX,
+};
 
 const ACCESS_TOKEN_TTL_SECONDS = 3600;
 const GRANT_TTL_SECONDS = 90 * 86_400;
