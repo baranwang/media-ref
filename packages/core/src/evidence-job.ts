@@ -48,7 +48,7 @@ import {
   MediaServiceError,
   TIER1_MANUAL_REVIEW_REASON,
 } from "./media-service.ts";
-import { enqueueReviewAgentJobInTx } from "./review-agent.ts";
+import { enqueueReviewAgentJobInTx, REVIEW_AGENT_USER_ID } from "./review-agent.ts";
 import { createTmdbGateway, type TmdbGateway, type TmdbGatewayConfig } from "./tmdb.ts";
 
 export interface EvidenceCheckJobOptions {
@@ -133,12 +133,30 @@ async function markChangeRequestNeedsReviewInTx(
 /**
  * Closes a request the same, already effective collection covers: nothing to apply and nothing
  * wrong with it, so it is neither approved nor rejected. Its demand settles as after a decision
- * (fulfilled when covered). A request no longer `pending_evidence` is left as it is.
+ * (fulfilled when covered). A request no longer `pending_evidence` is left as it is. A comment
+ * written while evidence was collected waits for a review, which a closed request never gets:
+ * such a request goes to the review agent as before instead.
  */
 async function closeChangeRequestInTx(
   trx: Transaction<Database>,
   input: { changeRequestId: string; evidence: JsonObject; decisionReason: string; now: Date },
 ): Promise<void> {
+  const commented = await trx
+    .selectFrom("change_request_comments")
+    .select("id")
+    .where("change_request_id", "=", input.changeRequestId)
+    .where("author_user_id", "<>", REVIEW_AGENT_USER_ID)
+    .executeTakeFirst();
+  if (commented) {
+    await markChangeRequestNeedsReviewInTx(trx, {
+      changeRequestId: input.changeRequestId,
+      evidence: input.evidence,
+      conflictReason: CONFLICT_REASONS.BOTH_PASSED_EVIDENCE_GATE,
+      decisionReason: "Covered by the collection in effect; commented while evidence was collected",
+      now: input.now,
+    });
+    return;
+  }
   const closed = await trx
     .updateTable("change_requests")
     .set({

@@ -1670,7 +1670,11 @@ describe("Conflict resolution 4-way matrix, timeouts, locks, and revision histor
       now: () => t0,
     });
     const submitRpc = createRpcClients(app, { apiKey: user.submitKey });
-    const submit = async (episodeStart: number, episodeEnd: number | null) => {
+    const submit = async (
+      episodeStart: number,
+      episodeEnd: number | null,
+      commentWhilePending?: string,
+    ) => {
       const res = await submitRpc.changeRequest.createChangeRequest({
         target: mediaRef("tmdb:tv:95479"),
         namespace: "bilibili",
@@ -1686,6 +1690,14 @@ describe("Conflict resolution 4-way matrix, timeouts, locks, and revision histor
           }),
         ],
       });
+      if (commentWhilePending) {
+        await createChangeRequestComment(testDb.writeDb, {
+          changeRequestId: res.changeRequest!.id,
+          authorUserId: user.userId,
+          content: commentWhilePending,
+          now: t0,
+        });
+      }
       await worker.scheduled(createScheduledController(t0));
       await worker.queue(createQueueBatch(emitted.splice(0), t0).batch);
       return getChangeRequestStateRpc(app, { apiKey: user.readKey }, res.changeRequest!.id);
@@ -1705,6 +1717,11 @@ describe("Conflict resolution 4-way matrix, timeouts, locks, and revision histor
         now: t0,
       }),
     ).rejects.toMatchObject({ code: "INVALID_CHANGE_REQUEST_STATE" });
+
+    // A comment written during the evidence check still gets a review instead of being stranded.
+    const commented = await submit(1, null, "这是第二季");
+    expect(commented.status).toBe("needs_review");
+    expect(commented.conflictReason).toBe("both_passed_evidence_gate");
   });
 
   test("changing nonLinear flag on the same unlocked confirmed collection goes through conflict review instead of auto-approving", async () => {

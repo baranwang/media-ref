@@ -1391,9 +1391,11 @@ export async function evaluateEvidenceCheckConflict(
     };
   }
 
+  // A default-variant switch is a change of its own that only approval applies.
   if (
     newPassed &&
     anyOldPassed &&
+    !changeRequest.setDefaultVariant &&
     isSameUnlockedCollection(input, primary, effectiveVariantDescription) &&
     isCoveredByExistingSegments(primary.segments, changeRequest.segments, catalogEvidence.seasons)
   ) {
