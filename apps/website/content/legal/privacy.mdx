@@ -44,7 +44,7 @@ MediaRef（mediaref.org 网站、api.mediaref.org 接口和 MediaRef iOS App）�
 ### 贡献和变更请求
 
 - 你提交的变更请求、评论、线索和失效报告会和你的账号或密钥关联保存，并在网站上公开展示。
-- 这些内容会交给 AI 模型自动审核和查证（经我们自建的模型网关，或 Cloudflare Workers AI / AI Gateway）。发给模型的是文字内容本身，不含你的账号、名字或邮箱。
+- 这些内容会交给 AI 模型自动审核和查证（经我们自建的模型网关）。发给模型的是文字内容本身，不含你的账号、名字或邮箱。
 
 ## 数据交给了谁 [#processors]
 
@@ -107,7 +107,7 @@ MediaRef (the mediaref.org website, the api.mediaref.org API and the MediaRef iO
 - The only email we send is email verification, from noreply@mediaref.org via Cloudflare Email.
 - API keys are stored as a hash plus their first few characters, with name, permissions, expiry, last use and request count. Calls with your own key record usage: time, key ID, account ID, endpoint, result and the first token of the User-Agent; no IP address or query content. The website shows up to the last 90 days.
 - When a looked-up title has no platform records, we count a "demand" for that title and season only, with no account, key or IP address attached.
-- Change requests, comments, leads and invalidation reports are stored with your account or key and shown publicly. Their text is reviewed by AI models (through our own model gateway or Cloudflare Workers AI / AI Gateway) without your account, name or email.
+- Change requests, comments, leads and invalidation reports are stored with your account or key and shown publicly. Their text is reviewed by AI models (through our own model gateway) without your account, name or email.
 
 ### Service providers
 

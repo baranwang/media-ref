@@ -100,9 +100,7 @@ export interface SessionUsage {
 }
 
 export interface SessionModelConfig {
-  provider: string;
   model: string;
-  gatewayId?: string;
   maxSteps: number;
   maxDurationMs: number;
   temperature: number;
@@ -130,7 +128,6 @@ export interface ToolSessionInput {
   tools: ModelToolDefinition[];
   conclusionToolNames: ReadonlySet<string>;
   sessionId: string;
-  metadata: Record<string, string>;
   runQuery(name: string, args: Record<string, unknown>): Promise<unknown>;
   /** The user message that starts the wrap-up phase. */
   wrapUpMessage(): string;
@@ -182,9 +179,7 @@ export async function runToolSession(input: ToolSessionInput): Promise<SessionSt
     let response;
     try {
       response = await budget.outbound.invokeModel({
-        provider: config.provider,
         model: config.model,
-        ...(config.gatewayId ? { gatewayId: config.gatewayId } : {}),
         messages: [...messages],
         tools: wrappingUp ? conclusionTools : tools,
         temperature: config.temperature,
@@ -192,7 +187,6 @@ export async function runToolSession(input: ToolSessionInput): Promise<SessionSt
         webSearch: config.webSearch && !wrappingUp,
         // One session per job: every turn stays on the same routed model and its prompt cache.
         sessionId: input.sessionId,
-        metadata: input.metadata,
         ...(wrappingUp ? {} : { timeoutMs: Math.max(1, searchLeftMs()) }),
       });
     } catch (error) {

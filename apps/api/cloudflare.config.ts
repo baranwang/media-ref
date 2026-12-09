@@ -41,7 +41,7 @@ export default defineConfig({
       // Bilibili answers HTTP 412 and Youku its CAPTCHA to Cloudflare egress IPs; send them out of
       // greencloud-hk instead.
       OUTBOUND_PROXY_CONFIG: bindings.text(
-        '{"bilibili":{"mode":"egress"},"youku":{"mode":"egress"}}',
+        JSON.stringify({ bilibili: { mode: "egress" }, youku: { mode: "egress" } }),
       ),
       API_USAGE: bindings.analyticsEngineDataset({
         name: "media_ref_api_usage",

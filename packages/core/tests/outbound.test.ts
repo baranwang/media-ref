@@ -264,138 +264,6 @@ describe("OutboundClient live HTTP routing", () => {
     ).rejects.toThrow(/sender/i);
   });
 
-  test("streams model calls through AI Gateway's compat endpoint over the AI binding (pi)", async () => {
-    const sent: Array<{ url: string; headers: Headers; body: Record<string, unknown> }> = [];
-    const chunks = [
-      {
-        id: "c1",
-        model: "gpt-6-luna",
-        choices: [
-          {
-            index: 0,
-            delta: {
-              role: "assistant",
-              tool_calls: [
-                {
-                  index: 0,
-                  id: "call_a",
-                  type: "function",
-                  function: { name: "list_episodes", arguments: "" },
-                },
-              ],
-            },
-          },
-        ],
-      },
-      {
-        id: "c1",
-        model: "gpt-6-luna",
-        choices: [
-          {
-            index: 0,
-            delta: { tool_calls: [{ index: 0, function: { arguments: '{"canonicalId":' } }] },
-          },
-        ],
-      },
-      {
-        id: "c1",
-        model: "gpt-6-luna",
-        choices: [
-          {
-            index: 0,
-            delta: { tool_calls: [{ index: 0, function: { arguments: '"ss34430"}' } }] },
-          },
-        ],
-      },
-      {
-        id: "c1",
-        model: "gpt-6-luna",
-        choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
-        usage: { prompt_tokens: 120, completion_tokens: 24, total_tokens: 144 },
-      },
-    ];
-    const aiBinding = {
-      aiGatewayLogId: null,
-      async fetch(input: Request | string | URL, init?: RequestInit) {
-        const request = new Request(input, init);
-        sent.push({
-          url: request.url,
-          headers: request.headers,
-          body: (await request.json()) as Record<string, unknown>,
-        });
-        const sse =
-          chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("") + "data: [DONE]\n\n";
-        return new Response(sse, { headers: { "content-type": "text/event-stream" } });
-      },
-    };
-
-    const outbound = createLiveOutboundClient({
-      aiBinding,
-      aiGatewayId: "gateway",
-      aiModel: "dynamic/cheap",
-    });
-    const response = await outbound.invokeModel({
-      messages: [
-        { role: "system", content: "Pick a collection." },
-        { role: "user", content: "咒术回战 S1" },
-        {
-          role: "assistant",
-          content: "",
-          toolCalls: [{ id: "call_prev", name: "get_catalog_season", arguments: { season: 1 } }],
-        },
-        {
-          role: "tool",
-          toolCallId: "call_prev",
-          name: "get_catalog_season",
-          content: '{"episodeCount":24}',
-        },
-      ],
-      tools: [
-        {
-          name: "list_episodes",
-          description: "List episodes",
-          parameters: {
-            type: "object",
-            properties: { canonicalId: { type: "string" } },
-            required: ["canonicalId"],
-          },
-        },
-      ],
-      temperature: 0,
-      maxTokens: 512,
-      sessionId: "task-1",
-      metadata: { demandId: "d-1" },
-    });
-
-    expect(sent).toHaveLength(1);
-    expect(sent[0]!.headers.get("session_id")).toBe("task-1");
-    expect(sent[0]!.headers.get("x-session-affinity")).toBe("task-1");
-    expect(JSON.parse(sent[0]!.headers.get("cf-aig-metadata") ?? "{}")).toEqual({
-      demandId: "d-1",
-      "session.id": "task-1",
-    });
-    expect(sent[0]!.url).toBe(
-      "https://workers-binding.ai/ai-gateway/gateways/gateway/compat/chat/completions",
-    );
-    expect(sent[0]!.headers.get("cf-aig-authorization")).toBe("Bearer cloudflare-gateway-binding");
-    expect(sent[0]!.headers.get("authorization")).toBeNull();
-    const body = sent[0]!.body;
-    expect(body).toMatchObject({ model: "dynamic/cheap", stream: true, temperature: 0 });
-    const roles = (body.messages as Array<{ role: string }>).map((m) => m.role);
-    expect(roles).toEqual(["system", "user", "assistant", "tool"]);
-    expect(body.tools).toMatchObject([{ type: "function", function: { name: "list_episodes" } }]);
-
-    expect(response).toEqual({
-      content: null,
-      text: null,
-      toolCalls: [{ id: "call_a", name: "list_episodes", arguments: { canonicalId: "ss34430" } }],
-      model: "gpt-6-luna",
-      provider: "workers-ai",
-      finishReason: "tool_calls",
-      usage: { inputTokens: 120, outputTokens: 24, cacheReadTokens: 0, cacheWriteTokens: 0 },
-    });
-  });
-
   test("with magpie configured, model calls and web tools go through the HK binding to magpie", async () => {
     const sent: Array<{ url: string; headers: Headers; body: Record<string, unknown> }> = [];
     const fetcher = {
@@ -539,18 +407,16 @@ describe("OutboundClient live HTTP routing", () => {
     });
   });
 
-  test("a gateway error surfaces as a thrown error, not an empty answer", async () => {
+  test("a magpie error surfaces as a thrown error, not an empty answer", async () => {
     const outbound = createLiveOutboundClient({
-      aiBinding: {
-        aiGatewayLogId: null,
-        fetch: async () => new Response('{"error":"rate limited"}', { status: 429 }),
+      magpie: {
+        fetcher: { fetch: async () => new Response('{"error":"rate limited"}', { status: 429 }) },
+        apiKey: "magpie-key",
       },
-      aiGatewayId: "gateway",
-      aiModel: "dynamic/cheap",
     });
     await expect(
       outbound.invokeModel({ messages: [{ role: "user", content: "hi" }] }),
-    ).rejects.toThrow(/AI Gateway \(dynamic\/cheap\) error/);
+    ).rejects.toThrow(/magpie \(group\/auto\) error/);
   });
 
   test("intercepts external HTTP, email, and model calls and records them without hitting the network", async () => {
@@ -592,13 +458,13 @@ describe("OutboundClient live HTTP routing", () => {
     ]);
 
     const modelRes = await fake.invokeModel({
-      model: "workers-ai/test",
+      model: "group/auto",
       messages: [{ role: "user", content: "find jujutsu kaisen" }],
     });
     expect(modelRes).toEqual({
       content: "reply:find jujutsu kaisen",
       toolCalls: [],
-      model: "workers-ai/test",
+      model: "group/auto",
     });
     expect(fake.modelRequests).toHaveLength(1);
 
@@ -650,9 +516,8 @@ describe("OutboundClient live HTTP routing", () => {
         });
       });
 
-    const hangingAiBinding = {
-      aiGatewayLogId: null,
-      fetch: (_input: Request | string | URL, init?: RequestInit) =>
+    const hangingMagpie = {
+      fetch: (_input: string, init?: RequestInit) =>
         new Promise<Response>((_resolve, reject) => {
           init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
         }),
@@ -660,10 +525,7 @@ describe("OutboundClient live HTTP routing", () => {
 
     const live = createLiveOutboundClient({
       fetchImpl: hangingFetch,
-      aiBinding: hangingAiBinding,
-      aiGatewayId: "gateway",
-      aiProvider: "workers-ai",
-      aiModel: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      magpie: { fetcher: hangingMagpie, apiKey: "magpie-key" },
     });
 
     const httpController = new AbortController();

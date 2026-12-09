@@ -1,5 +1,4 @@
 import type {
-  Ai,
   ExecutionContext,
   Hyperdrive,
   MessageBatch,
@@ -9,7 +8,6 @@ import type {
 import {
   createLiveOutboundClient,
   DEFAULT_AI_MODEL,
-  DEFAULT_AI_PROVIDER,
   DEFAULT_EXPLORATION_BATCH_SIZE,
   DEFAULT_EXPLORATION_DAILY_BUDGET,
   DEFAULT_EXPLORATION_DAILY_TOKEN_BUDGET,
@@ -64,9 +62,6 @@ export {
 export interface BackgroundWorkerEnv {
   HYPERDRIVE_WRITE: Hyperdrive;
   JOBS_QUEUE: Queue<JobQueueMessage>;
-  AI?: Ai;
-  AI_GATEWAY_ID?: string;
-  AI_PROVIDER?: string;
   AI_MODEL?: string;
   // magpie's gateway key: model calls and web search go to magpie through HK when set.
   MAGPIE_GATEWAY_KEY?: string;
@@ -128,10 +123,7 @@ function parseNonNegativeInt(raw: string | undefined, fallback: number): number 
 }
 
 export function parseWorkerConfig(env: BackgroundWorkerEnv): BackgroundWorkerConfig {
-  const gatewayId = parseOptionalString(env.AI_GATEWAY_ID);
   const model = {
-    ...(gatewayId ? { gatewayId } : {}),
-    provider: parseOptionalString(env.AI_PROVIDER) ?? DEFAULT_AI_PROVIDER,
     model: parseOptionalString(env.AI_MODEL) ?? DEFAULT_AI_MODEL,
   };
   const tmdb = {
@@ -212,9 +204,6 @@ function createWorkerOutboundClient(env: BackgroundWorkerEnv) {
     proxyConfig: parseOutboundProxyConfig(env.OUTBOUND_PROXY_CONFIG),
     egressFetcher: env.HK,
     ...(magpieKey && env.HK ? { magpie: { fetcher: env.HK, apiKey: magpieKey } } : {}),
-    aiBinding: env.AI,
-    aiGatewayId: parseOptionalString(env.AI_GATEWAY_ID),
-    aiProvider: parseOptionalString(env.AI_PROVIDER) ?? DEFAULT_AI_PROVIDER,
     aiModel: parseOptionalString(env.AI_MODEL) ?? DEFAULT_AI_MODEL,
   });
 }

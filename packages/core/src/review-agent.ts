@@ -1535,7 +1535,6 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
         tools: [...queryTools, ...conclusionTools],
         conclusionToolNames: new Set(conclusionTools.map((t) => t.name)),
         sessionId: ctx.job.id,
-        metadata: { changeRequestId, jobId: ctx.job.id },
         runQuery: async (name, args) => {
           if (!offered.has(name)) {
             return { error: "UNKNOWN_TOOL" };

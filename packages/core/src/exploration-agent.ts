@@ -15,7 +15,7 @@
  *
  * One job shares one wall-clock budget, step limit and token budget; each platform reports its own
  * outcome, and the session's tokens are added to the day's budget.
- * All model calls go through `OutboundClient.invokeModel` (magpie, or AI Gateway as a fallback).
+ * All model calls go through `OutboundClient.invokeModel` (magpie).
  */
 
 import {
@@ -122,7 +122,6 @@ import {
 } from "./agent-session.ts";
 import {
   DEFAULT_AI_MODEL,
-  DEFAULT_AI_PROVIDER,
   raceWithAbortSignal,
   type ModelMessage,
   type ModelToolCall,
@@ -158,9 +157,7 @@ const RETRYABLE_REJECTIONS: readonly string[] = [
 const MAX_CANDIDATES_PER_PLATFORM = 4;
 
 export interface ExplorationAgentConfig {
-  provider?: string;
   model?: string;
-  gatewayId?: string;
   maxSteps?: number;
   maxDurationMs?: number;
   temperature?: number;
@@ -175,9 +172,7 @@ export interface ExplorationAgentConfig {
 }
 
 export interface ResolvedExplorationAgentConfig {
-  provider: string;
   model: string;
-  gatewayId?: string;
   maxSteps: number;
   maxDurationMs: number;
   temperature: number;
@@ -189,18 +184,10 @@ export interface ResolvedExplorationAgentConfig {
 export function resolveExplorationAgentConfig(
   partial: ExplorationAgentConfig = {},
 ): ResolvedExplorationAgentConfig {
-  const provider =
-    typeof partial.provider === "string" && partial.provider.trim().length > 0
-      ? partial.provider.trim()
-      : DEFAULT_AI_PROVIDER;
   const model =
     typeof partial.model === "string" && partial.model.trim().length > 0
       ? partial.model.trim()
       : DEFAULT_AI_MODEL;
-  const gatewayId =
-    typeof partial.gatewayId === "string" && partial.gatewayId.trim().length > 0
-      ? partial.gatewayId.trim()
-      : undefined;
   const maxSteps =
     partial.maxSteps !== undefined && Number.isInteger(partial.maxSteps) && partial.maxSteps > 0
       ? partial.maxSteps
@@ -227,9 +214,7 @@ export function resolveExplorationAgentConfig(
       : DEFAULT_EXPLORATION_MAX_TASK_TOKENS;
 
   return {
-    provider,
     model,
-    ...(gatewayId ? { gatewayId } : {}),
     maxSteps,
     maxDurationMs,
     temperature,
@@ -1897,7 +1882,6 @@ async function runAgentSession(
     tools,
     conclusionToolNames: CONCLUSION_TOOLS,
     sessionId: ctx.jobId,
-    metadata: { demandId: ctx.demandId, jobId: ctx.jobId },
     runQuery: (name, args) => runQueryTool(toolCtx, name, args),
     wrapUpMessage: () =>
       [
@@ -3059,7 +3043,6 @@ async function runTmdbAgentFallback(
       tools,
       conclusionToolNames: new Set(["submit_tmdb_id", "mark_not_found"]),
       sessionId: `${ctx.jobId}:tmdb`,
-      metadata: { demandId: ctx.demandId, jobId: ctx.jobId, namespace: "tmdb" },
       runQuery: (name, args) => runQueryTool(baseToolCtx, name, args),
       wrapUpMessage: () =>
         "Budget is almost spent: call `submit_tmdb_id` for a verified match or `mark_not_found`.",
