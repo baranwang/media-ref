@@ -389,6 +389,13 @@ async function getCatalogSeason(
   const from = typeof fromEpisode === "number" ? fromEpisode : 1;
   const latest = known.season >= 1 && ctx.seasons.every((s) => s.season <= known.season);
   const lastAired = ctx.now && latest ? lastAiredEpisode(all, ctx.now) : null;
+  // A new TMDB entry lists placeholders before it dates the season (夜玲珑: one undated episode,
+  // no first air date): the listing lags the platform, it does not bound the season.
+  const undated =
+    latest &&
+    (known.airYear ?? null) === null &&
+    all.length > 0 &&
+    all.every((e) => e.airDate === null);
   const listed = all.filter((e) => e.episode >= from);
   const episodes = listed.slice(0, MAX_EPISODES_IN_TOOL_RESULT);
   const next = listed[MAX_EPISODES_IN_TOOL_RESULT];
@@ -396,6 +403,7 @@ async function getCatalogSeason(
     ...known,
     ...(ctx.reportLiveFetch ? { live: true } : {}),
     ...(lastAired !== null ? { stillAiring: { lastAiredEpisode: lastAired } } : {}),
+    ...(undated ? { undatedListing: true } : {}),
     episodes,
     ...(next ? { episodesTruncated: { total: all.length, nextFromEpisode: next.episode } } : {}),
   };
