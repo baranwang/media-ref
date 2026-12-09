@@ -36,13 +36,13 @@ Non-RPC HTTP/JSON routes:
 
 ## Entrypoints & Bindings
 
-- Wrangler loads [`src/worker.ts`](./src/worker.ts), whose default export serves public requests and whose named `InternalApi` entrypoint serves website requests through a service binding, both using the request handler in [`src/index.ts`](./src/index.ts).
+- [`cloudflare.config.ts`](./cloudflare.config.ts) points at [`src/worker.ts`](./src/worker.ts), whose default export serves public requests and whose named `InternalApi` entrypoint serves website requests through a service binding, both using the request handler in [`src/index.ts`](./src/index.ts).
 - `createApiApp(deps)` in [`src/app.ts`](./src/app.ts) (re-exported via [`src/lib.ts`](./src/lib.ts)): creates the Fetch-based ConnectRPC + Better Auth app with explicit `dbRead`, `dbWrite`, `outbound`, and `config` dependencies.
-- Wrangler config in [`wrangler.jsonc`](./wrangler.jsonc) enables `nodejs_compat` and declares `HYPERDRIVE_READ`, `HYPERDRIVE_WRITE`, and the `BROWSE_CACHE` KV namespace.
+- [`cloudflare.config.ts`](./cloudflare.config.ts) enables `nodejs_compat` and declares `HYPERDRIVE_READ`, `HYPERDRIVE_WRITE`, and the `BROWSE_CACHE` KV namespace.
 
 ## Environment
 
-For local overrides, copy the entries you need from [`.dev.vars.example`](./.dev.vars.example) into `.dev.vars`. Configure resource bindings in [`wrangler.jsonc`](./wrangler.jsonc). The production column describes the checked-in Wrangler configuration.
+For local overrides, copy the entries you need from [`.dev.vars.example`](./.dev.vars.example) into `.dev.vars`. Configure resource bindings in [`cloudflare.config.ts`](./cloudflare.config.ts). The production column describes that checked-in configuration. Only keys declared in `cloudflare.config.ts` reach the Worker in local dev: plain variables keep their configured value, and `.dev.vars` supplies only `bindings.secret()` entries. Under the website's `vp dev` the API Worker reads `apps/website/.dev.vars` instead.
 
 | Settings or bindings                                                                                                                | Required for                                    | Code default and production configuration                                                                                                                                                                                                                            |
 | ----------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -73,7 +73,7 @@ Tests run at the Fetch/ConnectRPC entrypoint seam (`app.fetch` and the exported 
    - Deprecation notice: `@cloudflare/vitest-pool-workers has been renamed to @cloudflare/vitest-plugin. This package will not receive future updates.`
 2. **Successor `@cloudflare/vitest-plugin@1.9.0`**:
    - Declares `"vitest": "^4.1.0 || ^5.0.0"` and can boot minimal Workers under `vp test`.
-   - For API integration tests we intentionally run `vp test` directly in Node against `app.fetch` and the exported Worker `fetch(request, env, ctx)` so tests can provision/drop ephemeral databases directly on local PostgreSQL 19 via `pg` without Hyperdrive and inject per-test fake `OutboundClient` doubles without Miniflare sandbox/loopback constraints. Cloudflare Workers bundle and `workerd` boot compatibility are verified via `wrangler deploy --dry-run` and `wrangler dev --local`.
+   - For API integration tests we intentionally run `vp test` directly in Node against `app.fetch` and the exported Worker `fetch(request, env, ctx)` so tests can provision/drop ephemeral databases directly on local PostgreSQL 19 via `pg` without Hyperdrive and inject per-test fake `OutboundClient` doubles without Miniflare sandbox/loopback constraints. Cloudflare Workers bundle and `workerd` boot compatibility are verified via `vp run build` (`cf deploy --prebuilt --dry-run` checks the bindings) and `vp dev`.
 
 ## Commands
 

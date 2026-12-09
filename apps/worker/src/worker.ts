@@ -85,7 +85,7 @@ export const DEFAULT_RETRY_DELAY_MS = 60 * 1000;
 // Per-request cap on catalog calls (TMDB, Trakt, TVDB, Douban, ...). Without it a hung request
 // waits until the platform kills the invocation at its wall-clock limit.
 export const DEFAULT_CATALOG_TIMEOUT_MS = 30 * 1000;
-// Wall clock of one queue consumer or cron invocation (no `limits` in wrangler.jsonc).
+// Wall clock of one queue consumer or cron invocation (no `limits` in cloudflare.config.ts).
 const INVOCATION_WALL_TIME_MS = 15 * 60 * 1000;
 // Pause before writing a failed run again on a fresh connection, after the first write failed.
 export const DEFAULT_ERROR_WRITE_RETRY_DELAY_MS = 1000;

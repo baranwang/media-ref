@@ -32,7 +32,7 @@ release. Add a tool name to select part of the graph. For example, run
 
 ## Workspace commands
 
-Install with `bun install`, then run `vp run gen` once: generated files (Protobuf-ES descriptors, `apps/api/src/gen`, `apps/website/src/routeTree.gen.ts`, `apps/website/worker-configuration.d.ts`) are gitignored, never committed. Package tasks (`test`, `build`, `dev`, `deploy`, `check`) regenerate what they need through `dependsOn`, but root `vp check` does not, so rerun `vp run gen` after changing `proto/`, `packages/mcp-app` or the website routes before checking. Run `node_modules/.bin/vp check` for formatting, lint and types, `vp run -r test` for workspace tests, or `vp run ready` for checks, tests and builds together. The tests require local PostgreSQL (see `README.md`).
+Install with `bun install`, then run `vp run gen` once: generated files (Protobuf-ES descriptors, `apps/api/src/gen`, `apps/website/src/routeTree.gen.ts`, `apps/website/.cloudflare/types`) are gitignored, never committed. Package tasks (`test`, `build`, `dev`, `deploy`, `check`) regenerate what they need through `dependsOn`, but root `vp check` does not, so rerun `vp run gen` after changing `proto/`, `packages/mcp-app` or the website routes before checking. Run `node_modules/.bin/vp check` for formatting, lint and types, `vp run -r test` for workspace tests, or `vp run ready` for checks, tests and builds together. The tests require local PostgreSQL (see `README.md`).
 
 ## Project constitution
 

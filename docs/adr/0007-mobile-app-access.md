@@ -22,7 +22,7 @@ iOS App（`apps/mobile`，Expo）要搜索、看热门、看媒体详情。公�
 - 不记录需求，不记用量：需求只由真正的密钥持有者产生（`media.ts` 里由 `!runtime.internal` 改为 `apiKey`），否则任何人都能拿这把密钥刷需求表。
 - 只能读：写入类 RPC 走 `requireApiKeyAuth`，表里没有这把密钥，一律 `INVALID_API_KEY`。
 
-密钥存在 GitHub Actions secret `MEDIAREF_PUBLIC_API_KEY`。`deploy.yml` 部署 API 时用 `wrangler deploy --secrets-file` 把它和代码放进同一个版本；secret 缺失时部署失败，不会写入空值。轮换：改 GitHub secret、重新部署 API，再发布带新密钥的 App；旧版 App 会在此时失效，所以轮换要等新版本铺开后再做。
+密钥存在 GitHub Actions secret `MEDIAREF_PUBLIC_API_KEY`。`deploy.yml` 部署 API 时用 `cf deploy --secrets-file` 把它和代码放进同一个版本；secret 缺失时部署失败，不会写入空值。轮换：改 GitHub secret、重新部署 API，再发布带新密钥的 App；旧版 App 会在此时失效，所以轮换要等新版本铺开后再做。
 
 ## 登录的方向（尚未实现）
 
