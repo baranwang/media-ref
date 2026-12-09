@@ -435,6 +435,46 @@ describe("Bilibili Tier 1 & Tier 2 adapter", () => {
     expect(result).toMatchObject({ status: "found", info: { mediaType: "movie" } });
   });
 
+  test("reads cast from 「角色：声优」 lines and directors from 监督 staff lines (#376)", async () => {
+    // 鬼灭之刃 ss26801 on 2026-12-09, trimmed.
+    const outbound = createFakeOutboundClient({
+      fetchExternal(request) {
+        if (request.url.endsWith("season_id=26801")) {
+          return jsonResponse(request.url, {
+            code: 0,
+            message: "success",
+            result: {
+              season_id: 26801,
+              title: "鬼灭之刃",
+              type: 1,
+              evaluate:
+                "大正时期，日本。心地善良的卖炭少年·炭治郎……\n人与鬼交织的悲哀的兄妹的故事，现在开始！",
+              actors: "灶门炭治郎：花江夏树\n灶门祢豆子：鬼头明里\n我妻善逸：下野纮",
+              staff:
+                "原作：吾峠呼世晴（集英社《周刊少年JUMP》连载）\n监督：外崎春雄\n角色设计：松岛晃",
+              episodes: [{ id: 1, title: "1", badge_type: 0, section_type: 0 }],
+            },
+          });
+        }
+        if (request.url.includes("pgc/review/user")) {
+          return jsonResponse(request.url, { code: -404, message: "not found" });
+        }
+        throw new Error(`Unexpected URL: ${request.url}`);
+      },
+    });
+
+    const result = await bilibiliAdapter.fetchCollection("ss26801", outbound);
+    expect(result).toMatchObject({
+      status: "found",
+      info: {
+        cast: ["花江夏树", "鬼头明里", "下野纮"],
+        directors: ["外崎春雄"],
+        synopsis:
+          "大正时期，日本。心地善良的卖炭少年·炭治郎…… 人与鬼交织的悲哀的兄妹的故事，现在开始！",
+      },
+    });
+  });
+
   test("a tv read from a genre channel (纪录片, 国创, 番剧) says so; 电视剧 and 综艺 do not (#227)", async () => {
     const outbound = createFakeOutboundClient({
       fetchExternal(request) {

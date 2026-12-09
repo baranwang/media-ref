@@ -11,6 +11,10 @@ import {
   tencentAdapter,
   type ExternalHttpResponse,
 } from "../src/index.ts";
+import { createAdapterRegistry } from "../src/adapters/index.ts";
+import { collectionCredits } from "../src/adapters/types.ts";
+import { runQueryTool, type ToolContext } from "../src/exploration-tools.ts";
+import introYelinglong from "./fixtures/tencent/intro-yelinglong.json" with { type: "json" };
 import mbSearchFanhua from "./fixtures/tencent/mbsearch-fanhua.json" with { type: "json" };
 
 const TENCENT_PAGE_DATA_URL =
@@ -676,6 +680,61 @@ describe("Tencent Video Tier 1 & Tier 2 adapter (#13)", () => {
     expect(await read("mzc00200tfbe6n8")).toEqual({ previewOnly: true, count: 0 });
     expect(await read("sdp001tprrv9h7t")).toEqual({ previewOnly: undefined, count: 0 });
     expect(await read("mzc00200wsycz0v")).toEqual({ previewOnly: undefined, count: 1 });
+  });
+
+  test("reads the cast and synopsis of the intro item, and get_collection shows them (#376)", async () => {
+    // 夜玲珑 mzc00200p3dki1a on 2026-12-09: eight episodes out, cast in sub_items.star_list.
+    const outbound = createFakeOutboundClient({
+      fetchExternal(request) {
+        const body = JSON.parse(request.body ?? "{}") as { page_params?: { page_id?: string } };
+        return jsonResponse(
+          request.url,
+          body.page_params?.page_id === "detail_page_introduction"
+            ? introYelinglong
+            : makeEpisodePagePayload(
+                Array.from({ length: 8 }, (_, i) => ({
+                  vid: `v${i + 1}`,
+                  title: String(i + 1),
+                  is_trailer: "0",
+                })),
+              ),
+        );
+      },
+    });
+    const cast = ["李星瑶", "刘秋实", "孙淇渲", "曹智渊", "隋媛", "曾宇杰"];
+
+    const result = await tencentAdapter.fetchCollection("mzc00200p3dki1a", outbound);
+    expect(result).toMatchObject({
+      status: "found",
+      info: { title: "夜玲珑", year: 2026, featureEpisodeCount: 8, cast },
+    });
+    if (result.status !== "found") throw new Error("not found");
+    expect(result.info.directors).toBeUndefined();
+    expect(result.info.synopsis).toMatch(/^失忆少女玲珑每晚沉睡后人格会切换为杀手夜游神黛灵。/u);
+
+    const ctx = {
+      outbound,
+      registry: createAdapterRegistry([tencentAdapter]),
+      collectionNamespaces: ["tencent"],
+      register: () => false,
+      noteTransient: () => {},
+    } as unknown as ToolContext;
+    expect(
+      await runQueryTool(ctx, "get_collection", { namespace: "tencent", id: "mzc00200p3dki1a" }),
+    ).toMatchObject({ title: "夜玲珑", cast, synopsis: result.info.synopsis });
+  });
+
+  test("collectionCredits drops placeholders and repeats, and keeps the synopsis short", () => {
+    const credits = collectionCredits({
+      cast: [" 李星瑶 ", "李星瑶", "未知", "", 7, "刘秋实"],
+      directors: ["未知"],
+      synopsis: `　　${"玲".repeat(400)}`,
+    });
+    expect(credits.cast).toEqual(["李星瑶", "刘秋实"]);
+    expect(credits).not.toHaveProperty("directors");
+    expect(credits.synopsis).toHaveLength(300);
+    expect(credits.synopsis?.endsWith("玲…")).toBe(true);
+    expect(collectionCredits({ cast: [], synopsis: "  " })).toEqual({});
   });
 
   test("routes outbound requests through per-namespace proxy configuration when enabled", async () => {

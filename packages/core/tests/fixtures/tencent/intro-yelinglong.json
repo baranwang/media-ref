@@ -1,0 +1,85 @@
+{
+  "_source": "Recorded 2026-12-09 for Tencent cid mzc00200p3dki1a (夜玲珑, #376): GetPageData detail_page_introduction, trimmed to the intro item's params the adapter reads and its sub_items.star_list names.",
+  "ret": 0,
+  "msg": "",
+  "data": {
+    "module_list_datas": [
+      {
+        "module_datas": [
+          {
+            "item_data_lists": {
+              "item_datas": [
+                {
+                  "item_type": "1",
+                  "item_params": {
+                    "title": "夜玲珑",
+                    "year": "2026",
+                    "cover_year": "2026",
+                    "type": "2",
+                    "main_genres": "犯罪",
+                    "sub_genre": "爱情",
+                    "area_name": "内地",
+                    "episode_all": "24",
+                    "tag_text": "VIP",
+                    "cover_description": "失忆少女玲珑每晚沉睡后人格会切换为杀手夜游神黛灵。她靠着日记拼凑自我，一边躲避警方追查，一边对抗罪恶组织夜愿。在医生东谷、好友江大鹤陪伴下，玲珑探寻身世，直面过往罪孽，与幕后首领祖父展开生死对决。",
+                    "star_list": "",
+                    "video_description": "",
+                    "detail_info": "<font color=\"#FF6022\">VIP</font> · 更新至08集 · 全24集 · 12508"
+                  },
+                  "sub_items": {
+                    "star_list": {
+                      "item_datas": [
+                        {
+                          "item_type": "9",
+                          "item_params": {
+                            "name": "李星瑶",
+                            "name_id": "486406"
+                          }
+                        },
+                        {
+                          "item_type": "9",
+                          "item_params": {
+                            "name": "刘秋实",
+                            "name_id": "1318605"
+                          }
+                        },
+                        {
+                          "item_type": "9",
+                          "item_params": {
+                            "name": "孙淇渲",
+                            "name_id": "150122177"
+                          }
+                        },
+                        {
+                          "item_type": "9",
+                          "item_params": {
+                            "name": "曹智渊",
+                            "name_id": "151230994"
+                          }
+                        },
+                        {
+                          "item_type": "9",
+                          "item_params": {
+                            "name": "隋媛",
+                            "name_id": "151230995"
+                          }
+                        },
+                        {
+                          "item_type": "9",
+                          "item_params": {
+                            "name": "曾宇杰",
+                            "name_id": "150131191"
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

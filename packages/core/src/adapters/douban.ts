@@ -3,7 +3,9 @@ import type { ExternalHttpResponse, OutboundClient } from "../outbound.ts";
 import { fetchDoubanFrodo } from "./douban-api.ts";
 import {
   InvalidNativeIdError,
+  collectionCredits,
   parseRuntimeMinutes,
+  personNames,
   type CollectionEvidenceResult,
   type FeatureEpisode,
   type ParsedNativeIdInput,
@@ -313,6 +315,11 @@ export async function fetchDoubanCollection(
       ...(externalIds ? { externalIds } : {}),
       ...(listedPlatforms ? { listedPlatforms } : {}),
       ...(runtimeMinutes !== null ? { runtimeMinutes } : {}),
+      ...collectionCredits({
+        cast: personNames(record.actors),
+        directors: personNames(record.directors),
+        synopsis: record.intro,
+      }),
     },
   };
 }

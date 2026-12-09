@@ -111,7 +111,7 @@ export function buildQueryTools(ctx: ToolContext): ModelToolDefinition[] {
     },
     {
       name: "get_collection",
-      description: `Fetch one collection (by ID or URL) with its feature episodes by position (at most ${MAX_EPISODES_IN_TOOL_RESULT} per call; episodesTruncated tells where the next window starts). Only collections fetched here can be submitted.`,
+      description: `Fetch one collection (by ID or URL) with the cast, directors and synopsis its page lists, and its feature episodes by position (at most ${MAX_EPISODES_IN_TOOL_RESULT} per call; episodesTruncated tells where the next window starts). Only collections fetched here can be submitted.`,
       parameters: {
         type: "object",
         properties: {
@@ -521,6 +521,9 @@ async function getCollection(
     mediaType: info.mediaType,
     featureEpisodeCount: info.featureEpisodes.length,
     ...(info.previewOnly ? { previewOnly: true } : {}),
+    ...(info.cast ? { cast: info.cast } : {}),
+    ...(info.directors ? { directors: info.directors } : {}),
+    ...(info.synopsis ? { synopsis: info.synopsis } : {}),
     passesAutomaticCheckWithDefaultMapping: passes,
     episodes: episodes.map((ep) => ({
       index: ep.index,

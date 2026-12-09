@@ -84,6 +84,66 @@ export interface CollectionInfo {
    * series channel, as it does TMDB's runtime (#328).
    */
   runtimeMinutes?: number;
+  /**
+   * Who the platform's own page credits, for the agents to check the work's identity against the
+   * catalog's credits (#376): leading cast in billing order, directors, and a short synopsis. Read
+   * only from responses the adapter already fetches; never used by the Evidence Gate.
+   */
+  cast?: readonly string[];
+  directors?: readonly string[];
+  synopsis?: string;
+}
+
+const MAX_CAST = 10;
+const MAX_DIRECTORS = 5;
+const MAX_SYNOPSIS_CHARS = 300;
+/** Placeholder names platforms fill an empty credit with. */
+const PLACEHOLDER_NAMES = new Set(["未知", "暂无", "无", "-"]);
+
+function creditNames(raw: readonly unknown[] | undefined, limit: number): string[] {
+  const names = new Set<string>();
+  for (const entry of raw ?? []) {
+    const name = typeof entry === "string" ? entry.replace(/\s+/gu, " ").trim() : "";
+    if (name && !PLACEHOLDER_NAMES.has(name)) names.add(name);
+    if (names.size >= limit) break;
+  }
+  return [...names];
+}
+
+/**
+ * The `cast`, `directors` and `synopsis` fields of a CollectionInfo, from raw platform values: names
+ * trimmed, deduplicated and capped, the synopsis on one line and cut to 300 characters. Empty
+ * values are left out.
+ */
+export function collectionCredits(raw: {
+  cast?: readonly unknown[];
+  directors?: readonly unknown[];
+  synopsis?: unknown;
+}): Pick<CollectionInfo, "cast" | "directors" | "synopsis"> {
+  const cast = creditNames(raw.cast, MAX_CAST);
+  const directors = creditNames(raw.directors, MAX_DIRECTORS);
+  const text = typeof raw.synopsis === "string" ? raw.synopsis.replace(/\s+/gu, " ").trim() : "";
+  // Cut without leaving half a surrogate pair behind.
+  const synopsis =
+    text.length > MAX_SYNOPSIS_CHARS
+      ? `${text.slice(0, MAX_SYNOPSIS_CHARS - 1).replace(/[\uD800-\uDBFF]$/, "")}…`
+      : text;
+  return {
+    ...(cast.length > 0 ? { cast } : {}),
+    ...(directors.length > 0 ? { directors } : {}),
+    ...(synopsis ? { synopsis } : {}),
+  };
+}
+
+/** The `name` of each record in a platform's people list (`[{ name: "李星瑶", … }]`). */
+export function personNames(raw: unknown): string[] {
+  return Array.isArray(raw)
+    ? raw.flatMap((entry) => {
+        const name =
+          entry && typeof entry === "object" ? (entry as Record<string, unknown>).name : null;
+        return typeof name === "string" ? [name] : [];
+      })
+    : [];
 }
 
 /**

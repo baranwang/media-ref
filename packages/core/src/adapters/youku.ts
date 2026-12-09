@@ -11,6 +11,8 @@ import {
   type FeatureEpisode,
   type ParsedNativeIdInput,
   type Tier3Adapter,
+  collectionCredits,
+  personNames,
 } from "./types.ts";
 
 const CST_OFFSET_MS = 8 * 60 * 60 * 1000;
@@ -453,6 +455,11 @@ export const youkuAdapter: Tier3Adapter<"youku"> = {
           featureEpisodes.length === 0 || truncated ? null : featureEpisodes.length,
         featureEpisodes,
         ...(previewOnly ? { previewOnly: true as const } : {}),
+        ...collectionCredits({
+          cast: personNames(asRecord(show.data.attr)?.performer),
+          directors: personNames(asRecord(show.data.attr)?.director),
+          synopsis: show.data.description,
+        }),
       },
     };
   },
