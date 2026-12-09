@@ -1643,7 +1643,19 @@ describe("Conflict resolution 4-way matrix, timeouts, locks, and revision histor
     handles.push(testDb);
 
     const t0 = new Date("2026-11-27T10:00:00.000Z");
-    const outbound = createFakeOutboundClient({ fetchExternal: createConflictTestStub() });
+    // Runs once, mid-check, on the next TMDB season fetch: after the covering association was read.
+    let onTmdb: (() => Promise<void>) | null = null;
+    const stub = createConflictTestStub();
+    const outbound = createFakeOutboundClient({
+      async fetchExternal(request) {
+        if (onTmdb && request.namespace === "tmdb" && request.url.includes("/season/")) {
+          const run = onTmdb;
+          onTmdb = null;
+          await run();
+        }
+        return stub(request);
+      },
+    });
     const app = createApiApp({
       dbRead: testDb.readDb,
       dbWrite: testDb.writeDb,
@@ -1718,8 +1730,28 @@ describe("Conflict resolution 4-way matrix, timeouts, locks, and revision histor
       }),
     ).rejects.toMatchObject({ code: "INVALID_CHANGE_REQUEST_STATE" });
 
+    // The covering association changes during the check: the stale snapshot closes nothing, and
+    // a fresh check decides on the association as it is now (open-ended, so identical: approved).
+    onTmdb = async () => {
+      await testDb.writeDb
+        .updateTable("segments")
+        .set({ episode_end: null })
+        .where("association_id", "in", (eb) =>
+          eb.selectFrom("associations").select("id").where("native_id", "=", "ss34430"),
+        )
+        .execute();
+    };
+    const raced = await submit(1, null);
+    expect(onTmdb).toBeNull();
+    expect(raced.status).toBe("pending_evidence");
+    await worker.scheduled(createScheduledController(t0));
+    await worker.queue(createQueueBatch(emitted.splice(0), t0).batch);
+    expect((await getChangeRequestStateRpc(app, { apiKey: user.readKey }, raced.id)).status).toBe(
+      "approved",
+    );
+
     // A comment written during the evidence check still gets a review instead of being stranded.
-    const commented = await submit(1, null, "这是第二季");
+    const commented = await submit(1, 24, "这是第二季");
     expect(commented.status).toBe("needs_review");
     expect(commented.conflictReason).toBe("both_passed_evidence_gate");
   });

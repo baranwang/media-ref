@@ -721,7 +721,41 @@ function createUnguardedEvidenceCheck(options: EvidenceCheckJobOptions): JobHand
         return {
           status: "completed",
           result: { changeRequestId: changeRequest.id, decision: "closed" },
-          async onCommit(trx) {
+          async onCommit(trx, job) {
+            // Closing rests on the covering association as read: if it changed since (another
+            // approval, a revoke, a season move), the request stays `pending_evidence` and
+            // `enqueuePendingEvidenceChecks` queues a fresh check.
+            await trx
+              .selectFrom("associations")
+              .select("id")
+              .where(
+                "id",
+                "in",
+                conflictingAssociations.map((a) => a.id),
+              )
+              .forUpdate()
+              .execute();
+            const current = await findConflictingAssociations(trx, {
+              mediaId: changeRequest.mediaId,
+              targetExternalKey: changeRequest.targetExternalKey,
+              namespace: changeRequest.namespace,
+              nativeId: changeRequest.nativeId,
+              replacesAssociationId,
+            });
+            if (JSON.stringify(current) !== JSON.stringify(conflictingAssociations)) {
+              await trx
+                .updateTable("background_jobs")
+                .set({
+                  result: JSON.stringify({
+                    changeRequestId: changeRequest.id,
+                    decision: "closed",
+                    discarded: "covering_association_changed",
+                  }),
+                })
+                .where("id", "=", job.id)
+                .execute();
+              return;
+            }
             await closeChangeRequestInTx(trx, {
               changeRequestId: changeRequest.id,
               evidence: mergedConflictEvidence,
