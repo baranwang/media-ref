@@ -2258,6 +2258,77 @@ describe("review agent: reject with correction (#76)", () => {
     expect(cr.status).toBe("approved");
   });
 
+  test("an open end on a new TMDB entry that dates no episode yet can be approved over the platform's episodes", async () => {
+    // 夜玲珑 badcase (#372): TMDB lists season 1 with one undated placeholder episode and no first air
+    // date; Tencent already has six episodes of the 2026 drama.
+    const stub: typeof httpStub = (request) => {
+      if (/\/tv\/70001\/season\/1/.test(request.url)) {
+        return jsonResponse(request.url, {
+          episodes: [{ episode_number: 1, name: "第 1 集", air_date: null }],
+        });
+      }
+      if (/\/tv\/70001(\?|$)/.test(request.url)) {
+        return jsonResponse(request.url, {
+          id: 70001,
+          name: "妻子的浪漫旅行",
+          original_name: "妻子的浪漫旅行",
+          first_air_date: null,
+          seasons: [{ season_number: 1, episode_count: 1, air_date: null }],
+          external_ids: { imdb_id: null, tvdb_id: null },
+        });
+      }
+      return httpStub(request);
+    };
+    const six = createAdapterRegistry([
+      {
+        ...bilibiliAdapter,
+        async fetchCollection(id, outbound) {
+          const result = await bilibiliAdapter.fetchCollection(id, outbound);
+          if (result.status !== "found") return result;
+          const featureEpisodes = Array.from({ length: 6 }, (_, i) => ({ index: i + 1 }));
+          return {
+            ...result,
+            info: {
+              ...result.info,
+              title: "妻子的浪漫旅行",
+              year: 2026,
+              featureEpisodes,
+              featureEpisodeCount: 6,
+            },
+          };
+        },
+      },
+    ]);
+    const model: ScriptedModel = (request) => {
+      const turn = turnOf(request);
+      if (turn === 0) {
+        return reply(turn, [
+          ["get_collection", { namespace: "bilibili", id: "ss77777" }],
+          ["get_catalog_season", { season: 1 }],
+        ]);
+      }
+      return reply(turn, [["approve", { reasons: reasonsFor(request) }]]);
+    };
+    const ctx = track(await setup(model, {}, six, {}, stub));
+    const id = await submitAsHuman(ctx, 1, [
+      { season: 1, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1, baseline: "tmdb" },
+    ]);
+
+    await ctx.drain();
+
+    // The model is told the catalog has not dated the season yet, and how to read that.
+    const [system] = ctx.outbound.modelRequests[0]!.messages;
+    expect(system!.content).toContain("undatedListing");
+    const catalogReply = ctx.outbound.modelRequests[1]!.messages.filter((m) => m.role === "tool")
+      .map((m) => JSON.parse(m.content) as Record<string, unknown>)
+      .find((r) => r.season === 1);
+    expect(catalogReply).toMatchObject({ undatedListing: true });
+    expect(catalogReply).not.toHaveProperty("stillAiring");
+    const cr = await ctx.changeRequest(id);
+    expect(cr.evidence).toMatchObject({ reviewAgent: { verdict: "approve", fallback: null } });
+    expect(cr.status).toBe("approved");
+  });
+
   test("without a reason for it, the submission's own title or year conflict still blocks the correction", async () => {
     const ctx = track(
       await setup(correctsTo(8), {}, relabelled({ year: 2031, title: "妻子的浪漫旅行" })),
