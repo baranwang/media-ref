@@ -10,6 +10,7 @@ import {
   type FeatureEpisode,
   type ParsedNativeIdInput,
   type Tier3Adapter,
+  collectionCredits,
 } from "./types.ts";
 
 /**
@@ -33,7 +34,9 @@ import {
  *
  * ## Tier 2 Evidence Retrieval (Unauthenticated Public RPC via `OutboundClient`)
  * - Endpoint: `POST https://pbaccess.video.qq.com/trpc.universal_backend_service.page_server_rpc.PageServer/GetPageData?video_appid=3000010&vplatform=2`
- * - Collection metadata: `page_id: "detail_page_introduction"` (`title`, `year`, `type`/`type_name`, `episode_all`).
+ * - Collection metadata: `page_id: "detail_page_introduction"` (`title`, `year`, `type`/`type_name`, `episode_all`,
+ *   `cover_description` as synopsis; cast from the item's `sub_items.star_list[].item_params.name`. The
+ *   page names no director: its `star_list` param is empty and the star items carry no role).
  * - Feature episode list: `page_id: "vsite_episode_list"`, paginated across `module_params.tabs[].page_context`.
  *   Strictly filters feature episodes (`is_trailer === "0"` and numeric `title`/`c_title_output` for series,
  *   excluding trailers and bonus `彩蛋` clips; the collection title is ignored when looking for those
@@ -319,23 +322,39 @@ function extractModuleItemParams(mod: Record<string, unknown>): Record<string, u
   return items;
 }
 
-function extractIntroItemParams(
-  moduleListDatas: readonly unknown[],
-): Record<string, unknown> | null {
+interface IntroItem {
+  params: Record<string, unknown>;
+  /** Names in the item's `sub_items.star_list` (主演, in billing order; 夜玲珑: 李星瑶, 刘秋实, …). */
+  stars: string[];
+}
+
+function introStars(item: Record<string, unknown>): string[] {
+  const starList = asRecord(asRecord(item.sub_items)?.star_list);
+  const entries = Array.isArray(starList?.item_datas) ? starList.item_datas : [];
+  return entries.flatMap((entry) => {
+    const name = nonEmptyString(asRecord(asRecord(entry)?.item_params)?.name);
+    return name ? [name] : [];
+  });
+}
+
+function extractIntroItem(moduleListDatas: readonly unknown[]): IntroItem | null {
   const modules = collectModuleDatas(moduleListDatas);
-  let fallback: Record<string, unknown> | null = null;
+  let fallback: IntroItem | null = null;
   for (const mod of modules) {
-    const items = extractModuleItemParams(mod);
-    for (const params of items) {
-      if (fallback === null) {
-        fallback = params;
-      }
+    const itemDataLists = asRecord(mod.item_data_lists);
+    const items = Array.isArray(itemDataLists?.item_datas) ? itemDataLists.item_datas : [];
+    for (const raw of items) {
+      const item = asRecord(raw);
+      const params = asRecord(item?.item_params);
+      if (!item || !params) continue;
+      const intro = { params, stars: introStars(item) };
+      fallback ??= intro;
       if (
         nonEmptyString(params.title) ??
         nonEmptyString(params.cover_title) ??
         nonEmptyString(params.c_title)
       ) {
-        return params;
+        return intro;
       }
     }
   }
@@ -686,13 +705,14 @@ export const tencentAdapter: Tier3Adapter<"tencent"> = {
       };
     }
 
-    const introParams = extractIntroItemParams(introEnvelope.moduleListDatas);
-    if (!introParams) {
+    const intro = extractIntroItem(introEnvelope.moduleListDatas);
+    if (!intro) {
       return {
         status: "not_found",
         reason: "empty_intro_item_datas",
       };
     }
+    const introParams = intro.params;
 
     const title =
       nonEmptyString(introParams.title) ??
@@ -853,6 +873,10 @@ export const tencentAdapter: Tier3Adapter<"tencent"> = {
             : broadcast.length,
         featureEpisodes: broadcast,
         ...(previewOnly ? { previewOnly: true as const } : {}),
+        ...collectionCredits({
+          cast: intro.stars,
+          synopsis: introParams.cover_description,
+        }),
       },
     };
   },

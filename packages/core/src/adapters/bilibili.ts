@@ -11,6 +11,7 @@ import {
   type FeatureEpisode,
   type ParsedNativeIdInput,
   type Tier3Adapter,
+  collectionCredits,
 } from "./types.ts";
 
 const BILIBILI_ALLOWED_HOSTS = new Set([
@@ -504,6 +505,29 @@ function isAwaitingRelease(result: Record<string, unknown>): boolean {
  * It answers for 港澳台-only seasons that the season API hides (-404 from other regions) or
  * returns without episodes. Best effort: any failure is null.
  */
+const NAME_SEPARATOR_PATTERN = /[、,，/]/u;
+const BILIBILI_DIRECTOR_ROLES = new Set(["导演", "总导演", "监督", "总监督"]);
+
+/** A season's `actors` (「角色：声优」 lines, or bare names) as names. */
+function bilibiliCast(raw: unknown): string[] {
+  if (typeof raw !== "string") return [];
+  return raw.split("\n").flatMap((line) => {
+    const names = line.split(/[：:]/u).at(-1) ?? "";
+    return names.split(NAME_SEPARATOR_PATTERN);
+  });
+}
+
+/** The 导演 / 监督 names among a season's `staff` lines (「监督：外崎春雄」). */
+function bilibiliDirectors(raw: unknown): string[] {
+  if (typeof raw !== "string") return [];
+  return raw.split("\n").flatMap((line) => {
+    const match = /^\s*([^：:]+)[：:](.+)$/u.exec(line);
+    return match && BILIBILI_DIRECTOR_ROLES.has(match[1]!.trim())
+      ? match[2]!.split(NAME_SEPARATOR_PATTERN)
+      : [];
+  });
+}
+
 async function fetchSectionEpisodes(
   seasonId: string,
   outbound: OutboundClient,
@@ -666,6 +690,11 @@ export const bilibiliAdapter: Tier3Adapter<"bilibili"> = {
         featureEpisodeCount: featureEpisodes !== null ? featureEpisodes.length : null,
         featureEpisodes: featureEpisodes ?? [],
         ...(previewOnly ? { previewOnly: true as const } : {}),
+        ...collectionCredits({
+          cast: bilibiliCast(result.actors),
+          directors: bilibiliDirectors(result.staff),
+          synopsis: result.evaluate,
+        }),
       },
     };
   },

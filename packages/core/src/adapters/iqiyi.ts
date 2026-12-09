@@ -12,6 +12,8 @@ import {
   type FeatureEpisode,
   type ParsedNativeIdInput,
   type Tier3Adapter,
+  collectionCredits,
+  personNames,
 } from "./types.ts";
 
 /**
@@ -1147,8 +1149,19 @@ async function fetchAlbumCollection(
       ...(isIqiyiGenreChannel(data.channelId) ? { mediaTypeFromGenre: true } : {}),
       featureEpisodeCount,
       featureEpisodes,
+      ...iqiyiCredits(data),
     },
   };
+}
+
+/** Cast, directors and synopsis from a baseinfo `people` / `description` (album and video alike). */
+function iqiyiCredits(data: Record<string, unknown>) {
+  const people = asRecord(data.people);
+  return collectionCredits({
+    cast: personNames(people?.main_charactor),
+    directors: personNames(people?.director),
+    synopsis: data.description,
+  });
 }
 
 async function fetchMovieVideoCollection(
@@ -1253,6 +1266,7 @@ async function fetchMovieVideoCollection(
       ...(isIqiyiGenreChannel(data.channelId) ? { mediaTypeFromGenre: true } : {}),
       featureEpisodeCount,
       featureEpisodes,
+      ...iqiyiCredits(data),
     },
   };
 }

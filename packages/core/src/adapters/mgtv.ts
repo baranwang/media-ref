@@ -7,6 +7,7 @@ import {
   type FeatureEpisode,
   type ParsedNativeIdInput,
   type Tier2Adapter,
+  collectionCredits,
 } from "./types.ts";
 
 /**
@@ -34,7 +35,8 @@ import {
  *   4 of 57 in 大侦探 第十一季; none in dramas). Variety extras of the collection itself (加更, 纯享, 沉浸版…) are
  *   `isIntact === "1"` too; `selectBroadcastEpisodes` removes them only where broadcasts are labelled "第N期".
  * - `GET https://pcweb.api.mgtv.com/video/info?cid=<id>&vid=<firstVid>`
- *   Extracts `clipName` (title), `fstlvlType` (mediaType), and `detail.releaseTime` (4-digit premiere year).
+ *   Extracts `clipName` (title), `fstlvlType` (mediaType), `detail.releaseTime` (4-digit premiere year), and
+ *   `detail.leader` / `detail.director` (「A / B」 lists) and `detail.story` as cast, directors and synopsis.
  *
  * Tier 3 search status (intentionally stays Tier 2 — Ticket #30):
  * - Empirically verified unauthenticated search blocks (no auth/sign bypassing):
@@ -355,6 +357,12 @@ interface VideoInfoExtract {
   mediaType: MediaType | null;
   mediaTypeFromGenre: boolean;
   year: number | null;
+  credits: ReturnType<typeof collectionCredits>;
+}
+
+/** 「刘亦菲 / 李现 / …」 as names. */
+function slashList(raw: unknown): string[] {
+  return typeof raw === "string" ? raw.split("/") : [];
 }
 
 async function fetchVideoInfo(
@@ -399,6 +407,11 @@ async function fetchVideoInfo(
       mediaType: mapMgtvMediaType(info?.fstlvlType, info?.fstlvlId),
       mediaTypeFromGenre: isMgtvGenreCategory(info?.fstlvlType, info?.fstlvlId),
       year: parseFourDigitYear(detail?.releaseTime),
+      credits: collectionCredits({
+        cast: slashList(detail?.leader),
+        directors: slashList(detail?.director),
+        synopsis: detail?.story,
+      }),
     },
   };
 }
@@ -560,6 +573,7 @@ export const mgtvAdapter: Tier2Adapter<"mgtv"> = {
         ...(fromGenre ? { mediaTypeFromGenre: true } : {}),
         featureEpisodeCount,
         featureEpisodes: broadcast,
+        ...videoInfo?.credits,
       },
     };
   },
