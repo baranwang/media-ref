@@ -119,14 +119,16 @@ const EPISODE_COUNT_CONFLICT_CODES: ReadonlySet<string> = new Set([
 /**
  * Step 1 conflicts a correction may keep when the submission already had them and the model
  * explained them: they come from how the platform labels the collection (「斗破苍穹年番」, an upload
- * year, no year at all, a single episode or a miniseries filed as films), not from the season or
- * episodes the correction changes. The gate reports them again only when the correction still maps
- * each entry to one episode of its length.
+ * year, no year at all, no media type as on 腾讯视频, a single episode or a miniseries filed as
+ * films), not from the season or episodes the correction changes. The gate reports them again only
+ * when the correction still maps each entry to one episode of its length. A media type the platform
+ * states and the catalog contradicts (media_type_mismatch) is never carried.
  */
 const CARRIED_IDENTITY_CONFLICT_CODES: ReadonlySet<string> = new Set([
   "title_mismatch",
   "year_mismatch",
   "year_missing",
+  "media_type_missing",
   "media_type_single_episode",
   "media_type_platform_category",
 ]);
@@ -2298,15 +2300,16 @@ async function correctionBlocker(
   if (!valid.valid) {
     return `correction_invalid_segments: ${[...new Set(valid.errors.map((e) => e.code))].join(", ")}`;
   }
-  // Step 1 on the correction: an episode count may differ; a title or year conflict only when the
-  // submission already had it (the collection's own label) and the model explained it.
-  const carried = (code: string) =>
-    CARRIED_IDENTITY_CONFLICT_CODES.has(code) &&
-    explained.submittedCodes.includes(code) &&
-    explained.reasons.some((r) => r.code === code);
+  // The submission already had this conflict and the model explained it.
+  const explainedInSubmission = (code: string) =>
+    explained.submittedCodes.includes(code) && explained.reasons.some((r) => r.code === code);
+  // Step 1 on the correction: an episode count may differ; a title, year or missing type conflict
+  // only when it is the collection's own label, carried from the submission.
   const step1 = evaluateEvidenceGateStep1(catalog, collection, { segments });
   const identity = step1.conflicts.filter(
-    (c) => !EPISODE_COUNT_CONFLICT_CODES.has(c.code) && !carried(c.code),
+    (c) =>
+      !EPISODE_COUNT_CONFLICT_CODES.has(c.code) &&
+      !(CARRIED_IDENTITY_CONFLICT_CODES.has(c.code) && explainedInSubmission(c.code)),
   );
   if (identity.length > 0) {
     return `correction_failed_step1: ${[...new Set(identity.map((c) => c.code))].join(", ")}`;
@@ -2315,6 +2318,14 @@ async function correctionBlocker(
   const yearUninformative = step1.conflicts.some(
     (c) => c.code === "year_mismatch" || c.code === "year_missing",
   );
+  // A collection year that lands on another season (an upload year, the whole run's premiere: 奇迹少女
+  // 第五季 dated 2025, season 6's year) is the collection's label too when the submission already had
+  // the season year conflict, the model explained it and the correction only moves positions within
+  // the submitted seasons (#384). A correction that moves to another season is still dated by it.
+  const submittedSeasons = new Set(cr.segments.map((s) => s.season));
+  const segmentYearCarried =
+    explainedInSubmission("segment_year_mismatch") &&
+    segments.every((s) => submittedSeasons.has(s.season));
   const step2 = evaluateEvidenceGateStep2({
     catalog,
     collection,
@@ -2331,6 +2342,7 @@ async function correctionBlocker(
     (c) =>
       !(misfit === null && POSITION_GAP_CONFLICT_CODES.has(c.code)) &&
       !(bounded && c.code === "segment_season_episode_count_missing") &&
+      !(segmentYearCarried && c.code === "segment_year_mismatch") &&
       !(
         yearUninformative &&
         (c.code === "segment_year_mismatch" ||

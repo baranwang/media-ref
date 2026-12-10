@@ -19,7 +19,10 @@ import {
   enqueuePendingReviews,
   ensureExplorationAgentUser,
   EXPLORATION_AGENT_USER_ID,
+  tencentAdapter,
+  youkuAdapter,
   type AdapterRegistry,
+  type CollectionInfo,
   type ExternalHttpRequest,
   type ExternalHttpResponse,
   type JobQueueMessage,
@@ -5413,5 +5416,402 @@ describe("review agent: a correction on a 豆瓣 season of unknown episode count
       concluded: "reject_with_correction",
       fallback: expect.stringMatching(/^correction_failed_step1: /),
     });
+  });
+});
+
+// A correction that keeps the submitted season over a conflict the collection's own label already
+// raised (#384). 奇迹少女 (TMDB tv 65334, Miraculous) aired season n in MIRACULOUS_SEASON_YEARS[n - 1];
+// 宝可梦 (TMDB tv 60572) aired season 1 in 1997 and season 2 in 1999. Platforms date a season's
+// collection by the whole run's premiere or by an upload year, so it lands on another season: 优酷
+// 奇迹少女 第五季 says 2025 (season 6), Bilibili ss5761 says 1997 (season 1). 腾讯视频 states no
+// media type at all.
+const MIRACULOUS_SEASON_YEARS = [2015, 2016, 2019, 2021, 2022, 2025];
+const POKEMON_SEASONS = [
+  { season: 1, count: 82, year: 1997 },
+  { season: 2, count: 36, year: 1999 },
+  { season: 3, count: 41, year: 2000 },
+];
+
+function miraculousAndPokemonStub(request: ExternalHttpRequest): ExternalHttpResponse {
+  const url = request.url;
+  if (request.namespace === "tmdb") {
+    const miraculous = url.match(/\/tv\/65334(?:\/season\/(\d+))?/);
+    if (miraculous?.[1]) {
+      const season = Number(miraculous[1]);
+      return jsonResponse(url, {
+        episodes: Array.from({ length: 26 }, (_, i) => ({
+          episode_number: i + 1,
+          name: season === 5 ? (["坚韧", "关爱", "重逢", "幻象"][i - 4] ?? `第${i + 1}集`) : "",
+          air_date: `${MIRACULOUS_SEASON_YEARS[season - 1]}-11-01`,
+          runtime: 22,
+        })),
+      });
+    }
+    if (miraculous) {
+      return jsonResponse(url, {
+        id: 65334,
+        name: "奇迹少女",
+        original_name: "Miraculous, les aventures de Ladybug et Chat Noir",
+        first_air_date: "2015-10-19",
+        seasons: MIRACULOUS_SEASON_YEARS.map((year, i) => ({
+          season_number: i + 1,
+          episode_count: 26,
+          air_date: `${year}-11-01`,
+        })),
+        external_ids: { imdb_id: null, tvdb_id: null },
+      });
+    }
+    const pokemon = url.match(/\/tv\/60572(?:\/season\/(\d+))?/);
+    if (pokemon?.[1]) {
+      const { count, year } = POKEMON_SEASONS[Number(pokemon[1]) - 1]!;
+      return jsonResponse(url, {
+        episodes: Array.from({ length: count }, (_, i) => ({
+          episode_number: i + 1,
+          name: "",
+          air_date: `${year}-04-01`,
+          runtime: 24,
+        })),
+      });
+    }
+    if (pokemon) {
+      return jsonResponse(url, {
+        id: 60572,
+        name: "宝可梦",
+        original_name: "ポケットモンスター",
+        first_air_date: "1997-04-01",
+        seasons: POKEMON_SEASONS.map(({ season, count, year }) => ({
+          season_number: season,
+          episode_count: count,
+          air_date: `${year}-04-01`,
+        })),
+        external_ids: { imdb_id: null, tvdb_id: null },
+      });
+    }
+  }
+  return httpStub(request);
+}
+
+/** The platform's collections as the adapters read them, offline. */
+const MIRACULOUS_COLLECTIONS: Record<string, Omit<CollectionInfo, "featureEpisodes">> = {
+  // 优酷 奇迹少女 第五季: 27 entries, the 27th the 环保特别篇 TMDB leaves out of season 5.
+  fdfd7c1ae2424ad0a7ef: {
+    namespace: "youku",
+    canonicalId: "fdfd7c1ae2424ad0a7ef",
+    title: "奇迹少女 第五季",
+    year: 2025,
+    mediaType: "tv",
+    featureEpisodeCount: 27,
+  },
+  // 腾讯视频 奇迹少女第四季: 26 entries, no media type, dated by season 4's own year.
+  mzc00200lq32slr: {
+    namespace: "tencent",
+    canonicalId: "mzc00200lq32slr",
+    title: "奇迹少女第四季",
+    year: 2021,
+    mediaType: null,
+    featureEpisodeCount: 26,
+  },
+};
+
+/** 腾讯视频 or 优酷 with the collection read as the platform lists it, or with `info` changed. */
+const miraculousRegistry = (info: Partial<CollectionInfo> = {}) =>
+  createAdapterRegistry(
+    [youkuAdapter, tencentAdapter].map((adapter) => ({
+      ...adapter,
+      async canonicalize(raw: string) {
+        return raw;
+      },
+      async fetchCollection(id: string) {
+        const collection = MIRACULOUS_COLLECTIONS[id]!;
+        return {
+          status: "found" as const,
+          info: {
+            ...collection,
+            featureEpisodes: Array.from({ length: collection.featureEpisodeCount! }, (_, i) => ({
+              index: i + 1,
+              durationSeconds: 1350,
+            })),
+            ...info,
+          },
+        };
+      },
+    })),
+  );
+
+/** Bilibili ss5761 (宝可梦): 155 entries, 无印 then 橘子联盟 then 城都联盟, dated 1997. */
+const pokemonRegistry = createAdapterRegistry([
+  {
+    ...bilibiliAdapter,
+    async fetchCollection(id) {
+      return {
+        status: "found" as const,
+        info: {
+          namespace: "bilibili",
+          canonicalId: id,
+          title: "宝可梦",
+          year: 1997,
+          mediaType: "tv",
+          featureEpisodeCount: 155,
+          featureEpisodes: Array.from({ length: 155 }, (_, i) => ({
+            index: i + 1,
+            durationSeconds: 1440,
+          })),
+        },
+      };
+    },
+  },
+]);
+
+type CorrectionSegment = {
+  season: number;
+  episodeStart: number;
+  episodeEnd: number | null;
+  targetEpisodeStart: number;
+};
+
+/** Platform position → catalog episode, as runs of consecutive pairs. */
+const runs = (season: number, pairs: Array<[number, number, number?]>): CorrectionSegment[] =>
+  pairs.map(([position, episode, length = 1]) => ({
+    season,
+    episodeStart: episode,
+    episodeEnd: episode + length - 1,
+    targetEpisodeStart: position,
+  }));
+
+// 奇迹少女 S5 on 爱奇艺 / 优酷 / 芒果TV: 1–4→1–4, 5→8, 6–8→5–7, 9–26→9–26.
+const MIRACULOUS_S5_CORRECTION = runs(5, [
+  [1, 1, 4],
+  [5, 8],
+  [6, 5, 3],
+  [9, 9, 18],
+]);
+// 奇迹少女 S4 on 腾讯视频 (episode order of 优酷 S4, which names its entries).
+const MIRACULOUS_S4_CORRECTION = runs(4, [
+  [1, 1, 4],
+  [5, 21],
+  [6, 5, 3],
+  [9, 20],
+  [10, 13],
+  [11, 8, 4],
+  [15, 17],
+  [16, 15],
+  [17, 12],
+  [18, 14],
+  [19, 16],
+  [20, 24],
+  [21, 18, 2],
+  [23, 22, 2],
+  [25, 25, 2],
+]);
+// 宝可梦 S2 on Bilibili ss5761: 81–89→1–9, 90–97→11–18, 98–114→20–36 (E10 and E19 missing).
+const POKEMON_S2_CORRECTION = runs(2, [
+  [81, 1, 9],
+  [90, 11, 8],
+  [98, 20, 17],
+]);
+
+describe("review agent: a correction keeps the submission's explained segment year or missing type (#384)", () => {
+  const handles: TestDbHandle[] = [];
+
+  afterEach(async () => {
+    while (handles.length > 0) {
+      await handles.pop()!.cleanup();
+    }
+  });
+
+  const OPINION = "平台位置错开：按平台集名与 TMDB 集名逐条核对后改正";
+
+  /**
+   * Fetches the collection and the seasons the correction maps, then rejects with the correction,
+   * explaining every conflict the submission had except `unexplained`.
+   */
+  const corrects =
+    (
+      namespace: string,
+      nativeId: string,
+      segments: CorrectionSegment[],
+      unexplained: string[] = [],
+    ): ScriptedModel =>
+    (request) => {
+      const turn = turnOf(request);
+      const seasons = [...new Set(segments.map((s) => s.season))];
+      if (turn === 0) {
+        return reply(turn, [
+          ["get_collection", { namespace, id: nativeId }],
+          ...seasons.map((season): [string, ModelToolCall["arguments"]] => [
+            "get_catalog_season",
+            { season },
+          ]),
+        ]);
+      }
+      if (turn === 1 || turn === 2) {
+        return reply(turn, [
+          [
+            "reject_with_correction",
+            {
+              opinion: OPINION,
+              season: seasons[0],
+              segments,
+              reasons: conflictCodes(request)
+                .filter((code) => !unexplained.includes(code))
+                .map((code) => ({
+                  code,
+                  reason:
+                    "合集年份是平台上架年或整部合集的首播年，腾讯视频不给类型；季和集名已逐条核对",
+                })),
+            },
+          ],
+        ]);
+      }
+      return reply(turn, [["reject", { opinion: OPINION }]]);
+    };
+
+  const run = async (
+    model: ScriptedModel,
+    registry: AdapterRegistry,
+    submission: {
+      namespace: "bilibili" | "youku" | "tencent";
+      nativeId: string;
+      targetExternalKey: string;
+      segments: SegmentInput[];
+    },
+  ) => {
+    const ctx = await setup(model, {}, registry, {}, miraculousAndPokemonStub);
+    handles.push(ctx.testDb);
+    const id = await ctx.submit(submission.nativeId, {
+      namespace: submission.namespace,
+      targetExternalKey: submission.targetExternalKey,
+      segments: submission.segments,
+    });
+    await ctx.drain();
+    const cr = await ctx.changeRequest(id);
+    return {
+      cr,
+      gateCodes: conflictCodes(ctx.outbound.modelRequests[0]!),
+      reviewAgent: (cr.evidence as Record<string, any>).reviewAgent,
+      leads: await ctx.testDb.readDb.selectFrom("leads").selectAll().execute(),
+    };
+  };
+
+  const linear = (season: number, episodeEnd: number, targetEpisodeStart = 1): SegmentInput[] => [
+    { season, episodeStart: 1, episodeEnd, targetEpisodeStart, baseline: "tmdb" },
+  ];
+  const youkuS5 = {
+    namespace: "youku" as const,
+    nativeId: "fdfd7c1ae2424ad0a7ef",
+    targetExternalKey: "tmdb:tv:65334",
+    segments: linear(5, 26),
+  };
+  const tencentS4 = {
+    namespace: "tencent" as const,
+    nativeId: "mzc00200lq32slr",
+    targetExternalKey: "tmdb:tv:65334",
+    segments: linear(4, 26),
+  };
+  const bilibiliS2 = {
+    namespace: "bilibili" as const,
+    nativeId: "ss5761",
+    targetExternalKey: "tmdb:tv:60572",
+    segments: linear(2, 34, 81),
+  };
+
+  test("优酷 奇迹少女 第五季 dated 2025 (season 6): the correction within season 5 passes over the explained segment year", async () => {
+    const { cr, gateCodes, reviewAgent, leads } = await run(
+      corrects("youku", youkuS5.nativeId, MIRACULOUS_S5_CORRECTION),
+      miraculousRegistry(),
+      youkuS5,
+    );
+    expect(gateCodes).toContain("segment_year_mismatch");
+    expect(gateCodes).not.toContain("year_mismatch");
+    expect(cr.status).toBe("rejected");
+    expect(reviewAgent).toMatchObject({
+      verdict: "reject_with_correction",
+      fallback: null,
+      correction: { season: 5, segments: MIRACULOUS_S5_CORRECTION },
+    });
+    expect(leads).toEqual([expect.objectContaining({ native_id: youkuS5.nativeId, season: 5 })]);
+  });
+
+  test("Bilibili 宝可梦 dated 1997 (season 1): the correction of season 2's positions passes over the explained segment year", async () => {
+    const { gateCodes, reviewAgent } = await run(
+      corrects("bilibili", "ss5761", POKEMON_S2_CORRECTION),
+      pokemonRegistry,
+      bilibiliS2,
+    );
+    expect(gateCodes).toContain("segment_year_mismatch");
+    expect(reviewAgent).toMatchObject({ verdict: "reject_with_correction", fallback: null });
+  });
+
+  test("腾讯视频 奇迹少女第四季 with no media type: the correction passes over the explained media_type_missing", async () => {
+    const { gateCodes, reviewAgent, leads } = await run(
+      corrects("tencent", tencentS4.nativeId, MIRACULOUS_S4_CORRECTION),
+      miraculousRegistry(),
+      tencentS4,
+    );
+    expect(gateCodes).toContain("media_type_missing");
+    expect(reviewAgent).toMatchObject({
+      verdict: "reject_with_correction",
+      fallback: null,
+      correction: { season: 4, segments: MIRACULOUS_S4_CORRECTION },
+    });
+    expect(leads).toEqual([expect.objectContaining({ native_id: tencentS4.nativeId, season: 4 })]);
+  });
+
+  test("a correction that moves to a season the submission did not have is still dated by the collection", async () => {
+    // Season 4 aired in 2021; the collection says 2025.
+    const { reviewAgent, leads } = await run(
+      corrects("youku", youkuS5.nativeId, runs(4, [[1, 1, 26]])),
+      miraculousRegistry(),
+      youkuS5,
+    );
+    expect(reviewAgent).toMatchObject({
+      concluded: "reject_with_correction",
+      fallback: "correction_failed_step2: segment_year_mismatch",
+    });
+    expect(leads).toEqual([]);
+  });
+
+  test("a segment year the correction introduces is not carried", async () => {
+    // Submitted on season 6, whose year the collection's 2025 is; the correction moves to season 5.
+    const { gateCodes, reviewAgent } = await run(
+      corrects("youku", youkuS5.nativeId, MIRACULOUS_S5_CORRECTION),
+      miraculousRegistry(),
+      { ...youkuS5, segments: linear(6, 26) },
+    );
+    expect(gateCodes).not.toContain("segment_year_mismatch");
+    expect(reviewAgent).toMatchObject({
+      concluded: "reject_with_correction",
+      fallback: "correction_failed_step2: segment_year_mismatch",
+    });
+  });
+
+  test.each([
+    ["segment_year_mismatch", youkuS5, "correction_failed_step2: segment_year_mismatch"],
+    ["media_type_missing", tencentS4, "correction_failed_step1: media_type_missing"],
+  ] as const)(
+    "without a reason for it, the submission's %s still blocks the correction",
+    async (code, submission, fallback) => {
+      const segments = submission === youkuS5 ? MIRACULOUS_S5_CORRECTION : MIRACULOUS_S4_CORRECTION;
+      const namespace = submission === youkuS5 ? "youku" : "tencent";
+      const { reviewAgent } = await run(
+        corrects(namespace, submission.nativeId, segments, [code]),
+        miraculousRegistry(),
+        submission,
+      );
+      expect(reviewAgent).toMatchObject({ concluded: "reject_with_correction", fallback });
+    },
+  );
+
+  test("a media type the platform states and the catalog contradicts still blocks the correction", async () => {
+    const { reviewAgent, leads } = await run(
+      corrects("tencent", tencentS4.nativeId, MIRACULOUS_S4_CORRECTION),
+      miraculousRegistry({ mediaType: "movie" }),
+      tencentS4,
+    );
+    expect(reviewAgent).toMatchObject({
+      concluded: "reject_with_correction",
+      fallback: expect.stringContaining("media_type_mismatch"),
+    });
+    expect(leads).toEqual([]);
   });
 });
