@@ -424,7 +424,7 @@ function twoStoryFinale(
       (name) =>
         name !== penultimateName &&
         name !== finaleName &&
-        storyNames(ep).some((label) => label === name),
+        storyNames(ep).some((label) => isNamed(label, name)),
     );
   if (
     entries.some(

@@ -2067,6 +2067,8 @@ describe("season coverage of two catalog stories per platform entry (#383)", () 
       );
     // E4/E5 at two stories long: no E6 in it.
     expect(closing("狗狗拯救大鲸鱼/狗狗拯救韩丁那宝宝")).toBe("season_finale_unverified");
+    // The same with E4 spelt a character off: still E4.
+    expect(closing("狗狗拯救大鯨鱼/狗狗拯救韩丁那宝宝")).toBe("season_finale_unverified");
     expect(closing("狗狗拯救韩丁那宝宝/失踪的皮纳塔")).toBeNull();
     expect(closing("狗狗拯救韩丁那宝宝")).toBeNull();
   });
