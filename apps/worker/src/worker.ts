@@ -457,6 +457,8 @@ export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWo
     }),
     [CATALOG_SEASON_RECHECK_JOB_TYPE]: createCatalogSeasonRecheckJobHandler({
       catalogConfig: deps.config?.catalog,
+      tmdbConfig: deps.config?.catalog?.tmdb ?? deps.config?.tmdb,
+      tmdbGateway: deps.config?.catalog?.tmdbGateway ?? deps.tmdbGateway,
     }),
     [TMDB_SYNC_JOB_TYPE]: createTmdbSyncJobHandler({
       tmdbConfig: deps.config?.tmdb,

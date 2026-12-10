@@ -12,11 +12,16 @@
  * This job re-reads each such entry once per `CATALOG_SEASON_RULES_VERSION` and places it by the
  * rules merges already use: the season its title names, with the entry's air year and its episode
  * count (or that count in parts, or one episode fewer); or, for an entry in another baseline whose
- * title names no season, the media's only season of its year and count. One that places is moved
+ * title names no season, the media's only season of its year and count. On media holding its
+ * series' TMDB ID, a later season's entry left as the series' own `season 1` in its baseline moves
+ * too (#386): the season its title names with one episode more or fewer on TMDB, or, naming none,
+ * the TMDB season named as it (#347) or the series' only season of its year and count beside a
+ * season 1 of another year (`placeOwnCatalogEntryOnTmdbSeries`). One that places is moved
  * through the segment correction path (`moveAssociationSegmentsInTx`), which writes a revision
  * naming the rule and the evidence; anything short of one season is left where it is, the reason in
  * the job's result. A different show by the same name (another year, another episode count) places
- * nowhere and stays. The job calls no model: one catalog fetch per entry.
+ * nowhere and stays. The job calls no model: one catalog fetch per entry, and one TMDB fetch for the season names
+ * of an entry naming no season in its media's own baseline.
  */
 import type { BaselineSource, SeasonSnapshot } from "@media-ref/client";
 import type { Db } from "@media-ref/db";
@@ -30,12 +35,19 @@ import {
   coversWholeCatalogEntrySeason,
   parseMediaSeasonsJson,
   placeCatalogEntrySeason,
-  placeTargetCatalogEntryOnTmdb,
+  placeOwnCatalogEntryOnTmdbSeries,
   titleSeasonNumber,
   type CatalogEntrySeasonPlacement,
+  type TmdbSeasonNames,
 } from "./duplicate-merge-policy.ts";
 import { enqueueJob, type JobExecutionOutcome, type JobHandler } from "./jobs.ts";
 import { isUuid } from "./media-service.ts";
+import {
+  createTmdbGateway,
+  parseTmdbNativeId,
+  type TmdbGateway,
+  type TmdbGatewayConfig,
+} from "./tmdb.ts";
 import {
   moveAssociationSegments,
   SegmentCorrectionError,
@@ -48,8 +60,11 @@ export const CATALOG_SEASON_RECHECK_JOB_TYPE = "catalog_season_recheck";
  * The version of the placement rules recorded entries are checked against. Raise it when the rules
  * below change, so every candidate entry is checked once more.
  * - 1: an entry on another baseline's season, or on a season its title contradicts (#309).
+ * - 2: on media holding its series' TMDB ID, a named season with one episode fewer on TMDB, and an
+ *   entry naming no season in the media's baseline placed by TMDB season name or by year and count
+ *   (#386).
  */
-export const CATALOG_SEASON_RULES_VERSION = 1;
+export const CATALOG_SEASON_RULES_VERSION = 2;
 
 /** Entries queued per sweep. */
 export const CATALOG_SEASON_RECHECK_BATCH_SIZE = 25;
@@ -162,22 +177,39 @@ export interface RecordedCatalogEntry {
 }
 
 /**
+ * The media's hold on its series' TMDB ID, confirmed: its season list is then TMDB's, and the
+ * series' season names (`names`, #347) when they could be read.
+ */
+export interface RecordedEntryMediaTmdb {
+  names: TmdbSeasonNames | null;
+}
+
+/**
  * The season of the media a recorded catalog entry is, when exactly one fits; null when it stays.
  *
  * - An entry whose title names a season (「鱿鱼游戏 第二季」) is that season of the media when the
  *   media's season has the entry's air year and its episode count, that count split into parts
- *   (#225, #279), or one episode more (#291), as `placeTargetCatalogEntryOnTmdb` decides for a
- *   merge target. Nothing else is tried: a named season that doesn't fit means another show or
- *   other numbering, not a different season.
- * - An entry naming no season (「大江大河2」) is placed only when its segments are in another
- *   baseline, which say nothing in the media's numbering: on the media's only regular season of its
- *   air year with its episode count, or that count in parts (`placeCatalogEntrySeason`).
- * - Segments already in the media's baseline on the season the title names, or on any season when
- *   it names none, stay.
+ *   (#225, #279), one episode more (#291) or one fewer (#386, 「干杯酒吧 第九季」's 26 集 for
+ *   TMDB S9's 25), as `placeOwnCatalogEntryOnTmdbSeries` decides. Nothing else is tried: a named
+ *   season that doesn't fit means another show or other numbering, not a different season.
+ * - An entry naming no season (「大江大河2」) whose segments are in another baseline, which say
+ *   nothing in the media's numbering, goes on the media's only regular season of its air year with
+ *   its episode count, or that count in parts (`placeCatalogEntrySeason`).
+ * - An entry naming no season in the media's own baseline moves only on media holding its series'
+ *   TMDB ID (`tmdb`), off a season without its air year and count (#386): to the TMDB season named
+ *   as it (#347), or the series' only season of its year and count while TMDB's season 1 is of
+ *   another year (「魔鬼的计谋：死亡重启」, 2026, 14 集 → tv:214582's S3). Without the TMDB ID its
+ *   seasons may be Douban's own, which only the title tells apart.
+ * - Segments already in the media's baseline on the season the title names, or on its own season,
+ *   stay.
  */
 export function placeRecordedCatalogEntry(
   entry: RecordedCatalogEntry,
-  media: { baseline: BaselineSource; seasons: readonly SeasonSnapshot[] },
+  media: {
+    baseline: BaselineSource;
+    seasons: readonly SeasonSnapshot[];
+    tmdb?: RecordedEntryMediaTmdb | null;
+  },
   current: { season: number; baseline: BaselineSource },
 ): CatalogEntrySeasonPlacement | null {
   const side = { baseline: entry.namespace, seasons: [entry.season], title: entry.title };
@@ -186,12 +218,17 @@ export function placeRecordedCatalogEntry(
   let placement: CatalogEntrySeasonPlacement | null;
   if (named !== null) {
     if (sameBaseline && named === current.season) return null;
-    placement = placeTargetCatalogEntryOnTmdb(side, media.seasons);
-  } else {
-    if (sameBaseline) return null;
+    placement = placeOwnCatalogEntryOnTmdbSeries(side, media.seasons);
+  } else if (!sameBaseline) {
     placement = placeCatalogEntrySeason(side, { baseline: media.baseline, seasons: media.seasons });
     if (placement?.rule !== "same_year_and_count" && placement?.rule !== "split_episodes")
       return null;
+  } else {
+    if (!media.tmdb) return null;
+    const on = media.seasons.find((s) => s.season === current.season);
+    if (on && on.airYear === entry.season.airYear && on.episodeCount === entry.season.episodeCount)
+      return null;
+    placement = placeOwnCatalogEntryOnTmdbSeries(side, media.seasons, media.tmdb.names);
   }
   if (!placement || placement.season <= 0) return null;
   if (sameBaseline && placement.season === current.season) return null;
@@ -251,6 +288,9 @@ export function planCatalogSeasonMove(
 
 export interface CatalogSeasonRecheckJobOptions {
   catalogConfig?: CatalogGatewayConfig;
+  /** For the season names of the media's TMDB series (#347, #386). */
+  tmdbConfig?: TmdbGatewayConfig;
+  tmdbGateway?: TmdbGateway;
   /** Tests: read the entry without the network. */
   resolveCatalogEntry?: (key: string) => Promise<ResolveCatalogTargetResult>;
 }
@@ -347,6 +387,39 @@ export function createCatalogSeasonRecheckJobHandler(
       season: entrySeason,
     };
     const mediaSeasons = parseMediaSeasonsJson(row.seasons);
+    // Media holding its series' TMDB ID lists TMDB's seasons (#386). An entry naming no season in
+    // the media's own baseline may be one season's TMDB name (#347): read those names.
+    const tmdbId = await ctx.db
+      .selectFrom("associations")
+      .select("native_id")
+      .where("media_id", "=", row.media_id)
+      .where("is_external_id", "=", true)
+      .where("namespace", "=", "tmdb")
+      .where("status", "=", "confirmed")
+      .executeTakeFirst();
+    const parsedTmdb = tmdbId ? parseTmdbNativeId(tmdbId.native_id) : null;
+    let tmdb: RecordedEntryMediaTmdb | null = null;
+    if (parsedTmdb?.type === "tv") {
+      tmdb = { names: null };
+      if (titleSeasonNumber(entry.title) === null && current.baseline === mediaBaseline) {
+        try {
+          const gateway =
+            options.tmdbGateway ?? createTmdbGateway(ctx.outbound, options.tmdbConfig);
+          const fetched = await gateway.fetchMediaSnapshotAndExternalIds("tv", parsedTmdb.id);
+          if (fetched?.seasonNames && fetched.externalIds.tmdb === tmdbId!.native_id)
+            tmdb.names = {
+              names: fetched.seasonNames,
+              seriesTitles: [fetched.snapshot.title, fetched.snapshot.originalTitle],
+            };
+        } catch (error) {
+          return {
+            status: "retry",
+            errorMessage:
+              error instanceof Error ? error.message : "catalog_season_recheck_tmdb_fetch_failed",
+          };
+        }
+      }
+    }
     const evidence = {
       entry: {
         title: entry.title,
@@ -356,10 +429,11 @@ export function createCatalogSeasonRecheckJobHandler(
       },
       was: current,
       mediaBaseline,
+      ...(tmdbId && tmdb ? { mediaTmdbId: tmdbId.native_id } : {}),
     };
     const placement = placeRecordedCatalogEntry(
       entry,
-      { baseline: mediaBaseline, seasons: mediaSeasons },
+      { baseline: mediaBaseline, seasons: mediaSeasons, tmdb },
       current,
     );
     if (!placement) return done({ outcome: "kept", reason: "no_single_season", ...evidence });
