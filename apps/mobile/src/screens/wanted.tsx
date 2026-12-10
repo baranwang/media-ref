@@ -1,5 +1,5 @@
 import { useRouter } from "expo-router";
-import { ScrollView } from "react-native";
+import { RefreshControl, ScrollView } from "react-native";
 import { browse, cardId, cardMeta, imageUrl } from "../lib/api";
 import { useLoad } from "../lib/use-load";
 import {
@@ -22,12 +22,13 @@ export default function Wanted() {
     <ScrollView
       contentInsetAdjustmentBehavior="automatic"
       contentContainerStyle={[{ paddingBottom: 40 }, side]}
+      refreshControl={<RefreshControl refreshing={demands.refreshing} onRefresh={demands.reload} />}
     >
       <T style={{ ...type.subhead, paddingHorizontal: 16, paddingBottom: 8 }} c={color.secondary}>
         有人查过、但还不知道在哪看的作品。探索 agent 会按这个顺序去各平台找。
       </T>
       {demands.loading && <TitleRowsSkeleton count={8} />}
-      {demands.error !== undefined && <Message text="加载失败，稍后再试" />}
+      {demands.error !== undefined && <Message text="加载失败" onRetry={demands.reload} />}
       {demands.data?.length === 0 && <Message text="现在没有待贡献的作品" />}
       {!!demands.data?.length && (
         <TitleList>

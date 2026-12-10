@@ -3,7 +3,7 @@ import { Image } from "expo-image";
 import { Link, Stack, useLocalSearchParams } from "expo-router";
 import { useEffect, useState } from "react";
 import { getColors } from "react-native-image-colors";
-import { Linking, Pressable, ScrollView, Share, View } from "react-native";
+import { Linking, Pressable, RefreshControl, ScrollView, Share, View } from "react-native";
 import Animated, {
   interpolate,
   interpolateColor,
@@ -56,7 +56,13 @@ const openWebSheet = (url: string) =>
 
 export default function Detail() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { data: item, loading, error } = useLoad(`media:${id}`, () => loadMediaItem(id));
+  const {
+    data: item,
+    loading,
+    error,
+    refreshing,
+    reload,
+  } = useLoad(`media:${id}`, () => loadMediaItem(id));
 
   useEffect(() => {
     if (item) {
@@ -75,9 +81,9 @@ export default function Detail() {
   }, [id, item]);
 
   if (loading) return <DetailSkeleton />;
-  if (error !== undefined) return <Message text="加载失败，稍后再试" />;
+  if (error !== undefined) return <Message text="加载失败" onRetry={reload} />;
   if (!item) return <Message text="找不到这部作品" />;
-  return <DetailBody id={id} item={item} />;
+  return <DetailBody id={id} item={item} refreshing={refreshing} onRefresh={reload} />;
 }
 
 /** The title and the platform card where they will land; the hero stays black, as it is
@@ -120,7 +126,17 @@ function useImageTint(url: string | null): RGB {
   return tint;
 }
 
-function DetailBody({ id, item }: { id: string; item: MediaItem }) {
+function DetailBody({
+  id,
+  item,
+  refreshing,
+  onRefresh,
+}: {
+  id: string;
+  item: MediaItem;
+  refreshing: boolean;
+  onRefresh: () => void;
+}) {
   const isMovie = item.type === "movie";
   const [season, setSeason] = useState(item.defaultSeason ?? 1);
   const { mine, installed } = useMyPlatforms();
@@ -217,6 +233,10 @@ function DetailBody({ id, item }: { id: string; item: MediaItem }) {
       contentInsetAdjustmentBehavior="never"
       // The hero opts out of automatic insets, so leave room for the floating tab bar by hand.
       contentContainerStyle={{ paddingBottom: insets.bottom + TAB_BAR + 24 }}
+      // White: it spins over the backdrop.
+      refreshControl={
+        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#fff" />
+      }
     >
       {/* Shares the website's page for this title, which anyone can open without the app. */}
       {/* A native bar button, so iOS places it with the back button (on iPhone Duo, in the side column). */}

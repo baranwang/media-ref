@@ -269,11 +269,18 @@ export function Section({
   );
 }
 
-export function Message({ text }: { text: string }) {
-  return (
+export function Message({ text, onRetry }: { text: string; onRetry?: () => void }) {
+  const message = (
     <T style={{ ...type.subhead, textAlign: "center", padding: 32 }} c={color.secondary}>
       {text}
     </T>
+  );
+  if (!onRetry) return message;
+  return (
+    <View style={{ alignItems: "center", paddingBottom: 24 }}>
+      {message}
+      <Pill text="重试" onPress={onRetry} />
+    </View>
   );
 }
 

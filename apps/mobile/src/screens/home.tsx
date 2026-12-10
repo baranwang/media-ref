@@ -1,7 +1,7 @@
 import { BROWSE_SLUGS, DISCOVERY_CATALOGS, type BrowseSlug } from "@media-ref/ui/lib/catalogs";
 import { useRouter } from "expo-router";
-import { useId } from "react";
-import { Pressable, ScrollView, StyleSheet, View } from "react-native";
+import { useEffect, useId, useRef, useState } from "react";
+import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from "react-native";
 import Svg, { Defs, LinearGradient, Stop, Text as SvgText } from "react-native-svg";
 import { browse, cardId, imageUrl } from "../lib/api";
 import { useRecent } from "../lib/store";
@@ -29,10 +29,18 @@ export default function Home() {
   const open = (id: string) => router.push(`/media/${encodeURIComponent(id)}`);
   const side = useSidePadding();
   const shelf = useShelfInsets();
+  // Each shelf loads on its own; a pull reloads them all and spins until the last one lands.
+  const reloads = useRef(new Map<BrowseSlug, () => Promise<void>>()).current;
+  const [refreshing, setRefreshing] = useState(false);
+  const refresh = () => {
+    setRefreshing(true);
+    void Promise.all([...reloads.values()].map((r) => r())).finally(() => setRefreshing(false));
+  };
   return (
     <ScrollView
       contentInsetAdjustmentBehavior="automatic"
       contentContainerStyle={[{ paddingBottom: 40 }, side]}
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} />}
     >
       {recent.length > 0 && (
         <>
@@ -50,7 +58,7 @@ export default function Home() {
         </>
       )}
       {BROWSE_SLUGS.map((slug) => (
-        <Shelf key={slug} slug={slug} onOpen={open} />
+        <Shelf key={slug} slug={slug} onOpen={open} reloads={reloads} />
       ))}
     </ScrollView>
   );
@@ -85,7 +93,15 @@ function SectionHeader({
 }
 
 /** One catalog's trending titles; the header opens the catalog page with the full list. */
-function Shelf({ slug, onOpen }: { slug: BrowseSlug; onOpen: (id: string) => void }) {
+function Shelf({
+  slug,
+  onOpen,
+  reloads,
+}: {
+  slug: BrowseSlug;
+  onOpen: (id: string) => void;
+  reloads: Map<BrowseSlug, () => Promise<void>>;
+}) {
   const router = useRouter();
   const shelf = useShelfInsets();
   const config = DISCOVERY_CATALOGS[slug];
@@ -93,6 +109,11 @@ function Shelf({ slug, onOpen }: { slug: BrowseSlug; onOpen: (id: string) => voi
     `trending:${slug}:${SHELF_SIZE}`,
     async () => (await browse.listTrending({ namespace: slug, limit: SHELF_SIZE })).items,
   );
+  const { reload } = items;
+  useEffect(() => {
+    reloads.set(slug, reload);
+    return () => void reloads.delete(slug);
+  }, [reloads, slug, reload]);
   // A catalog with nothing trending (e.g. Trakt without a client id) gets no shelf at all.
   if (items.data?.length === 0) return null;
   return (
@@ -103,7 +124,9 @@ function Shelf({ slug, onOpen }: { slug: BrowseSlug; onOpen: (id: string) => voi
         onPress={() => router.push(`/discover/${slug}`)}
       />
       {items.loading && <ShelfSkeleton />}
-      {items.error !== undefined && <Message text={`${config.title} 的热门内容暂时加载不出来`} />}
+      {items.error !== undefined && (
+        <Message text={`${config.title} 的热门内容暂时加载不出来`} onRetry={reload} />
+      )}
       {items.data && (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} {...shelf}>
           {items.data.map((card, i) => (
