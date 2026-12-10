@@ -2018,6 +2018,33 @@ describe("season coverage of two catalog stories per platform entry (#383)", () 
     expect(closingAt(720, "失踪的皮纳塔")).toBeNull();
   });
 
+  test("an entry joining the penultimate story to the one before holds those two, not the finale", () => {
+    const season = sixStories([
+      "狗狗拯救小猫咪",
+      "狗狗拯救小火车",
+      "狗狗拯救热气球",
+      "狗狗拯救大鲸鱼",
+      "狗狗拯救韩丁那宝宝",
+      "失踪的皮纳塔",
+    ]);
+    const closing = (label: string) =>
+      coverage(
+        "57532",
+        4,
+        2018,
+        season,
+        entriesOf([
+          ["狗狗拯救小猫咪/狗狗拯救小火车", 1440],
+          ["狗狗拯救热气球/狗狗拯救大鲸鱼", 1440],
+          [label, 1440],
+        ]),
+      );
+    // E4/E5 at two stories long: no E6 in it.
+    expect(closing("狗狗拯救大鲸鱼/狗狗拯救韩丁那宝宝")).toBe("season_finale_unverified");
+    expect(closing("狗狗拯救韩丁那宝宝/失踪的皮纳塔")).toBeNull();
+    expect(closing("狗狗拯救韩丁那宝宝")).toBeNull();
+  });
+
   test("a one-character match to the finale must not name another story", () => {
     const entries = entriesOf([
       ["狗狗拯救小猫咪", 1440],

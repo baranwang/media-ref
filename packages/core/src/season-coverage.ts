@@ -367,7 +367,8 @@ function storiesUnnamedForPlatform(
  * last entry of known length running the stories the earlier ones leave.
  * An entry naming only the penultimate story must itself run about two stories where both lengths
  * are known: a closing entry of that story alone leaves the finale out. A name one character off
- * counts only when it is no nearer another catalog story.
+ * counts only when it is no nearer another catalog story, and an entry naming another story with
+ * the penultimate (「E4/E5」) holds those two, not the finale.
  */
 function twoStoryFinale(
   regular: readonly SeasonEpisode[],
@@ -410,9 +411,20 @@ function twoStoryFinale(
   const finaleName = ownName(-1);
   const naming = (name: string | null, ep: FeatureEpisode) =>
     name !== null && storyNames(ep).some((label) => isNamed(label, name));
+  // An entry that also names another story (「E4/E5」) holds that one with the penultimate, not
+  // the finale: its length says nothing more.
+  const namesOther = (ep: FeatureEpisode) =>
+    catalogNames.some(
+      (name) =>
+        name !== penultimateName &&
+        name !== finaleName &&
+        storyNames(ep).some((label) => label === name),
+    );
   if (
     entries.some(
-      (ep) => naming(finaleName, ep) || (naming(penultimateName, ep) && twoStoriesLong(ep)),
+      (ep) =>
+        naming(finaleName, ep) ||
+        (naming(penultimateName, ep) && twoStoriesLong(ep) && !namesOther(ep)),
     )
   )
     return true;
