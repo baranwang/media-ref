@@ -2159,6 +2159,50 @@ describe("season coverage of two catalog stories per platform entry (#383)", () 
     ).toBeNull();
   });
 
+  test("a match by count and length needs a closing entry running the stories left", () => {
+    const english = sixStories([
+      "Pups Save a Kitten",
+      "Pups Save a Train",
+      "Pups Save a Balloon",
+      "Pups Save a Whale",
+      "Pups Save a Baby Hippo",
+      "The Missing Pinata",
+    ]);
+    const closingAt = (seconds: number) =>
+      coverage(
+        "57532",
+        4,
+        2018,
+        english,
+        entriesOf([
+          ["汪汪队 第1集", 1440],
+          ["汪汪队 第2集", 1440],
+          ["汪汪队 第3集", seconds],
+        ]),
+      );
+    // 24 / 24 / 12 minutes: the median passes, but the last entry holds E5 alone.
+    expect(closingAt(720)).toBe("season_finale_unverified");
+    // No length of its own: nothing shows the last entry holds both closing stories.
+    expect(closingAt(0)).toBe("season_finale_unverified");
+    expect(closingAt(1440)).toBeNull();
+    // Five stories: after two 24-minute entries, a 12-minute last entry holds the one left.
+    const five = english.slice(0, 5);
+    const fiveAt = (seconds: number) =>
+      coverage(
+        "57532",
+        4,
+        2018,
+        five.map((ep) => (ep.episode >= 4 ? { ...ep, airDate: "2018-01-19" } : ep)),
+        entriesOf([
+          ["汪汪队 第1集", 1440],
+          ["汪汪队 第2集", 1440],
+          ["汪汪队 第3集", seconds],
+        ]),
+      );
+    expect(fiveAt(720)).toBeNull();
+    expect(fiveAt(360)).toBe("season_finale_unverified");
+  });
+
   test("a label is split into stories only when its parts name catalog stories in a row", () => {
     const season = sixStories(["The Beginning", "Truth & Consequences", "Consequences"]);
     // 「Truth & Consequences」 is a catalog story of its own, not the finale joined to another.

@@ -363,7 +363,8 @@ function storiesUnnamedForPlatform(
  * lengths, an entry about twice a story long. Then an entry naming either of the last two stories
  * reaches the finale. Only a catalog naming no story in the platform's script (placeholders, or
  * English stories against Chinese labels) may go without one: it needs both lengths and exactly
- * two stories per entry (one less for a special), so a collection one entry short fails.
+ * two stories per entry (one less for a special), so a collection one entry short fails, and a
+ * last entry of known length running the stories the earlier ones leave.
  * An entry naming only the penultimate story must itself run about two stories where both lengths
  * are known: a closing entry of that story alone leaves the finale out. A name one character off
  * counts only when it is no nearer another catalog story.
@@ -419,8 +420,39 @@ function twoStoryFinale(
   return (
     storiesUnnamedForPlatform(catalogNames, entries.map(storyNames)) &&
     ratio !== null &&
-    (count === 2 * n || count === 2 * n - 1)
+    (count === 2 * n || count === 2 * n - 1) &&
+    closingRunsRemainingStories(entries, story!, count)
   );
+}
+
+/**
+ * Whether the platform's last entry runs every catalog story its earlier entries leave (#383),
+ * for a collection matched by counts and lengths alone. Each earlier entry holds at most two
+ * stories (one where its own length says so), so the last must hold at least the rest — C less
+ * those — and run about that many stories, up to two: 24 / 24 / 12 minutes over six 12-minute
+ * stories leave E6 out. With 2n − 1 stories the last may run one (a closing story alone) or two (a
+ * double-length special earlier). A last entry of unknown length proves nothing.
+ */
+function closingRunsRemainingStories(
+  entries: readonly FeatureEpisode[],
+  story: number,
+  count: number,
+): boolean {
+  const ordered = entries.toSorted((a, b) => a.index - b.index);
+  const closing = ordered.at(-1);
+  if (!closing?.durationSeconds) return false;
+  const storiesIn = (ep: FeatureEpisode) => (ep.durationSeconds ?? 0) / 60 / story;
+  const earlier = ordered
+    .slice(0, -1)
+    .reduce(
+      (sum, ep) => sum + (ep.durationSeconds ? Math.max(1, Math.round(storiesIn(ep))) : 2),
+      0,
+    );
+  const remaining = count - earlier;
+  const own = storiesIn(closing);
+  const runs = (k: number) =>
+    own >= (k * TWO_STORY_RUNTIME_RATIO[0]) / 2 && own <= (k * TWO_STORY_RUNTIME_RATIO[1]) / 2;
+  return [1, 2].some((k) => k >= remaining && runs(k));
 }
 
 function matchesSeasonEpisodes(
