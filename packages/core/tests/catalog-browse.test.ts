@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
 import {
+  CATALOG_FETCH_TIMEOUT_MS,
   createDefaultAdapterRegistry,
   createFakeOutboundClient,
   getCatalogDetail,
@@ -320,6 +321,18 @@ describe("getCatalogDetail", () => {
       ],
       seasons: [{ season: 1, episodeCount: 26 }],
     });
+  });
+
+  test("a hung upstream is cut off instead of holding the request open", async () => {
+    const timeouts: (number | undefined)[] = [];
+    const outbound = createFakeOutboundClient({
+      fetchExternal: (req: ExternalHttpRequest) => {
+        timeouts.push(req.timeoutMs);
+        throw new Error("The operation was aborted due to timeout");
+      },
+    });
+    expect(await getCatalogDetail("douban:35235320", { outbound })).toBeNull();
+    expect(timeouts).toEqual([CATALOG_FETCH_TIMEOUT_MS]);
   });
 
   test("unknown keys return null without any request", async () => {
