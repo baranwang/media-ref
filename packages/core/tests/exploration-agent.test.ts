@@ -2254,6 +2254,23 @@ describe("season coverage of two catalog stories per platform entry (#383)", () 
       );
     expect(fiveAt(720)).toBeNull();
     expect(fiveAt(360)).toBe("season_finale_unverified");
+    // A double-length E1 could fill the first entry alone: counts no longer place the stories.
+    const doubleFirst = english.map((ep) =>
+      ep.episode === 1 ? { ...ep, runtimeMinutes: 24 } : ep,
+    );
+    expect(
+      coverage(
+        "57532",
+        4,
+        2018,
+        doubleFirst,
+        entriesOf([
+          ["汪汪队 第1集", 1440],
+          ["汪汪队 第2集", 1440],
+          ["汪汪队 第3集", 1440],
+        ]),
+      ),
+    ).toBe("season_finale_unverified");
     // A 36-minute first entry still counts two stories: 36 / 24 / 12 minutes leave E5–E6 out.
     const longFirst = english.map((ep) => (ep.episode === 1 ? { ...ep, runtimeMinutes: 36 } : ep));
     expect(

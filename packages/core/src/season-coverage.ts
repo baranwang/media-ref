@@ -439,9 +439,12 @@ function twoStoryFinale(
     storiesUnnamedForPlatform(catalogNames, entries.map(storyNames)) &&
     ratio !== null &&
     (count === 2 * n || count === 2 * n - 1) &&
-    closingRunsRemainingStories(entries, story!, count)
+    closingRunsRemainingStories(entries, regular, story!)
   );
 }
+
+/** How far a story's length may stray from the season's for counts alone to place stories. */
+const UNIFORM_STORY = 0.2;
 
 /**
  * Whether the platform's last entry runs every catalog story its earlier entries leave (#383),
@@ -449,16 +452,26 @@ function twoStoryFinale(
  * stories (one where its own length says so; a longer one still counts two), so the last must hold at least the rest — C less
  * those — and run about that many stories, up to two: 24 / 24 / 12 minutes over six 12-minute
  * stories leave E6 out. With 2n − 1 stories the last may run one (a closing story alone) or two (a
- * double-length special earlier). A last entry of unknown length proves nothing.
+ * double-length special earlier). A last entry of unknown length proves nothing, and neither does
+ * a season whose stories do not all run about alike (or list no length).
  */
 function closingRunsRemainingStories(
   entries: readonly FeatureEpisode[],
+  catalog: readonly SeasonEpisode[],
   story: number,
-  count: number,
 ): boolean {
+  const count = catalog.length;
   const ordered = entries.toSorted((a, b) => a.index - b.index);
   const closing = ordered.at(-1);
   if (!closing?.durationSeconds) return false;
+  // Counts say which stories an entry holds only where every story runs alike: a double-length
+  // episode (24 / 12 / … minutes) could stand in for two, so such a season takes titles.
+  if (
+    catalog.some(
+      (ep) => !ep.runtimeMinutes || Math.abs(ep.runtimeMinutes - story) > story * UNIFORM_STORY,
+    )
+  )
+    return false;
   const storiesIn = (ep: FeatureEpisode) => (ep.durationSeconds ?? 0) / 60 / story;
   const earlier = ordered
     .slice(0, -1)
