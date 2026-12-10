@@ -100,7 +100,10 @@ import {
   validateSubmissionOnSharedCollection,
 } from "./media-service.ts";
 import { recordExplorationTokens } from "./exploration-scheduler.ts";
-import { placeCatalogEntryOnOwnTmdbSeriesInTx } from "./tmdb-sync.ts";
+import {
+  placeCatalogEntryOnOwnTmdbSeriesInTx,
+  placeLaterSeasonCatalogEntryOnOwnTmdbSeriesInTx,
+} from "./tmdb-sync.ts";
 import {
   buildCatalogLookupTools,
   buildQueryTools,
@@ -2537,13 +2540,22 @@ async function writeTmdbExternalIdsInTx(
         .execute();
     }
     // Nobody held the series' ID, so this media is the series now: its 年番 segments go where the
-    // verified range puts them, as a merge would have put them (#241).
+    // verified range puts them, as a merge would have put them (#241). A later season's entry
+    // (「干杯酒吧 第九季」) goes to the season its title, TMDB season name, or year and count name,
+    // or it would stay the series' season 1 and block the real one from merging in (#386).
     if (entryRange) {
       await placeCatalogEntryOnOwnTmdbSeriesInTx(trx, {
         mediaId,
         season: entryRange.season,
         firstEpisode: entryRange.firstEpisode,
         tmdbSeasons: entry.snapshot.seasons,
+        actorUserId: EXPLORATION_AGENT_USER_ID,
+        now: ctx.now,
+      });
+    } else if (entry.type === "tv") {
+      await placeLaterSeasonCatalogEntryOnOwnTmdbSeriesInTx(trx, {
+        mediaId,
+        tmdb: tmdbSeasonStructure(entry),
         actorUserId: EXPLORATION_AGENT_USER_ID,
         now: ctx.now,
       });
