@@ -402,9 +402,15 @@ function twoStoryFinale(
     (nearlySameStory(name, label) &&
       !catalogNames.some((other) => other !== name && nearlySameStory(other, label)));
   // Lengths where both are known: an entry naming the penultimate story alone must run two.
+  // Against the closing pair's own lengths where the catalog lists both: a double-length E5 alone
+  // is no E5 + E6.
+  const closingPair =
+    penultimate.runtimeMinutes && finale.runtimeMinutes
+      ? (penultimate.runtimeMinutes + finale.runtimeMinutes) / 2
+      : story;
   const twoStoriesLong = (ep: FeatureEpisode) => {
-    if (!story || !ep.durationSeconds) return true;
-    const own = ep.durationSeconds / 60 / story;
+    if (!closingPair || !ep.durationSeconds) return true;
+    const own = ep.durationSeconds / 60 / closingPair;
     return own >= TWO_STORY_RUNTIME_RATIO[0] && own <= TWO_STORY_RUNTIME_RATIO[1];
   };
   const penultimateName = ownName(-2);

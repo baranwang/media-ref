@@ -2018,6 +2018,32 @@ describe("season coverage of two catalog stories per platform entry (#383)", () 
     expect(closingAt(720, "失踪的皮纳塔")).toBeNull();
   });
 
+  test("a double-length penultimate story alone is no closing pair", () => {
+    const season = sixStories([
+      "狗狗拯救小猫咪",
+      "狗狗拯救小火车",
+      "狗狗拯救热气球",
+      "狗狗拯救大鲸鱼",
+      "狗狗拯救韩丁那宝宝",
+      "失踪的皮纳塔",
+    ]).map((ep) => (ep.episode === 5 ? { ...ep, runtimeMinutes: 24 } : ep));
+    const closingAt = (seconds: number) =>
+      coverage(
+        "57532",
+        4,
+        2018,
+        season,
+        entriesOf([
+          ["狗狗拯救小猫咪", 1440],
+          ["狗狗拯救热气球", 1440],
+          ["狗狗拯救韩丁那宝宝", seconds],
+        ]),
+      );
+    // 24 minutes is E5 alone: E5 + E6 run 36.
+    expect(closingAt(1440)).toBe("season_finale_unverified");
+    expect(closingAt(2160)).toBeNull();
+  });
+
   test("an entry joining the penultimate story to the one before holds those two, not the finale", () => {
     const season = sixStories([
       "狗狗拯救小猫咪",
