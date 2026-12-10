@@ -9,7 +9,7 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "wang.baran.mediaref",
+      "bundleIdentifier": "org.mediaref.app",
       "infoPlist": {
         "LSApplicationQueriesSchemes": ["bilibili", "tenvideo", "iqiyi", "youku", "imgotv"]
       }
@@ -29,6 +29,12 @@
     "locales": {
       "zh-Hans": "./locales/zh-Hans.json"
     },
-    "plugins": ["./plugins/with-siri-shortcuts", "expo-router", "expo-image", "expo-sqlite"]
+    "plugins": ["./plugins/with-siri-shortcuts", "expo-router", "expo-image", "expo-sqlite"],
+    "extra": {
+      "eas": {
+        "projectId": "055bc2a4-2f58-4484-a011-7d9e0be6fd6a"
+      }
+    },
+    "owner": "baranwang"
   }
 }
