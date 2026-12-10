@@ -468,6 +468,9 @@ export function createCatalogSeasonRecheckJobHandler(
         episodeRange: plan.episodeRange,
         expectedRevisionId: row.current_revision_id,
         refuseLocked: true,
+        // One episode fewer on the season (#386): which of the entry's episodes it lacks is
+        // unknown, so no moved segment is verified, as exploration's placement flags them.
+        keepNeedsReview: placement.rule === "one_episode_fewer",
         expectedMedia: { baseline: row.baseline, seasons: row.seasons },
         now: ctx.now,
       });

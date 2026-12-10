@@ -81,6 +81,12 @@ export interface MoveAssociationSegmentsInput {
   /** Refuse a locked association (`ASSOCIATION_LOCKED`): no automatic path changes one (ADR 0004 §3). */
   refuseLocked?: boolean;
   /**
+   * The placement itself leaves the positions unverified: every moved segment stays flagged
+   * `needs_review`, even one within the season's count (#386: an entry with one episode more than
+   * its season, `one_episode_fewer`).
+   */
+  keepNeedsReview?: boolean;
+  /**
    * For a background job that planned the move from the media's baseline and seasons as it read
    * them: move only if they are still the same, otherwise `MEDIA_CHANGED`. A TMDB sync rewrites
    * `media.seasons` without touching the association's revision.
@@ -241,7 +247,8 @@ function segmentsWithin(inner: NormalizedSegment, outer: NormalizedSegment): boo
  * change, unless `episodeRange` gives the one moved segment new linear episodes (#241: a Douban
  * 年番 whose own 1–52 are the parent's S1 E53–104; `fromSeason` may equal `toSeason` then, to bound
  * an open end such as 年番1's S1 E1.. to E1–52). A moved segment stays flagged `needs_review` unless it has an explicit end that lies
- * within the season's known episode count; an open-ended segment always stays flagged. A move
+ * within the season's known episode count (and `keepNeedsReview` is unset); an open-ended segment
+ * always stays flagged. A move
  * can't take episodes another association (or the association's other seasons) already holds;
  * overlaps that were there before the move, among untouched entries, don't block it.
  */
@@ -438,7 +445,11 @@ export async function moveAssociationSegmentsInTx(
     // season that hasn't listed them all yet keeps the flag, so clients trust only the page.
     // An open end (`episodeEnd === null`) runs past any known count, so it is never verified
     // here and keeps the flag; otherwise episodes after the count would resolve as mapped.
-    const fits = knownCount !== null && seg.episodeEnd !== null && seg.episodeEnd <= knownCount;
+    const fits =
+      !input.keepNeedsReview &&
+      knownCount !== null &&
+      seg.episodeEnd !== null &&
+      seg.episodeEnd <= knownCount;
     return { ...seg, season: input.toSeason, baseline, needsReview: !fits };
   });
   const kept = previousSegments.filter((seg) => seg.season !== input.fromSeason);

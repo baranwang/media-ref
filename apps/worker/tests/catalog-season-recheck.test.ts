@@ -164,9 +164,16 @@ async function addDouban(
   db: Db,
   mediaId: string,
   nativeId: string,
-  segment: { season: number; episodeEnd: number | null; baseline: BaselineSourceRow },
+  segment: {
+    season: number;
+    episodeEnd: number | null;
+    baseline: BaselineSourceRow;
+    /** The segment's first episode, and its position in the entry; 1 by default. */
+    episodeStart?: number;
+  },
   options: { locked?: boolean } = {},
 ) {
+  const episodeStart = segment.episodeStart ?? 1;
   const row = await db
     .insertInto("associations")
     .values({
@@ -180,9 +187,9 @@ async function addDouban(
     .executeTakeFirstOrThrow();
   const stored = {
     season: segment.season,
-    episodeStart: 1,
+    episodeStart,
     episodeEnd: segment.episodeEnd,
-    targetEpisodeStart: 1,
+    targetEpisodeStart: episodeStart,
     baseline: segment.baseline,
     nonLinear: false,
     needsReview: false,
@@ -192,9 +199,9 @@ async function addDouban(
     .values({
       association_id: row.id,
       season: segment.season,
-      episode_start: 1,
+      episode_start: episodeStart,
       episode_end: segment.episodeEnd,
-      target_episode_start: 1,
+      target_episode_start: episodeStart,
       baseline: segment.baseline,
     })
     .execute();
@@ -970,5 +977,70 @@ describe("a later season's entry on its own series' season 1 (#386)", () => {
     expect(await segmentsOf(db, devilsOne)).toMatchObject([
       { season: 1, episode_start: 1, episode_end: 12, baseline: "douban" },
     ]);
+  });
+  test("a part of an entry one episode longer than its season stays flagged for review", async () => {
+    const testDb = await createTestDb();
+    handles.push(testDb);
+    const db = testDb.writeDb;
+    doubanDown = false;
+    const now = new Date("2026-12-10T12:41:00.000Z");
+
+    const cheers = await addMedia(db, {
+      title: "干杯酒吧",
+      year: 1990,
+      baseline: "douban",
+      seasons: CHEERS_SEASONS,
+    });
+    await addTmdbId(db, cheers, "tv:141");
+    // E10–20 of the 26 集 entry: within S9's 25, but which of its episodes TMDB lacks is unknown.
+    const part = await addDouban(db, cheers, "20444509", {
+      season: 1,
+      episodeStart: 10,
+      episodeEnd: 20,
+      baseline: "douban",
+    });
+
+    const emitted: JobQueueMessage[] = [];
+    const worker = createBackgroundWorker({
+      db,
+      outbound: createFakeOutboundClient({ fetchExternal: httpStub }),
+      queue: {
+        async send(message) {
+          emitted.push(message);
+        },
+      },
+      config: {
+        enableDailyTmdbSync: false,
+        enableExplorationScheduling: false,
+        defaultRetryDelayMs: 0,
+      },
+      now: () => now,
+    });
+    await worker.scheduled(scheduledAt(now));
+    const checks = emitted.splice(0).filter((m) => m.jobType === CATALOG_SEASON_RECHECK_JOB_TYPE);
+    expect(checks.map((m) => (m.payload as { associationId: string }).associationId)).toEqual([
+      part,
+    ]);
+    await worker.queue(queueBatch(checks, now));
+
+    expect(await segmentsOf(db, part)).toEqual([
+      {
+        season: 9,
+        episode_start: 10,
+        episode_end: 20,
+        baseline: "douban",
+        non_linear: false,
+        needs_review: true,
+      },
+    ]);
+    const job = await db
+      .selectFrom("background_jobs")
+      .select(["status", "result"])
+      .where("job_type", "=", CATALOG_SEASON_RECHECK_JOB_TYPE)
+      .executeTakeFirstOrThrow();
+    expect(job).toMatchObject({
+      status: "completed",
+      result: { outcome: "moved", placed: { season: 9, rule: "one_episode_fewer" } },
+    });
   });
 });

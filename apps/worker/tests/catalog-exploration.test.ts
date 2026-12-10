@@ -2444,6 +2444,35 @@ describe("catalog-group exploration", () => {
     });
   });
 
+  test("a 年番 with a locked association keeps its coordinates when it takes an unclaimed series ID", async () => {
+    const ctx = await setupAnnual(
+      () => callTool("submit_tmdb_id", { nativeId: "tv:236534", season: 1, episodeStart: 105 }),
+      { title: "牧神记 年番3", year: 2026, unclaimed: true },
+    );
+    // No automatic path moves a locked association (ADR 0004 §3).
+    await ctx.testDb.writeDb
+      .updateTable("associations")
+      .set({ locked: true })
+      .where("media_id", "=", ctx.mediaId)
+      .where("namespace", "=", "bangumi")
+      .execute();
+
+    await ctx.runJobs();
+    expect(await externalIds(ctx.testDb, ctx.mediaId)).toEqual([
+      { namespace: "tmdb", native_id: "tv:236534", source: "agent" },
+    ]);
+    expect(await ctx.segments()).toEqual([
+      { season: 1, episode_start: 1, episode_end: 52, baseline: "bangumi", needs_review: false },
+    ]);
+    expect(
+      await ctx.testDb.readDb
+        .selectFrom("media")
+        .select(["baseline", "seasons"])
+        .where("id", "=", ctx.mediaId)
+        .executeTakeFirstOrThrow(),
+    ).toMatchObject({ baseline: "bangumi", seasons: [{ season: 1, episodeCount: 52 }] });
+  });
+
   test("a rival series that could hold the 年番 as well makes the range submission ambiguous (#241)", async () => {
     const toolReplies: unknown[] = [];
     let step = 0;
@@ -3136,6 +3165,7 @@ describe("catalog-group exploration", () => {
     title: string;
     entry: { year: number; episodes: number };
     tmdb: { id: number; name: string; seasons: Array<[number, number, number, string?]> };
+    locked?: boolean;
   }) {
     const imdb = "tt0083399";
     const ctx = await setup({
@@ -3175,6 +3205,7 @@ describe("catalog-group exploration", () => {
         namespace: "douban",
         native_id: "20444509",
         status: "confirmed",
+        locked: input.locked ?? false,
       })
       .returning("id")
       .executeTakeFirstOrThrow();
@@ -3267,6 +3298,30 @@ describe("catalog-group exploration", () => {
     expect(await ctx.segments()).toEqual([
       { season: 3, episode_start: 1, episode_end: 14, baseline: "tmdb", needs_review: false },
     ]);
+  });
+
+  test("a later season's entry with a locked association keeps its coordinates (#386)", async () => {
+    const ctx = await setupLaterSeasonEntry({
+      title: "干杯酒吧 第九季",
+      entry: { year: 1990, episodes: 26 },
+      tmdb: { id: 141, name: "Cheers", seasons: CHEERS_TMDB },
+      locked: true,
+    });
+
+    expect(await ctx.runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    // The ID is written, as for an entry that places nowhere; the locked entry isn't moved.
+    expect(await externalIds(ctx.testDb, ctx.mediaId)).toContainEqual({
+      namespace: "tmdb",
+      native_id: "tv:141",
+      source: "agent",
+    });
+    expect(await ctx.segments()).toEqual([
+      { season: 1, episode_start: 1, episode_end: 26, baseline: "douban", needs_review: false },
+    ]);
+    expect(await ctx.media()).toMatchObject({
+      baseline: "douban",
+      seasons: [{ season: 1, episodeCount: 26, airYear: 1990 }],
+    });
   });
 
   test("a named season of another year or count off by more than one stays where it is (#386)", async () => {

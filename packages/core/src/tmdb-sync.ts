@@ -2329,7 +2329,8 @@ async function delistDisplacedSeedsInTx(
  * other media held it (#241): its own season 1 is `season` of that series from `firstEpisode`.
  * Places its segments and pending requests there in TMDB coordinates, as a merge into the series
  * would, and takes the series' TMDB season structure, so the next TMDB refresh finds them placed.
- * Call in the transaction that writes the ID, with the media row locked.
+ * Media with a locked association is left as it is (false). Call in the transaction that writes the
+ * ID, with the media row locked.
  */
 export async function placeCatalogEntryOnOwnTmdbSeriesInTx(
   trx: Transaction<Database>,
@@ -2356,14 +2357,13 @@ export async function placeCatalogEntryOnOwnTmdbSeriesInTx(
     input.firstEpisode,
   );
   if (!requested.ok) return false;
-  await moveOwnCatalogEntryOntoTmdbSeriesInTx(trx, {
+  return moveOwnCatalogEntryOntoTmdbSeriesInTx(trx, {
     media,
     placement: requested.placement,
     tmdbSeasons: input.tmdbSeasons,
     actorUserId: input.actorUserId,
     now: input.now,
   });
-  return true;
 }
 
 /**
@@ -2373,7 +2373,7 @@ export async function placeCatalogEntryOnOwnTmdbSeriesInTx(
  * count; its segments and pending requests move there in TMDB coordinates and it takes the series'
  * season structure, as `placeCatalogEntryOnOwnTmdbSeriesInTx` does for a 年番. Otherwise the entry
  * stays the series' `season 1` and blocks the series' real season-1 entry from merging in. An entry
- * placed on season 1, or nowhere, is left as it is. Call in the transaction that writes the ID,
+ * placed on season 1, or nowhere, or on media with a locked association, is left as it is. Call in the transaction that writes the ID,
  * with the media row locked.
  */
 export async function placeLaterSeasonCatalogEntryOnOwnTmdbSeriesInTx(
@@ -2399,17 +2399,22 @@ export async function placeLaterSeasonCatalogEntryOnOwnTmdbSeriesInTx(
     tmdb.seasonNames ? { names: tmdb.seasonNames, seriesTitles: tmdb.titles ?? [] } : null,
   );
   if (!placement || placement.season <= 1) return null;
-  await moveOwnCatalogEntryOntoTmdbSeriesInTx(trx, {
+  const moved = await moveOwnCatalogEntryOntoTmdbSeriesInTx(trx, {
     media,
     placement,
     tmdbSeasons: tmdb.seasons,
     actorUserId: input.actorUserId,
     now: input.now,
   });
-  return placement;
+  return moved ? placement : null;
 }
 
-/** Moves media's own catalog entry onto `placement` of its TMDB series and takes its seasons. */
+/**
+ * Moves media's own catalog entry onto `placement` of its TMDB series and takes its seasons. A
+ * locked association on the media is never moved automatically, as a merge (`locked_association`)
+ * and catalog_season_recheck (`refuseLocked`) refuse it: the media then keeps its coordinates and
+ * baseline, and false is returned.
+ */
 async function moveOwnCatalogEntryOntoTmdbSeriesInTx(
   trx: Transaction<Database>,
   input: {
@@ -2419,8 +2424,16 @@ async function moveOwnCatalogEntryOntoTmdbSeriesInTx(
     actorUserId: string | null;
     now: Date;
   },
-): Promise<void> {
+): Promise<boolean> {
   const { media } = input;
+  const locked = await trx
+    .selectFrom("associations")
+    .select("id")
+    .where("media_id", "=", media.id)
+    .where("is_external_id", "=", false)
+    .where("locked", "=", true)
+    .executeTakeFirst();
+  if (locked) return false;
   const rebaseInput: RebaseMigratedChangeRequestsInput = {
     sourceMediaId: media.id,
     sourceBaseline: media.baseline,
@@ -2450,6 +2463,7 @@ async function moveOwnCatalogEntryOntoTmdbSeriesInTx(
     })
     .where("id", "=", media.id)
     .execute();
+  return true;
 }
 
 /**
