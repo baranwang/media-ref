@@ -2158,6 +2158,37 @@ describe("season coverage of two catalog stories per platform entry (#383)", () 
       ),
     ).toBeNull();
   });
+
+  test("a label is split into stories only when its parts name catalog stories in a row", () => {
+    const season = sixStories(["The Beginning", "Truth & Consequences", "Consequences"]);
+    // 「Truth & Consequences」 is a catalog story of its own, not the finale joined to another.
+    expect(
+      coverage(
+        "57532",
+        4,
+        2018,
+        season,
+        entriesOf([
+          ["The Beginning", 720],
+          ["Truth & Consequences", 720],
+        ]),
+      ),
+    ).toBe("season_finale_unverified");
+    // Parts naming stories apart from each other join no two of them.
+    expect(
+      coverage(
+        "57532",
+        4,
+        2018,
+        sixStories(["The Beginning", "The Middle", "The End"]),
+        entriesOf([
+          ["The Beginning", 720],
+          ["The Middle", 720],
+          ["Fireworks & The End", 720],
+        ]),
+      ),
+    ).toBe("season_finale_unverified");
+  });
 });
 
 // #385: TMDB lists 爸爸去哪儿 (tmdb:tv:67559) S6 as 先导片, 第1集–第8集, 第9集上, 第9集下, 特别版上 and

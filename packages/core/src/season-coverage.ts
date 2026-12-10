@@ -472,14 +472,35 @@ function matchesSeasonEpisodes(
       ...(info.aliases ?? []),
     ].flatMap((name) => (name ? [subtitle(name, "")] : [])),
   );
+  const catalogStories = regular.map((ep) => subtitle(ep.title ?? "", info.title));
+  /** The catalog positions a story name stands for: its own, else the one story a character off. */
+  const catalogPositions = (name: string | null) => {
+    if (!name) return [];
+    const exact = catalogStories.flatMap((story, i) => (story === name ? [i] : []));
+    if (exact.length) return exact;
+    const near = catalogStories.flatMap((story, i) =>
+      story && nearlySameStory(story, name) ? [i] : [],
+    );
+    return new Set(near.map((i) => catalogStories[i])).size === 1 ? near : [];
+  };
+  /**
+   * The stories a label joins with / + &: only a label that is no catalog story itself and whose
+   * parts name catalog stories one after another, as 「狗狗拯救韩丁纳宝宝/失踪的皮纳塔」 does E44–E45.
+   * A story titled 「Truth & Consequences」 is one story, and its 「Consequences」 no later one.
+   */
+  const joinedStories = (label: string) => {
+    const stories = label.split(STORY_SEPARATOR);
+    if (stories.length < 2 || catalogPositions(subtitle(label, info.title)).length) return [];
+    const positions = stories.map((story) => catalogPositions(subtitle(story, info.title)));
+    const consecutive = positions[0]!.some((start) =>
+      positions.every((at, k) => at.includes(start + k)),
+    );
+    return consecutive ? stories : [];
+  };
   /** The story names a platform label gives: itself and, joining several, each one. */
   const storyNames = (labels: readonly (string | undefined)[]) =>
     labels
-      .flatMap((label) => {
-        if (!label) return [];
-        const stories = label.trim().split(STORY_SEPARATOR);
-        return [label.trim(), ...(stories.length > 1 ? stories : [])];
-      })
+      .flatMap((label) => (label ? [label.trim(), ...joinedStories(label.trim())] : []))
       .map((label) => subtitle(label, info.title))
       .filter((name): name is string => !!name && !workNames.has(name));
   const titles = new Set(storyNames([...platformTitles]));
