@@ -1,5 +1,10 @@
 import { describe, expect, test } from "vite-plus/test";
-import { episodeHalf, isBroadcastLabel, selectBroadcastEpisodes } from "../src/adapters/variety.ts";
+import {
+  episodeHalf,
+  hasVarietyExtraMarker,
+  isBroadcastLabel,
+  selectBroadcastEpisodes,
+} from "../src/adapters/variety.ts";
 import labels from "./fixtures/variety/episode-labels.json" with { type: "json" };
 
 // Real episode lists (title, long title) as our adapters fetched them before filtering, 2026-11-26.
@@ -93,5 +98,38 @@ describe("episodeHalf", () => {
     "预告：危机重重（上）",
   ])("%s is no half of a split episode", (title) => {
     expect(episodeHalf({ index: 1, title })).toBeNull();
+  });
+});
+
+// #385: TMDB closes 爸爸去哪儿 S6 with 「特别版上」「特别版下」, which Mango TV drops from 一起出发吧 as
+// extras; both sides must read them as extras.
+describe("hasVarietyExtraMarker", () => {
+  test.each([
+    "特别版上",
+    "特别版下",
+    "特别版（上）",
+    "特别版",
+    "特别篇下",
+    "先导片",
+    "第3期 特别版",
+  ])("%s is an extra", (label) => {
+    expect(hasVarietyExtraMarker(label)).toBe(true);
+  });
+
+  test.each(["第9集下", "特别篇中国行", "特别版的爱", "第1期上"])("%s is no extra", (label) => {
+    expect(hasVarietyExtraMarker(label)).toBe(false);
+  });
+
+  test("Mango TV drops 先导片 and 特别版 from 一起出发吧's broadcasts", () => {
+    const labels = [
+      "先导片",
+      ...Array.from({ length: 8 }, (_, i) => `第${i + 1}期`),
+      "第9期（上）",
+      "第9期（下）",
+      "特别版（上）",
+      "特别版（下）",
+    ];
+    const broadcast = selectBroadcastEpisodes(labels.map((title, i) => ({ index: i + 1, title })));
+    expect(broadcast.map((ep) => ep.title)).toEqual(labels.slice(1, 11));
   });
 });

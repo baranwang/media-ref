@@ -282,6 +282,87 @@ function coversCatalogPart(parts: ReadonlySet<string>, part: string, atLeast: nu
   return half(part as "上" | "中" | "下");
 }
 
+/** Separators between the stories one entry joins: B站's 「狗狗拯救韩丁纳宝宝/失踪的皮纳塔」 (#383). */
+const STORY_SEPARATOR = /\s*[/／+＋&＆]\s*/u;
+
+/**
+ * A catalog title that is only 「第N集」, maybe with a half, the way TMDB names a variety installment
+ * (爸爸去哪儿 S6's 「第9集下」 is Mango TV's 「第9期（下）」; #385). Read so only against a collection
+ * labelled 第N期, where 集 and 期 count the same broadcasts.
+ */
+const CATALOG_INSTALLMENT_PATTERN =
+  /^第\s*(\d+)\s*集\s*(?:([上中下])|[（(]\s*([上中下])\s*[)）])?$/u;
+
+function catalogInstallment(title: string, platformLabelled: boolean) {
+  const broadcast = broadcastInstallment(title);
+  if (broadcast || !platformLabelled) return broadcast;
+  const match = title.normalize("NFKC").trim().match(CATALOG_INSTALLMENT_PATTERN);
+  const number = Number(match?.[1]);
+  return match && Number.isSafeInteger(number) && number > 0
+    ? { number, part: match[2] ?? match[3] ?? "" }
+    : null;
+}
+
+/** Whether two story names differ in at most one character, as 韩丁纳 / 韩丁那 do (#383). */
+function nearlySameStory(a: string, b: string): boolean {
+  if (a === b) return true;
+  const x = Array.from(a);
+  const y = Array.from(b);
+  if (x.length !== y.length || x.length < 6) return false;
+  return x.filter((c, i) => c !== y[i]).length <= 1;
+}
+
+const median = (values: readonly number[]) => {
+  const sorted = values.toSorted((a, b) => a - b);
+  return sorted.length ? sorted[Math.floor(sorted.length / 2)]! : null;
+};
+
+/** A platform entry two catalog stories long runs this many times one story's runtime. */
+const TWO_STORY_RUNTIME_RATIO = [1.6, 2.4] as const;
+
+/**
+ * Whether a collection that airs two catalog stories per entry reaches the finale (#383): TMDB
+ * counts each 11-minute story of PAW Patrol as an episode, platforms list the 22-minute broadcast,
+ * labelled with the first story only (iQIYI, Youku) or with no name the catalog lists (the catalog
+ * has no names in the platform's language). The catalog must be complete and longer than the
+ * collection but no more than two stories per entry and one over (a double-length special is one
+ * episode in both); its last two episodes one broadcast, aired the same day; and where both list
+ * lengths, an entry about twice a story long. Then an entry naming either of the last two stories
+ * reaches the finale. A catalog naming no story in the platform's language needs both lengths and
+ * exactly two stories per entry (one less for a special), so a collection one entry short fails.
+ */
+function twoStoryFinale(
+  regular: readonly SeasonEpisode[],
+  entries: readonly FeatureEpisode[],
+  platformNames: ReadonlySet<string>,
+  collectionTitle: string,
+): boolean {
+  const finale = regular.at(-1);
+  const penultimate = regular.at(-2);
+  const n = entries.length;
+  const count = regular.length;
+  if (!finale || !penultimate || n < 2 || count <= n || count > 2 * n + 1) return false;
+  const story = median(regular.flatMap((ep) => (ep.runtimeMinutes ? [ep.runtimeMinutes] : [])));
+  const entry = median(entries.flatMap((ep) => (ep.durationSeconds ? [ep.durationSeconds] : [])));
+  const ratio = story && entry ? entry / 60 / story : null;
+  if (ratio !== null && (ratio < TWO_STORY_RUNTIME_RATIO[0] || ratio > TWO_STORY_RUNTIME_RATIO[1]))
+    return false;
+  const day = (ep: SeasonEpisode) => ep.airDate?.slice(0, 10) ?? null;
+  const pairDated = day(penultimate) !== null && day(finale) !== null;
+  if (pairDated ? day(penultimate) !== day(finale) : ratio === null) return false;
+  const names = regular.map((ep) => subtitle(ep.title ?? "", collectionTitle));
+  const ownName = (i: number) => {
+    const name = names.at(i);
+    return name && names.filter((other) => other === name).length === 1 ? name : null;
+  };
+  const closing = [ownName(-2), ownName(-1)].filter((name): name is string => name !== null);
+  if (closing.some((name) => [...platformNames].some((label) => nearlySameStory(name, label))))
+    return true;
+  // No story named in the platform's language: the counts and lengths alone.
+  const unnamed = names.every((name) => name === null || !/\p{Script=Han}/u.test(name));
+  return unnamed && ratio !== null && (count === 2 * n || count === 2 * n - 1);
+}
+
 function matchesSeasonEpisodes(
   info: CollectionInfo,
   episodes: readonly SeasonEpisode[],
@@ -322,7 +403,13 @@ function matchesSeasonEpisodes(
     }
   }
   const titles = new Set(
-    [...platformTitles].map((label) => subtitle(label, info.title)).filter(Boolean),
+    [...platformTitles]
+      .flatMap((label) => {
+        const stories = label.split(STORY_SEPARATOR);
+        return [label, ...(stories.length > 1 ? stories : [])];
+      })
+      .map((label) => subtitle(label, info.title))
+      .filter(Boolean),
   );
   for (const name of [
     catalog.title,
@@ -334,6 +421,7 @@ function matchesSeasonEpisodes(
   ]) {
     if (name) titles.delete(subtitle(name, ""));
   }
+  const platformLabelled = labeledEpisodes.size >= 2;
   const catalogTitles = new Map<string, number | null>();
   const prefixInstallments = new Set<string>();
   let coversBroadcasts = true;
@@ -342,7 +430,7 @@ function matchesSeasonEpisodes(
   for (const ep of regular) {
     const title = subtitle(ep.title ?? "", info.title);
     if (title) catalogTitles.set(title, catalogTitles.has(title) ? null : ep.episode);
-    const installment = broadcastInstallment(ep.title ?? "");
+    const installment = catalogInstallment(ep.title ?? "", platformLabelled);
     if (!installment) continue;
     const { number, part } = installment;
     const parts = periods.get(number);
@@ -378,11 +466,27 @@ function matchesSeasonEpisodes(
     matchedTitleEpisode === finale?.episode &&
     (labeledEpisodes.size < featureEpisodes.length || coversBroadcasts) &&
     (regular.length === 1 || featureEpisodes.length > 1);
+  // Two stories per entry: whole-season claims only, on a collection not labelled 第N期.
+  const twoStories =
+    scope.prefixEnd === null &&
+    scope.season !== 0 &&
+    completeCatalog &&
+    labeledEpisodes.size === 0 &&
+    twoStoryFinale(
+      regular,
+      featureEpisodes.filter((ep) => !isVarietyExtraEpisode(ep)),
+      new Set([...titles].filter((title): title is string => title !== null)),
+      info.title,
+    );
   return {
     finale,
     matchedEpisode: Math.max(matchedEpisode, matchedTitleEpisode),
     finalePeriod,
-    reachesFinale: allSpecials || titleMatchesFinale || (coversBroadcasts && finalePeriod !== null),
+    reachesFinale:
+      allSpecials ||
+      titleMatchesFinale ||
+      (coversBroadcasts && finalePeriod !== null) ||
+      twoStories,
   };
 }
 

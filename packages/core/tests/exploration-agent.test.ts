@@ -1794,6 +1794,305 @@ describe("season coverage past TMDB's trailing placeholder episodes (#345)", () 
   });
 });
 
+// #383: PAW Patrol (tmdb:tv:57532) and Puppy Dog Pals (tmdb:tv:72089) count each 11–12 minute story
+// as an episode; iQIYI, Bilibili and Youku list the 22-minute broadcast of two stories. Titles,
+// counts and lengths are the reviewed tickets' (dd60d384, f54e44da, 09e7fd23, d6762695); the
+// middle stories' names, which double-length specials fill one entry alone, and the air dates TMDB
+// lists for S4 are made up in the same shape.
+describe("season coverage of two catalog stories per platform entry (#383)", () => {
+  type Story = { title: string; runtime: number };
+  const wholeSeason = (season: number): SegmentInput[] => [
+    {
+      season,
+      episodeStart: 1,
+      episodeEnd: null,
+      targetEpisodeStart: 1,
+      baseline: "tmdb",
+      nonLinear: true,
+    },
+  ];
+  /** Catalog episodes from stories, a broadcast slot of two (or one double-length) a week. */
+  const slots = (stories: readonly Story[]) => {
+    const result: number[][] = [];
+    for (let i = 0; i < stories.length; i++) {
+      const alone = (j: number) => j >= stories.length || stories[j]!.runtime > 15;
+      if (alone(i) || alone(i + 1)) result.push([i]);
+      else result.push([i, ++i]);
+    }
+    return result;
+  };
+  const seasonOf = (stories: readonly Story[], premiere: string, { runtimes = true } = {}) =>
+    slots(stories).flatMap((slot, k) =>
+      slot.map((i) => ({
+        episode: i + 1,
+        title: stories[i]!.title,
+        airDate: new Date(Date.parse(premiere) + k * 7 * 86_400_000).toISOString().slice(0, 10),
+        ...(runtimes ? { runtimeMinutes: stories[i]!.runtime } : {}),
+      })),
+    );
+  const coverage = (
+    tmdbId: string,
+    season: number,
+    airYear: number,
+    episodes: SeasonEpisode[],
+    info: CollectionInfo,
+  ) =>
+    seasonCoverageConflict(
+      {
+        namespace: "tmdb",
+        canonicalId: `tv:${tmdbId}`,
+        title: "汪汪队立大功",
+        year: 2013,
+        mediaType: "tv",
+        externalIds: {},
+        seasons: [{ season, episodeCount: episodes.length, airYear }],
+        seasonEpisodes: { [season]: episodes },
+        reviewedSeasons: [season],
+      },
+      info,
+      wholeSeason(season),
+    )?.code ?? null;
+  const collectionOf = (
+    namespace: CollectionInfo["namespace"],
+    canonicalId: string,
+    title: string,
+    labels: readonly string[],
+    durationSeconds: number,
+  ): CollectionInfo => ({
+    namespace,
+    canonicalId,
+    title,
+    year: 2018,
+    mediaType: "tv",
+    featureEpisodeCount: labels.length,
+    featureEpisodes: labels.map((label, i) => ({
+      index: i + 1,
+      title: label,
+      durationSeconds,
+      airDate: "2018-06-01",
+    })),
+  });
+
+  // PAW Patrol S4: 45 episodes of 12 minutes, seven of them double-length specials (E41 Sea Patrol:
+  // Pups Save Puplantis among them); E42–E45 close it.
+  const specials = new Set([3, 6, 9, 12, 15, 18, 41]);
+  const named: Record<number, string> = {
+    41: "海洋巡逻队：狗狗拯救海底城堡",
+    42: "狗狗拯救法兰索瓦企鹅",
+    43: "丹尼的河马得救了",
+    44: "狗狗拯救韩丁那宝宝",
+    45: "失踪的皮纳塔",
+  };
+  const s4Stories: Story[] = Array.from({ length: 45 }, (_, i) => ({
+    title: named[i + 1] ?? `狗狗出动救援任务${i + 1}`,
+    runtime: specials.has(i + 1) ? 24 : 12,
+  }));
+  const s4 = seasonOf(s4Stories, "2017-01-06");
+  const s4Slots = slots(s4Stories);
+  // iQIYI 218014601: 26 entries of 22:12 named after their first story, 韩丁纳 for TMDB's 韩丁那,
+  // the Sea Patrol special last.
+  const iqiyiLabels = [
+    ...s4Slots.filter((slot) => slot[0] !== 40).map((slot) => s4Stories[slot[0]!]!.title),
+    "海洋巡逻队 海底城堡救援任务",
+  ].map((label) => label.replace("韩丁那", "韩丁纳"));
+  // Bilibili ss120765: both stories in the label, 「狗狗拯救韩丁纳宝宝/失踪的皮纳塔」.
+  const bilibiliLabels = s4Slots.map((slot) =>
+    slot.map((i) => s4Stories[i]!.title.replace("韩丁那", "韩丁纳")).join("/"),
+  );
+
+  test("PAW Patrol S4 on iQIYI and Bilibili reaches the finale", () => {
+    expect(s4Slots).toHaveLength(26);
+    expect(iqiyiLabels.slice(-2)).toEqual(["狗狗拯救韩丁纳宝宝", "海洋巡逻队 海底城堡救援任务"]);
+    expect(bilibiliLabels[24]).toBe("狗狗拯救法兰索瓦企鹅/丹尼的河马得救了");
+    expect(bilibiliLabels[25]).toBe("狗狗拯救韩丁纳宝宝/失踪的皮纳塔");
+    const iqiyi = collectionOf("iqiyi", "218014601", "汪汪队立大功 第4季", iqiyiLabels, 1332);
+    const bilibili = collectionOf("bilibili", "ss120765", "汪汪队立大功", bilibiliLabels, 1332);
+    expect(coverage("57532", 4, 2017, s4, iqiyi)).toBeNull();
+    expect(coverage("57532", 4, 2017, s4, bilibili)).toBeNull();
+  });
+
+  test.each([
+    ["／", "狗狗拯救韩丁纳宝宝／失踪的皮纳塔"],
+    ["+", "狗狗拯救韩丁纳宝宝 + 失踪的皮纳塔"],
+    ["&", "狗狗拯救韩丁纳宝宝 & 失踪的皮纳塔"],
+  ])("a label joining both stories with %s names the finale", (_separator, label) => {
+    // 12-minute entries: only the label can say the last one holds the finale.
+    const labels = [...bilibiliLabels.slice(0, -1), label];
+    expect(
+      coverage("57532", 4, 2017, s4, collectionOf("bilibili", "ss1", "汪汪队立大功", labels, 720)),
+    ).toBeNull();
+  });
+
+  test("PAW Patrol S4 without the closing entry, or of single stories, does not", () => {
+    const short = iqiyiLabels.filter((label) => label !== "狗狗拯救韩丁纳宝宝");
+    expect(
+      coverage("57532", 4, 2017, s4, collectionOf("iqiyi", "1", "汪汪队立大功", short, 1332)),
+    ).toBe("season_finale_unverified");
+    // Entries one story long: twice the stories would be needed.
+    expect(
+      coverage("57532", 4, 2017, s4, collectionOf("iqiyi", "1", "汪汪队立大功", iqiyiLabels, 720)),
+    ).toBe("season_finale_unverified");
+    // The last two stories on different days are no single broadcast.
+    const apart = s4.map((ep) => (ep.episode === 45 ? { ...ep, airDate: "2017-12-30" } : ep));
+    expect(
+      coverage(
+        "57532",
+        4,
+        2017,
+        apart,
+        collectionOf("iqiyi", "1", "汪汪队立大功", iqiyiLabels, 1332),
+      ),
+    ).toBe("season_finale_unverified");
+  });
+
+  // PAW Patrol S6: 47 episodes, E46 疯狂旅游团 and E47 来去美术馆睡一晚 both aired 2020-03-13; Youku
+  // feaea748ea7c4f6d89e2 lists 24 entries of about 22 minutes, the last 「疯狂旅游团」.
+  const s6Stories: Story[] = Array.from({ length: 47 }, (_, i) => ({
+    title: i === 45 ? "疯狂旅游团" : i === 46 ? "来去美术馆睡一晚" : `狗狗出动第六季任务${i + 1}`,
+    runtime: i === 10 ? 24 : 12,
+  }));
+  const s6 = seasonOf(s6Stories, "2019-08-30").map((ep) =>
+    ep.episode >= 46 ? { ...ep, airDate: "2020-03-13" } : ep,
+  );
+  const youkuLabels = slots(s6Stories).map((slot) => s6Stories[slot[0]!]!.title);
+
+  test("PAW Patrol S6 on Youku reaches the finale, but not without its last entry", () => {
+    expect(youkuLabels).toHaveLength(24);
+    expect(youkuLabels.at(-1)).toBe("疯狂旅游团");
+    const youku = (labels: readonly string[]) =>
+      collectionOf("youku", "feaea748ea7c4f6d89e2", "汪汪队立大功 第六季 英文版", labels, 1320);
+    expect(coverage("57532", 6, 2019, s6, youku(youkuLabels))).toBeNull();
+    // 23 entries for 47 stories, the last a story from before the finale.
+    expect(coverage("57532", 6, 2019, s6, youku(youkuLabels.slice(0, -1)))).toBe(
+      "season_finale_unverified",
+    );
+  });
+
+  // Puppy Dog Pals S3: 50 episodes TMDB names only in English, E49 ARF's Robot Wish and E50 Missing
+  // Mission Collar both aired 2020-10-15; Bilibili ss97394 (汪汪一对宝 第三季) lists 25 entries of about
+  // 23 minutes, the last 「机器人兄弟」.
+  const pdpStories: Story[] = Array.from({ length: 50 }, (_, i) => ({
+    title:
+      i === 48
+        ? "ARF's Robot Wish"
+        : i === 49
+          ? "Missing Mission Collar"
+          : `Puppy Mission ${i + 1}`,
+    runtime: 12,
+  }));
+  const pdp = seasonOf(pdpStories, "2019-10-04").map((ep) =>
+    ep.episode >= 49 ? { ...ep, airDate: "2020-10-15" } : ep,
+  );
+  const pdpLabels = Array.from({ length: 25 }, (_, i) =>
+    i === 24 ? "机器人兄弟" : `汪汪一对宝 第${i + 1}集`,
+  );
+  const pdpCoverage = (
+    episodes: SeasonEpisode[],
+    labels: readonly string[] = pdpLabels,
+    durationSeconds = 1380,
+  ) =>
+    coverage(
+      "72089",
+      3,
+      2019,
+      episodes,
+      collectionOf("bilibili", "ss97394", "汪汪一对宝 第三季", labels, durationSeconds),
+    );
+
+  test("Puppy Dog Pals S3, named only in English, reaches the finale by count and length", () => {
+    expect(pdpCoverage(pdp)).toBeNull();
+    // TMDB's placeholders 「第 N 集」 name nothing either.
+    expect(pdpCoverage(pdp.map((ep) => ({ ...ep, title: `第 ${ep.episode} 集` })))).toBeNull();
+  });
+
+  test("Puppy Dog Pals S3 needs every entry, both lengths and stories twice as short", () => {
+    expect(pdpCoverage(pdp, pdpLabels.slice(0, -1))).toBe("season_finale_unverified");
+    expect(pdpCoverage(pdp, pdpLabels, 720)).toBe("season_finale_unverified");
+    expect(pdpCoverage(pdp.map(({ runtimeMinutes: _runtime, ...ep }) => ep))).toBe(
+      "season_finale_unverified",
+    );
+    // Another show's 50 Chinese-named stories: the platform must name the closing pair.
+    expect(pdpCoverage(pdp.map((ep) => ({ ...ep, title: `小狗的中文故事${ep.episode}` })))).toBe(
+      "season_finale_unverified",
+    );
+  });
+});
+
+// #385: TMDB lists 爸爸去哪儿 (tmdb:tv:67559) S6 as 先导片, 第1集–第8集, 第9集上, 第9集下, 特别版上 and
+// 特别版下; Mango TV 326573 一起出发吧 keeps 第1期–第8期, 第9期（上）（下）, dropping 先导片 and 特别版
+// as extras. Labels and the E1 / E5–E13 dates are 38f9b802's; the other dates are made up.
+describe("season coverage of a variety season closing with specials (#385)", () => {
+  const catalogTitles = [
+    "先导片",
+    ...Array.from({ length: 8 }, (_, i) => `第${i + 1}集`),
+    "第9集上",
+    "第9集下",
+    "特别版上",
+    "特别版下",
+  ];
+  const dates = ["2019-12-19", "2019-12-20", "2019-12-21", "2019-12-27"];
+  const season = (titles: readonly string[] = catalogTitles): SeasonEpisode[] =>
+    titles.map((title, i) => ({ episode: i + 1, title, airDate: dates[i] ?? "2019-12-28" }));
+  const platformLabels = [
+    ...Array.from({ length: 8 }, (_, i) => `第${i + 1}期`),
+    "第9期（上）",
+    "第9期（下）",
+  ];
+  const mango = (labels: readonly string[] = platformLabels): CollectionInfo => ({
+    namespace: "mgtv",
+    canonicalId: "326573",
+    title: "一起出发吧",
+    year: 2019,
+    mediaType: "tv",
+    featureEpisodeCount: labels.length,
+    featureEpisodes: labels.map((title, i) => ({
+      index: i + 1,
+      title,
+      airDate: i < 4 ? `2019-12-${20 + i}` : "2019-12-28",
+    })),
+  });
+  const coverage = (episodes: SeasonEpisode[], info: CollectionInfo) =>
+    seasonCoverageConflict(
+      {
+        namespace: "tmdb",
+        canonicalId: "tv:67559",
+        title: "爸爸去哪儿",
+        year: 2013,
+        mediaType: "tv",
+        externalIds: {},
+        seasons: [{ season: 6, episodeCount: episodes.length, airYear: 2019 }],
+        seasonEpisodes: { 6: episodes },
+        reviewedSeasons: [6],
+      },
+      info,
+      [
+        {
+          season: 6,
+          episodeStart: 1,
+          episodeEnd: null,
+          targetEpisodeStart: 1,
+          baseline: "douban",
+          nonLinear: true,
+        },
+      ],
+    )?.code ?? null;
+
+  test("一起出发吧 reaches 第9集下, the last broadcast before the specials", () => {
+    expect(coverage(season(), mango())).toBeNull();
+  });
+
+  test("a collection short of 第9期（下） or of 第9期 does not", () => {
+    expect(coverage(season(), mango(platformLabels.slice(0, -1)))).toBe("season_finale_unverified");
+    expect(coverage(season(), mango(platformLabels.slice(0, 8)))).toBe("season_finale_unverified");
+  });
+
+  test("a catalog closing with a broadcast keeps it as the finale", () => {
+    expect(coverage(season([...catalogTitles.slice(0, 11), "第10集"]), mango())).toBe(
+      "season_finale_unverified",
+    );
+  });
+});
+
 describe("get_catalog_season stillAiring", () => {
   const now = new Date("2026-11-27T12:00:00Z");
   // Every season has an aired episode and one scheduled ahead.
