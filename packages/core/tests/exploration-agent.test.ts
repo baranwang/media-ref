@@ -2228,6 +2228,21 @@ describe("season coverage of two catalog stories per platform entry (#383)", () 
       );
     expect(fiveAt(720)).toBeNull();
     expect(fiveAt(360)).toBe("season_finale_unverified");
+    // A 36-minute first entry still counts two stories: 36 / 24 / 12 minutes leave E5–E6 out.
+    const longFirst = english.map((ep) => (ep.episode === 1 ? { ...ep, runtimeMinutes: 36 } : ep));
+    expect(
+      coverage(
+        "57532",
+        4,
+        2018,
+        longFirst,
+        entriesOf([
+          ["汪汪队 第1集", 2160],
+          ["汪汪队 第2集", 1440],
+          ["汪汪队 第3集", 720],
+        ]),
+      ),
+    ).toBe("season_finale_unverified");
   });
 
   test("a label is split into stories only when its parts name catalog stories in a row", () => {

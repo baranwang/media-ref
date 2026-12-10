@@ -440,7 +440,7 @@ function twoStoryFinale(
 /**
  * Whether the platform's last entry runs every catalog story its earlier entries leave (#383),
  * for a collection matched by counts and lengths alone. Each earlier entry holds at most two
- * stories (one where its own length says so), so the last must hold at least the rest — C less
+ * stories (one where its own length says so; a longer one still counts two), so the last must hold at least the rest — C less
  * those — and run about that many stories, up to two: 24 / 24 / 12 minutes over six 12-minute
  * stories leave E6 out. With 2n − 1 stories the last may run one (a closing story alone) or two (a
  * double-length special earlier). A last entry of unknown length proves nothing.
@@ -457,7 +457,8 @@ function closingRunsRemainingStories(
   const earlier = ordered
     .slice(0, -1)
     .reduce(
-      (sum, ep) => sum + (ep.durationSeconds ? Math.max(1, Math.round(storiesIn(ep))) : 2),
+      (sum, ep) =>
+        sum + (ep.durationSeconds ? Math.min(2, Math.max(1, Math.round(storiesIn(ep)))) : 2),
       0,
     );
   const remaining = count - earlier;
