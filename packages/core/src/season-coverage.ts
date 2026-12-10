@@ -448,12 +448,10 @@ const UNIFORM_STORY = 0.2;
 
 /**
  * Whether the platform's last entry runs every catalog story its earlier entries leave (#383),
- * for a collection matched by counts and lengths alone. Each earlier entry holds at most two
- * stories (one where its own length says so; a longer one still counts two), so the last must hold at least the rest — C less
- * those — and run about that many stories, up to two: 24 / 24 / 12 minutes over six 12-minute
- * stories leave E6 out. With 2n − 1 stories the last may run one (a closing story alone) or two (a
- * double-length special earlier). A last entry of unknown length proves nothing, and neither does
- * a season whose stories do not all run about alike (or list no length).
+ * for a collection matched by counts and lengths alone. Counts place stories only where every
+ * catalog story runs alike and every earlier entry runs two of them; the last must then run the
+ * one or two left: 24 / 24 / 12 minutes over six 12-minute stories leave E6 out, and 1 / 24 / 24
+ * over five may be a preview, E1–E2 and E3–E4. A last entry of unknown length proves nothing.
  */
 function closingRunsRemainingStories(
   entries: readonly FeatureEpisode[],
@@ -472,19 +470,17 @@ function closingRunsRemainingStories(
     )
   )
     return false;
-  const storiesIn = (ep: FeatureEpisode) => (ep.durationSeconds ?? 0) / 60 / story;
-  const earlier = ordered
-    .slice(0, -1)
-    .reduce(
-      (sum, ep) =>
-        sum + (ep.durationSeconds ? Math.min(2, Math.max(1, Math.round(storiesIn(ep)))) : 2),
-      0,
+  const runs = (ep: FeatureEpisode, k: number) => {
+    const own = (ep.durationSeconds ?? 0) / 60 / story;
+    return (
+      own >= (k * TWO_STORY_RUNTIME_RATIO[0]) / 2 && own <= (k * TWO_STORY_RUNTIME_RATIO[1]) / 2
     );
-  const remaining = count - earlier;
-  const own = storiesIn(closing);
-  const runs = (k: number) =>
-    own >= (k * TWO_STORY_RUNTIME_RATIO[0]) / 2 && own <= (k * TWO_STORY_RUNTIME_RATIO[1]) / 2;
-  return [1, 2].some((k) => k >= remaining && runs(k));
+  };
+  // Every earlier entry must itself run two stories: a preview, a single story or an unlisted
+  // length leaves counts unable to say which stories the collection holds.
+  if (!ordered.slice(0, -1).every((ep) => runs(ep, 2))) return false;
+  const remaining = count - 2 * (ordered.length - 1);
+  return (remaining === 1 || remaining === 2) && runs(closing, remaining);
 }
 
 function matchesSeasonEpisodes(
