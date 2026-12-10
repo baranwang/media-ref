@@ -1,10 +1,10 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useRef } from "react";
-import { ScrollView, View } from "react-native";
+import { ScrollView } from "react-native";
 import type { SearchBarCommands } from "react-native-screens";
 import { browse, cardId, cardMeta, imageUrl } from "../lib/api";
 import { useLoad } from "../lib/use-load";
-import { color, Message, Section, TitleRow } from "../ui";
+import { Message, Section, TitleList, TitleRow, TitleRowsSkeleton, useSidePadding } from "../ui";
 
 // Also where Siri lands: the App Intent opens mediaref://search?q=….
 export default function Search() {
@@ -26,21 +26,16 @@ export default function Search() {
       title={card.title}
       meta={cardMeta(card)}
       posterUrl={imageUrl(card.posterUrl)}
-      platforms={card.platforms.length}
+      platforms={card.platforms}
       onPress={() => router.push(`/media/${encodeURIComponent(cardId(card))}`)}
     />
   );
-  const card = {
-    marginHorizontal: 16,
-    borderRadius: 22,
-    backgroundColor: color.card,
-    overflow: "hidden",
-  } as const;
 
+  const side = useSidePadding();
   return (
     <ScrollView
       contentInsetAdjustmentBehavior="automatic"
-      contentContainerStyle={{ paddingBottom: 40 }}
+      contentContainerStyle={[{ paddingBottom: 40 }, side]}
     >
       <Stack.SearchBar
         ref={bar}
@@ -48,19 +43,19 @@ export default function Search() {
         onSearchButtonPress={(e) => router.setParams({ q: e.nativeEvent.text.trim() })}
       />
       {!q && <Message text="输入片名，或粘贴豆瓣、B 站等任意平台的链接" />}
-      {result.loading && <Message text="正在搜索……" />}
+      {result.loading && <TitleRowsSkeleton count={6} style={{ paddingTop: 16 }} />}
       {result.error !== undefined && <Message text="搜索失败，稍后再试" />}
       {result.data && !best && <Message text="没有找到这部作品" />}
       {best && (
         <>
-          <Section title={result.data?.matchedAsLink ? "链接对应的作品" : "最佳匹配"} />
-          <View style={card}>{row(best)}</View>
+          <Section inset={16} title={result.data?.matchedAsLink ? "链接对应的作品" : "最佳匹配"} />
+          <TitleList>{[row(best)]}</TitleList>
         </>
       )}
       {rest.length > 0 && (
         <>
-          <Section title="其他结果" />
-          <View style={card}>{rest.map(row)}</View>
+          <Section inset={16} title="其他结果" />
+          <TitleList>{rest.map(row)}</TitleList>
         </>
       )}
     </ScrollView>

@@ -1,7 +1,7 @@
 import AppIntents
 import UIKit
 
-// Siri asks for the title (free text can't be part of an App Shortcut phrase),
+// Siri asks for the title: the metadata processor only allows AppEntity/AppEnum parameters in a phrase,
 // then hands it to JS through the app's own URL scheme.
 struct SearchMediaIntent: AppIntent {
   static let title: LocalizedStringResource = "Search MediaRef"
@@ -28,6 +28,8 @@ struct MediaRefShortcuts: AppShortcutsProvider {
       phrases: [
         "Find a show in \(.applicationName)",
         "Search \(.applicationName)",
+        "Find where to watch with \(.applicationName)",
+        "Look up a show with \(.applicationName)",
       ],
       shortTitle: "Search",
       systemImageName: "magnifyingglass"

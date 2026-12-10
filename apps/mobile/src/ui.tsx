@@ -1,11 +1,20 @@
-import type { Namespace } from "@media-ref/client";
-import { NAMESPACE_LABELS } from "@media-ref/ui/components/brand-logos";
+import { isPlatformNamespace, type Namespace } from "@media-ref/client";
+import { NAMESPACE_LABELS, NamespaceLogo } from "@media-ref/ui/components/brand-logos";
 import type { CoverageSegment } from "@media-ref/ui/lib/media";
 import { Image } from "expo-image";
+import Svg, { ClipPath, Defs, G, LinearGradient, Path, Rect, Stop } from "react-native-svg";
 import { SymbolView, type SFSymbol } from "expo-symbols";
-import type { ReactNode } from "react";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
-  DynamicColorIOS,
+  Children,
+  cloneElement,
+  createElement,
+  isValidElement,
+  useEffect,
+  type ComponentType,
+  type ReactNode,
+} from "react";
+import {
   Platform,
   PlatformColor,
   Pressable,
@@ -13,10 +22,18 @@ import {
   Text,
   View,
   type ColorValue,
+  type DimensionValue,
   type TextStyle,
+  type ViewStyle,
 } from "react-native";
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withTiming,
+} from "react-native-reanimated";
 
-// iOS semantic colors follow light/dark by themselves; Android gets fixed dark values.
+// The app is dark-only; iOS semantic colors resolve to their dark values, Android gets the same by hand.
 const ios = Platform.OS === "ios";
 const sys = (name: string, fallback: string): ColorValue => (ios ? PlatformColor(name) : fallback);
 
@@ -25,15 +42,16 @@ export const color = {
   secondary: sys("secondaryLabel", "#ebebf599"),
   tertiary: sys("tertiaryLabel", "#ebebf54d"),
   background: sys("systemBackground", "#000"),
-  card: sys("secondarySystemGroupedBackground", "#1c1c1e"),
+  /** Translucent so cards pick up a tinted page (the detail page); ≈ #1a1a1a on black. */
+  card: "rgba(255,255,255,0.1)",
   fill: sys("tertiarySystemFill", "#7676803d"),
   separator: sys("separator", "#54545899"),
-  /** Website `--primary` (lime-500); darker on light backgrounds where it is text. */
-  tint: ios ? DynamicColorIOS({ light: "#4d7c0f", dark: "#7ccf00" }) : "#7ccf00",
+  /** Website `--primary` (lime-500). The app is dark-only (app.json), so one value is enough. */
+  tint: "#7ccf00",
   primary: "#7ccf00",
   onPrimary: "#35530e",
   pending: "#f5b417",
-  selected: ios ? DynamicColorIOS({ light: "#ffffff", dark: "#636366" }) : "#636366",
+  selected: "#636366",
 };
 
 // iOS text styles (Dynamic Type sizes at the default setting).
@@ -80,7 +98,14 @@ export function Poster({
   return (
     <Image
       source={url}
-      style={{ width: w, height: h, borderRadius: r, backgroundColor: color.fill }}
+      style={{
+        width: w,
+        height: h,
+        borderRadius: r,
+        backgroundColor: color.fill,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: "rgba(255,255,255,0.14)",
+      }}
       contentFit="cover"
       transition={150}
     />
@@ -97,41 +122,39 @@ export const Icon = ({
   c?: ColorValue;
 }) => <SymbolView name={name} size={size} tintColor={c} />;
 
-const BRAND: Partial<Record<Namespace, string>> = {
-  bilibili: "#00aeec",
-  tencent: "#ff7a1a",
-  iqiyi: "#00c43b",
-  youku: "#1f8fff",
-  mgtv: "#ff5f00",
-  tmdb: "#01b4e4",
-  imdb: "#f5c518",
-  douban: "#2e963d",
-  bangumi: "#f09199",
-  tvdb: "#6cd591",
-  trakt: "#ed1c24",
-};
-
 export const label = (ns: Namespace) => NAMESPACE_LABELS[ns];
 
-// shortcut: brand-colored initial instead of the website's SVG logos (DOM-only); port the
-// glyphs with react-native-svg when the logos matter.
-export function Badge({ ns, size = 32 }: { ns: Namespace; size?: number }) {
-  return (
-    <View
-      style={{
-        width: size,
-        height: size,
-        borderRadius: size / 4,
-        backgroundColor: BRAND[ns],
-        alignItems: "center",
-        justifyContent: "center",
-      }}
-    >
-      <Text style={{ color: "#fff", fontWeight: "700", fontSize: size * 0.45 }}>
-        {label(ns).slice(0, 1)}
-      </Text>
-    </View>
+// The website's logos are plain SVG elements; map each DOM tag to its react-native-svg twin so
+// the app draws the very same glyphs.
+const SVG_TAGS: Record<string, ComponentType<any>> = {
+  svg: Svg,
+  path: Path,
+  g: G,
+  defs: Defs,
+  linearGradient: LinearGradient,
+  stop: Stop,
+  clipPath: ClipPath,
+  rect: Rect,
+};
+
+function toNative(node: ReactNode, size: number): ReactNode {
+  if (!isValidElement<Record<string, unknown>>(node)) return node;
+  const { children, className: _c, "aria-label": _a, ...props } = node.props;
+  const kids = Children.map(children as ReactNode, (child) => toNative(child, size));
+  if (typeof node.type !== "string") return cloneElement(node, undefined, kids);
+  const Tag = SVG_TAGS[node.type];
+  if (!Tag) throw new Error(`Unsupported SVG tag in logo: ${node.type}`);
+  return createElement(
+    Tag,
+    node.type === "svg" ? { ...props, width: size, height: size } : props,
+    kids,
   );
+}
+
+/** A platform or catalog logo, the same glyph the website shows. */
+export function Logo({ ns, size = 32 }: { ns: Namespace; size?: number }) {
+  // NamespaceLogo only builds the element tree (one useId call), so it can run inline here.
+  return toNative(NamespaceLogo({ namespace: ns }), size);
 }
 
 /** A season's coverage: lime = confirmed, amber = in review, gray = not on this page. */
@@ -183,7 +206,7 @@ export function Pill({
 }
 
 /** An inset grouped list card; rows are separated by hairlines. */
-export function Card({ children }: { children: ReactNode[] }) {
+export function Card({ children, inset = 60 }: { children: ReactNode[]; inset?: number }) {
   return (
     <View
       style={{
@@ -200,7 +223,7 @@ export function Card({ children }: { children: ReactNode[] }) {
               style={{
                 height: StyleSheet.hairlineWidth,
                 backgroundColor: color.separator,
-                marginLeft: 60,
+                marginLeft: inset,
               }}
             />
           )}
@@ -215,17 +238,20 @@ export function Section({
   title,
   sub,
   action,
+  inset = 20,
 }: {
   title: string;
   sub?: string;
   action?: ReactNode;
+  /** 20 lines up with a grouped Card's content; 16 with a frameless TitleList. */
+  inset?: number;
 }) {
   return (
     <View
       style={{
         flexDirection: "row",
         alignItems: "flex-end",
-        paddingHorizontal: 20,
+        paddingHorizontal: inset,
         paddingTop: 24,
         paddingBottom: 8,
       }}
@@ -251,55 +277,122 @@ export function Message({ text }: { text: string }) {
   );
 }
 
-/** A title in search results and the trending list. */
+/** Loading placeholder: lay out the content's shape with Bone; the whole block pulses. */
+export function Skeleton({ children, style }: { children: ReactNode; style?: ViewStyle }) {
+  const opacity = useSharedValue(1);
+  useEffect(() => {
+    opacity.value = withRepeat(withTiming(0.4, { duration: 800 }), -1, true);
+  }, [opacity]);
+  const pulse = useAnimatedStyle(() => ({ opacity: opacity.value }));
+  return (
+    <Animated.View accessible accessibilityLabel="正在加载" style={[style, pulse]}>
+      {children}
+    </Animated.View>
+  );
+}
+
+export const Bone = ({ w, h, r = 4 }: { w: DimensionValue; h: number; r?: number }) => (
+  <View style={{ width: w, height: h, borderRadius: r, backgroundColor: color.fill }} />
+);
+
+/** Placeholder rows in TitleRow's exact shape. */
+export function TitleRowsSkeleton({ count, style }: { count: number; style?: ViewStyle }) {
+  return (
+    <Skeleton style={style}>
+      {Array.from({ length: count }, (_, i) => (
+        <View key={i} style={TITLE_ROW}>
+          <Bone w={52} h={78} r={8} />
+          <View style={{ flex: 1, gap: 8 }}>
+            <Bone w="55%" h={17} />
+            <Bone w="30%" h={14} />
+            <Bone w={64} h={20} />
+          </View>
+        </View>
+      ))}
+    </Skeleton>
+  );
+}
+
+const TITLE_ROW = {
+  flexDirection: "row",
+  alignItems: "center",
+  gap: 12,
+  paddingHorizontal: 16,
+  paddingVertical: 10,
+} as const;
+
+/** Frameless list of TitleRows; hairlines line up with the row text. */
+export function TitleList({ children }: { children: ReactNode[] }) {
+  return children.map((c, i) => (
+    <View key={i}>
+      {i > 0 && (
+        <View
+          style={{
+            height: StyleSheet.hairlineWidth,
+            backgroundColor: color.separator,
+            marginLeft: 80,
+          }}
+        />
+      )}
+      {c}
+    </View>
+  ));
+}
+
+/** A title in lists: poster, title, year and type, and where it plays (omit `platforms` to hide). */
 export function TitleRow({
   title,
   meta,
   posterUrl,
   platforms,
-  rank,
   onPress,
 }: {
   title: string;
   meta: string;
   posterUrl: string | null;
-  platforms: number;
-  rank?: number;
+  platforms?: readonly string[];
   onPress: () => void;
 }) {
   return (
     <Pressable
       onPress={onPress}
-      style={({ pressed }) => ({
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 12,
-        paddingHorizontal: 16,
-        paddingVertical: 10,
-        opacity: pressed ? 0.6 : 1,
-      })}
+      style={({ pressed }) => [TITLE_ROW, { backgroundColor: pressed ? color.fill : undefined }]}
     >
-      {rank !== undefined && (
-        <T
-          style={{ ...type.title2, width: 22, textAlign: "center" }}
-          c={rank === 1 ? color.tint : color.tertiary}
-        >
-          {rank}
-        </T>
-      )}
-      <Poster url={posterUrl} w={48} h={72} />
-      <View style={{ flex: 1, gap: 2 }}>
-        <T style={type.headline} lines={1}>
-          {title}
-        </T>
-        <T style={type.subhead} c={color.secondary} lines={1}>
-          {meta}
-        </T>
-        <T style={type.footnote} c={platforms ? color.tint : color.secondary}>
-          {platforms ? `${platforms} 个平台可看` : "还没有平台记录"}
-        </T>
+      <Poster url={posterUrl} w={52} h={78} />
+      <View style={{ flex: 1, gap: 6 }}>
+        <View style={{ gap: 1 }}>
+          <T style={type.headline} lines={1}>
+            {title}
+          </T>
+          <T style={type.subhead} c={color.secondary} lines={1}>
+            {meta}
+          </T>
+        </View>
+        {platforms && <PlatformLogos platforms={platforms} size={20} />}
       </View>
-      <Icon name="chevron.right" size={13} />
     </Pressable>
   );
+}
+
+/** The platforms a title plays on, as logos; MediaRef tracks five, so all of them fit. */
+export function PlatformLogos({ platforms, size }: { platforms: readonly string[]; size: number }) {
+  const shown = platforms.filter(isPlatformNamespace);
+  if (shown.length === 0) return null;
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+      {shown.map((ns) => (
+        <Logo key={ns} ns={ns} size={size} />
+      ))}
+    </View>
+  );
+}
+
+/**
+ * Side safe-area insets as padding for a vertical list page: iOS keeps its content clear of the
+ * bars above and below, not of a side inset (iPhone Duo's tab bar and status column, the notch in
+ * landscape).
+ */
+export function useSidePadding() {
+  const { left, right } = useSafeAreaInsets();
+  return { paddingLeft: left, paddingRight: right };
 }
