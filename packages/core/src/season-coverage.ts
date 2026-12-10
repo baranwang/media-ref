@@ -328,6 +328,31 @@ const median = (values: readonly number[]) => {
 /** A platform entry two catalog stories long runs this many times one story's runtime. */
 const TWO_STORY_RUNTIME_RATIO = [1.6, 2.4] as const;
 
+const HAN = /\p{Script=Han}/u;
+
+/** Whether most of the names are written in Han characters; null when there are none. */
+function mostlyHan(han: readonly boolean[]): boolean | null {
+  return han.length ? han.filter(Boolean).length * 2 > han.length : null;
+}
+
+/**
+ * Whether the catalog names no story the platform could label (#383): it lists only placeholders
+ * (第 N 集, Episode N), or names its stories in another script than the platform's labels, as
+ * TMDB's English-only Puppy Dog Pals against Bilibili's Chinese entries. A catalog and platform
+ * naming stories in the same script, or a platform naming none, leave the titles to decide.
+ */
+function storiesUnnamedForPlatform(
+  catalogNames: readonly string[],
+  entryNames: readonly (readonly string[])[],
+): boolean {
+  const catalogHan = mostlyHan(catalogNames.map((name) => HAN.test(name)));
+  if (catalogHan === null) return true;
+  const platformHan = mostlyHan(
+    entryNames.flatMap((names) => (names.length ? [names.some((name) => HAN.test(name))] : [])),
+  );
+  return platformHan !== null && platformHan !== catalogHan;
+}
+
 /**
  * Whether a collection that airs two catalog stories per entry reaches the finale (#383): TMDB
  * counts each 11-minute story of PAW Patrol as an episode, platforms list the 22-minute broadcast,
@@ -336,8 +361,9 @@ const TWO_STORY_RUNTIME_RATIO = [1.6, 2.4] as const;
  * collection but no more than two stories per entry and one over (a double-length special is one
  * episode in both); its last two episodes one broadcast, aired the same day; and where both list
  * lengths, an entry about twice a story long. Then an entry naming either of the last two stories
- * reaches the finale. A catalog naming no story in the platform's language needs both lengths and
- * exactly two stories per entry (one less for a special), so a collection one entry short fails.
+ * reaches the finale. Only a catalog naming no story in the platform's script (placeholders, or
+ * English stories against Chinese labels) may go without one: it needs both lengths and exactly
+ * two stories per entry (one less for a special), so a collection one entry short fails.
  * An entry naming only the penultimate story must itself run about two stories where both lengths
  * are known: a closing entry of that story alone leaves the finale out. A name one character off
  * counts only when it is no nearer another catalog story.
@@ -389,9 +415,12 @@ function twoStoryFinale(
     )
   )
     return true;
-  // No story named in the platform's language: the counts and lengths alone.
-  const unnamed = storyTitles.every((name) => name === null || !/\p{Script=Han}/u.test(name));
-  return unnamed && ratio !== null && (count === 2 * n || count === 2 * n - 1);
+  // Titles the platform could not use: the counts and lengths alone.
+  return (
+    storiesUnnamedForPlatform(catalogNames, entries.map(storyNames)) &&
+    ratio !== null &&
+    (count === 2 * n || count === 2 * n - 1)
+  );
 }
 
 function matchesSeasonEpisodes(

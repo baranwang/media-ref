@@ -2122,6 +2122,42 @@ describe("season coverage of two catalog stories per platform entry (#383)", () 
       "season_finale_unverified",
     );
   });
+
+  test("a catalog and platform both naming stories in English must name the closing pair", () => {
+    const english = sixStories([
+      "Pups Save a Kitten",
+      "Pups Save a Train",
+      "Pups Save a Balloon",
+      "Pups Save a Whale",
+      "Pups Save a Baby Hippo",
+      "The Missing Pinata",
+    ]);
+    const entries = (last: string) =>
+      entriesOf([
+        ["Pups Save a Kitten", 1440],
+        ["Pups Save a Balloon", 1440],
+        [last, 1440],
+      ]);
+    // Same-day pair, three 24-minute entries, but the last names only an earlier story.
+    expect(coverage("57532", 4, 2018, english, entries("Pups Save a Train"))).toBe(
+      "season_finale_unverified",
+    );
+    expect(coverage("57532", 4, 2018, english, entries("Pups Save a Baby Hippo"))).toBeNull();
+    // The English catalog against Chinese labels still goes by count and length.
+    expect(
+      coverage(
+        "57532",
+        4,
+        2018,
+        english,
+        entriesOf([
+          ["汪汪队 第1集", 1440],
+          ["汪汪队 第2集", 1440],
+          ["狗狗拯救河马宝宝", 1440],
+        ]),
+      ),
+    ).toBeNull();
+  });
 });
 
 // #385: TMDB lists 爸爸去哪儿 (tmdb:tv:67559) S6 as 先导片, 第1集–第8集, 第9集上, 第9集下, 特别版上 and
