@@ -16,8 +16,12 @@ const BROADCAST_LABEL_PATTERN =
 const EXTRA_PREFIX_PATTERN =
   /纯享|加更|加长|福利|训练|纪录|沉浸|悄悄话|陪看|夜聊|惩罚|花絮|彩蛋|幕后|直拍|抢先|超前|精编|看点|reaction/iu;
 
+/**
+ * A label opening with an extra's name. The name may be split in halves (TMDB's 「特别版上」「特别版下」
+ * close 爸爸去哪儿 S6, which Mango TV drops from 一起出发吧 as an extra; #385).
+ */
 const VARIETY_EXTRA_MARKER_PATTERN =
-  /^(?:第\s*\d+\s*[期集]\s*[上中下]?\s*[:：\s]*)?(?:(?:先导片?|纯享版?|加更[版篇]?|加长版|福利篇|陪看|预告片?|花絮|彩蛋|幕后|直拍|抢先版|超前版|精编版|特辑|特别篇|番外篇?|衍生篇)(?=$|[\s:：（(\d])|(?:reaction|prologue|special|bonus|extra|recap)(?:\s+(?:episode|clip))?(?=$|\s*[:(-]))/iu;
+  /^(?:第\s*\d+\s*[期集]\s*[上中下]?\s*[:：\s]*)?(?:(?:先导片?|纯享版?|加更[版篇]?|加长版|福利篇|陪看|预告片?|花絮|彩蛋|幕后|直拍|抢先版|超前版|精编版|特辑|特别[篇版]|番外篇?|衍生篇)[上中下]?(?=$|[\s:：（(\d])|(?:reaction|prologue|special|bonus|extra|recap)(?:\s+(?:episode|clip))?(?=$|\s*[:(-]))/iu;
 
 /** A collection is broadcast-structured when at least this many episodes carry such a label. */
 const MIN_BROADCAST_LABELS = 2;
