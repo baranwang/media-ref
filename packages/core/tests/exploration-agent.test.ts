@@ -1968,6 +1968,112 @@ describe("season coverage of two catalog stories per platform entry (#383)", () 
     );
   });
 
+  // Six 12-minute stories, two a week; the closing pair E5–E6 aired the same day.
+  const sixStories = (titles: readonly string[]): SeasonEpisode[] =>
+    titles.map((title, i) => ({
+      episode: i + 1,
+      title,
+      runtimeMinutes: 12,
+      airDate: ["2018-01-05", "2018-01-12", "2018-01-19"][Math.floor(i / 2)]!,
+    }));
+  const entriesOf = (entries: readonly (readonly [string, number])[]): CollectionInfo => ({
+    ...collectionOf("iqiyi", "1", "汪汪队立大功", [], 0),
+    featureEpisodeCount: entries.length,
+    featureEpisodes: entries.map(([title, durationSeconds], i) => ({
+      index: i + 1,
+      title,
+      durationSeconds,
+      airDate: "2018-06-01",
+    })),
+  });
+
+  test("a closing entry naming the penultimate story must itself run two stories", () => {
+    const season = sixStories([
+      "狗狗拯救小猫咪",
+      "狗狗拯救小火车",
+      "狗狗拯救热气球",
+      "狗狗拯救大鲸鱼",
+      "狗狗拯救韩丁那宝宝",
+      "失踪的皮纳塔",
+    ]);
+    const closingAt = (seconds: number, label = "狗狗拯救韩丁纳宝宝") =>
+      coverage(
+        "57532",
+        4,
+        2018,
+        season,
+        entriesOf([
+          ["狗狗拯救小猫咪", 1440],
+          ["狗狗拯救热气球", 1440],
+          [label, seconds],
+        ]),
+      );
+    // 24 / 24 / 12 minutes: the median passes, but the last entry holds E5 alone.
+    expect(closingAt(720)).toBe("season_finale_unverified");
+    expect(closingAt(720, "狗狗拯救韩丁那宝宝")).toBe("season_finale_unverified");
+    expect(closingAt(1440)).toBeNull();
+    // A length the platform does not list falls back to the median and the same-day pair.
+    expect(closingAt(0)).toBeNull();
+    // An entry naming the finale itself needs no length of its own.
+    expect(closingAt(720, "失踪的皮纳塔")).toBeNull();
+  });
+
+  test("a one-character match to the finale must not name another story", () => {
+    const entries = entriesOf([
+      ["狗狗拯救小猫咪", 1440],
+      ["狗狗拯救恐龙上篇", 1440],
+      ["狗狗拯救热气球", 1440],
+    ]);
+    const closingTitles = ["狗狗拯救小猫咪", "狗狗拯救小火车", "狗狗拯救大鲸鱼", "狗狗拯救热气球"];
+    // The catalog's own 上篇 is the entry's story, not a typo for the finale 下篇.
+    const withUpper = sixStories([
+      "狗狗拯救小猫咪",
+      "狗狗拯救小火车",
+      "狗狗拯救恐龙上篇",
+      "狗狗拯救热气球",
+      "狗狗拯救大鲸鱼",
+      "狗狗拯救恐龙下篇",
+    ]);
+    expect(coverage("57532", 4, 2018, withUpper, entries)).toBe("season_finale_unverified");
+    // 上 / 下 tells parts apart even where the catalog names no 上篇.
+    const withoutUpper = sixStories([...closingTitles, "狗狗拯救小海龟", "狗狗拯救恐龙下篇"]);
+    expect(coverage("57532", 4, 2018, withoutUpper, entries)).toBe("season_finale_unverified");
+    // A label that is another catalog story, one character off the finale: that story, no typo.
+    const nearBoth = sixStories([
+      ...closingTitles.slice(0, 2),
+      "狗狗拯救小恐龙",
+      ...closingTitles.slice(2, 4),
+      "狗狗拯救大恐龙",
+    ]);
+    expect(
+      coverage(
+        "57532",
+        4,
+        2018,
+        nearBoth,
+        entriesOf([
+          ["狗狗拯救小猫咪", 1440],
+          ["狗狗拯救大鲸鱼", 1440],
+          ["狗狗拯救小恐龙", 1440],
+        ]),
+      ),
+    ).toBe("season_finale_unverified");
+    // A true one-character typo still names it.
+    expect(
+      coverage(
+        "57532",
+        4,
+        2018,
+        withoutUpper,
+        entriesOf([
+          ["狗狗拯救小猫咪", 1440],
+          ["狗狗拯救大鲸鱼", 1440],
+          ["狗狗拯救恐龍下篇", 1440],
+        ]),
+      ),
+    ).toBeNull();
+  });
+
   // Puppy Dog Pals S3: 50 episodes TMDB names only in English, E49 ARF's Robot Wish and E50 Missing
   // Mission Collar both aired 2020-10-15; Bilibili ss97394 (汪汪一对宝 第三季) lists 25 entries of about
   // 23 minutes, the last 「机器人兄弟」.

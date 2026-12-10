@@ -303,13 +303,21 @@ function catalogInstallment(title: string, platformLabelled: boolean) {
     : null;
 }
 
-/** Whether two story names differ in at most one character, as 韩丁纳 / 韩丁那 do (#383). */
+/** Characters that tell apart stories otherwise named alike: 上篇 / 下篇, 前篇 / 后篇, (1) / (2). */
+const STORY_DISTINGUISHER = /[上中下前后\p{N}一二三四五六七八九十百零〇两]/u;
+
+/**
+ * Whether two story names differ in at most one character, as 韩丁纳 / 韩丁那 do (#383). A character
+ * that tells stories apart (上 / 下, 前 / 后, a number) is never a typo: 「狗狗拯救恐龙上篇」 is not
+ * 「狗狗拯救恐龙下篇」.
+ */
 function nearlySameStory(a: string, b: string): boolean {
   if (a === b) return true;
   const x = Array.from(a);
   const y = Array.from(b);
   if (x.length !== y.length || x.length < 6) return false;
-  return x.filter((c, i) => c !== y[i]).length <= 1;
+  const differing = x.flatMap((c, i) => (c === y[i] ? [] : [c, y[i]!]));
+  return differing.length <= 2 && !differing.some((c) => STORY_DISTINGUISHER.test(c));
 }
 
 const median = (values: readonly number[]) => {
@@ -330,11 +338,14 @@ const TWO_STORY_RUNTIME_RATIO = [1.6, 2.4] as const;
  * lengths, an entry about twice a story long. Then an entry naming either of the last two stories
  * reaches the finale. A catalog naming no story in the platform's language needs both lengths and
  * exactly two stories per entry (one less for a special), so a collection one entry short fails.
+ * An entry naming only the penultimate story must itself run about two stories where both lengths
+ * are known: a closing entry of that story alone leaves the finale out. A name one character off
+ * counts only when it is no nearer another catalog story.
  */
 function twoStoryFinale(
   regular: readonly SeasonEpisode[],
   entries: readonly FeatureEpisode[],
-  platformNames: ReadonlySet<string>,
+  storyNames: (entry: FeatureEpisode) => readonly string[],
   collectionTitle: string,
 ): boolean {
   const finale = regular.at(-1);
@@ -350,16 +361,36 @@ function twoStoryFinale(
   const day = (ep: SeasonEpisode) => ep.airDate?.slice(0, 10) ?? null;
   const pairDated = day(penultimate) !== null && day(finale) !== null;
   if (pairDated ? day(penultimate) !== day(finale) : ratio === null) return false;
-  const names = regular.map((ep) => subtitle(ep.title ?? "", collectionTitle));
+  const storyTitles = regular.map((ep) => subtitle(ep.title ?? "", collectionTitle));
   const ownName = (i: number) => {
-    const name = names.at(i);
-    return name && names.filter((other) => other === name).length === 1 ? name : null;
+    const name = storyTitles.at(i);
+    return name && storyTitles.filter((other) => other === name).length === 1 ? name : null;
   };
-  const closing = [ownName(-2), ownName(-1)].filter((name): name is string => name !== null);
-  if (closing.some((name) => [...platformNames].some((label) => nearlySameStory(name, label))))
+  // A label one character off one closing story names it only when no other catalog story is as
+  // near: 「…上篇」 against a finale 「…下篇」 is the other story, not a typo.
+  const catalogNames = storyTitles.filter((name): name is string => name !== null);
+  const isNamed = (label: string, name: string) =>
+    label === name ||
+    (nearlySameStory(name, label) &&
+      !catalogNames.some((other) => other !== name && nearlySameStory(other, label)));
+  // Lengths where both are known: an entry naming the penultimate story alone must run two.
+  const twoStoriesLong = (ep: FeatureEpisode) => {
+    if (!story || !ep.durationSeconds) return true;
+    const own = ep.durationSeconds / 60 / story;
+    return own >= TWO_STORY_RUNTIME_RATIO[0] && own <= TWO_STORY_RUNTIME_RATIO[1];
+  };
+  const penultimateName = ownName(-2);
+  const finaleName = ownName(-1);
+  const naming = (name: string | null, ep: FeatureEpisode) =>
+    name !== null && storyNames(ep).some((label) => isNamed(label, name));
+  if (
+    entries.some(
+      (ep) => naming(finaleName, ep) || (naming(penultimateName, ep) && twoStoriesLong(ep)),
+    )
+  )
     return true;
   // No story named in the platform's language: the counts and lengths alone.
-  const unnamed = names.every((name) => name === null || !/\p{Script=Han}/u.test(name));
+  const unnamed = storyTitles.every((name) => name === null || !/\p{Script=Han}/u.test(name));
   return unnamed && ratio !== null && (count === 2 * n || count === 2 * n - 1);
 }
 
@@ -402,25 +433,27 @@ function matchesSeasonEpisodes(
       }
     }
   }
-  const titles = new Set(
-    [...platformTitles]
+  const workNames = new Set(
+    [
+      catalog.title,
+      catalog.originalTitle,
+      ...(catalog.aliases ?? []),
+      info.title,
+      info.originalTitle,
+      ...(info.aliases ?? []),
+    ].flatMap((name) => (name ? [subtitle(name, "")] : [])),
+  );
+  /** The story names a platform label gives: itself and, joining several, each one. */
+  const storyNames = (labels: readonly (string | undefined)[]) =>
+    labels
       .flatMap((label) => {
-        const stories = label.split(STORY_SEPARATOR);
-        return [label, ...(stories.length > 1 ? stories : [])];
+        if (!label) return [];
+        const stories = label.trim().split(STORY_SEPARATOR);
+        return [label.trim(), ...(stories.length > 1 ? stories : [])];
       })
       .map((label) => subtitle(label, info.title))
-      .filter(Boolean),
-  );
-  for (const name of [
-    catalog.title,
-    catalog.originalTitle,
-    ...(catalog.aliases ?? []),
-    info.title,
-    info.originalTitle,
-    ...(info.aliases ?? []),
-  ]) {
-    if (name) titles.delete(subtitle(name, ""));
-  }
+      .filter((name): name is string => !!name && !workNames.has(name));
+  const titles = new Set(storyNames([...platformTitles]));
   const platformLabelled = labeledEpisodes.size >= 2;
   const catalogTitles = new Map<string, number | null>();
   const prefixInstallments = new Set<string>();
@@ -475,7 +508,7 @@ function matchesSeasonEpisodes(
     twoStoryFinale(
       regular,
       featureEpisodes.filter((ep) => !isVarietyExtraEpisode(ep)),
-      new Set([...titles].filter((title): title is string => title !== null)),
+      (ep) => storyNames([ep.title, ep.longTitle]),
       info.title,
     );
   return {
