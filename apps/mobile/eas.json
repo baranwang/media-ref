@@ -1,0 +1,18 @@
+{
+  "cli": {
+    "appVersionSource": "remote"
+  },
+  "build": {
+    "production": {
+      "autoIncrement": true,
+      "bun": "1.4.5"
+    }
+  },
+  "submit": {
+    "production": {
+      "ios": {
+        "ascAppId": "6844649150"
+      }
+    }
+  }
+}

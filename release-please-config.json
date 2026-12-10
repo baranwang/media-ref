@@ -6,6 +6,10 @@
     "packages/client": {
       "component": "client",
       "exclude-paths": ["packages/client/src/gen/mediaref/internal"]
+    },
+    "apps/mobile": {
+      "component": "mobile",
+      "extra-files": [{ "type": "json", "path": "app.json", "jsonpath": "$.expo.version" }]
     }
   }
 }

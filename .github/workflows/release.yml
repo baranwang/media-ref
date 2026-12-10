@@ -1,5 +1,7 @@
-# release-please keeps a release PR open from conventional commits under packages/client;
-# merging it tags client-vX.Y.Z, cuts a GitHub release, and publishes @media-ref/client to npm.
+# release-please keeps a release PR open from conventional commits under packages/client and apps/mobile.
+# Merging it tags client-vX.Y.Z and publishes @media-ref/client to npm, and/or bumps expo.version and
+# tags mobile-vX.Y.Z; that push touches apps/mobile, so apps/mobile/.eas/workflows/testflight.yml
+# builds and submits the new version on Expo.
 name: release
 
 on:

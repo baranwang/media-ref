@@ -1,0 +1,31 @@
+# Every push to main that can change the iOS app builds it and submits it to App Store Connect, where
+# it lands in TestFlight. Runs on Expo through its GitHub app, so no Expo token lives in GitHub.
+# EAS owns the build number (eas.json autoIncrement); release-please owns expo.version, so merging the
+# mobile release PR ships the new version through this same workflow.
+# Rebuild the current version by hand with `eas workflow:run .eas/workflows/testflight.yml`.
+name: TestFlight
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/mobile/**
+      - packages/client/**
+      - packages/ui/**
+      - proto/**
+      - bun.lock
+  workflow_dispatch: {}
+
+jobs:
+  build_ios:
+    name: Build iOS
+    type: build
+    params:
+      platform: ios
+      profile: production
+  submit_ios:
+    name: Submit to App Store Connect
+    needs: [build_ios]
+    type: submit
+    params:
+      build_id: ${{ needs.build_ios.outputs.build_id }}
