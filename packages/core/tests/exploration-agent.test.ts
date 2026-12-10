@@ -2212,6 +2212,22 @@ describe("season coverage of two catalog stories per platform entry (#383)", () 
         ]),
       ),
     ).toBeNull();
+    // English titles beside Chinese long titles can be compared: no closing story, no finale.
+    const bilingual = entriesOf([
+      ["Pups Save a Kitten", 1440],
+      ["Pups Save a Balloon", 1440],
+      ["Pups Save a Train", 1440],
+    ]);
+    const translated = ["狗狗拯救小猫咪", "狗狗拯救热气球", "狗狗拯救小火车"];
+    expect(
+      coverage("57532", 4, 2018, english, {
+        ...bilingual,
+        featureEpisodes: bilingual.featureEpisodes!.map((ep, i) => ({
+          ...ep,
+          longTitle: translated[i],
+        })),
+      }),
+    ).toBe("season_finale_unverified");
   });
 
   test("a match by count and length needs a closing entry running the stories left", () => {

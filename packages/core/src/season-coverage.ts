@@ -347,6 +347,11 @@ function storiesUnnamedForPlatform(
 ): boolean {
   const catalogHan = mostlyHan(catalogNames.map((name) => HAN.test(name)));
   if (catalogHan === null) return true;
+  // Any label in the catalog's own script (an English title beside a Chinese longTitle) can be
+  // compared: titles, not counts, must then find the finale.
+  const sameScript = (name: string) =>
+    catalogHan ? HAN.test(name) : !HAN.test(name) && /\p{L}/u.test(name);
+  if (entryNames.some((names) => names.some(sameScript))) return false;
   const platformHan = mostlyHan(
     entryNames.flatMap((names) => (names.length ? [names.some((name) => HAN.test(name))] : [])),
   );
