@@ -3,7 +3,15 @@ import { Image } from "expo-image";
 import { Link, Stack, useLocalSearchParams } from "expo-router";
 import { useEffect, useState } from "react";
 import { getColors } from "react-native-image-colors";
-import { Linking, Pressable, RefreshControl, ScrollView, Share, View } from "react-native";
+import {
+  ActivityIndicator,
+  Linking,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  Share,
+  View,
+} from "react-native";
 import Animated, {
   interpolate,
   interpolateColor,
@@ -233,9 +241,9 @@ function DetailBody({
       contentInsetAdjustmentBehavior="never"
       // The hero opts out of automatic insets, so leave room for the floating tab bar by hand.
       contentContainerStyle={{ paddingBottom: insets.bottom + TAB_BAR + 24 }}
-      // White: it spins over the backdrop.
+      // The stretching hero covers the native spinner, so it stays clear and the hero shows its own.
       refreshControl={
-        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#fff" />
+        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="transparent" />
       }
     >
       {/* Shares the website's page for this title, which anyone can open without the app. */}
@@ -268,6 +276,13 @@ function DetailBody({
             style={[FILL, { experimental_backgroundImage: heroFade(tint) }, tintedStyle]}
           />
         </Animated.View>
+        {refreshing && (
+          // Where the native spinner would show if the hero did not cover it.
+          <ActivityIndicator
+            color="#fff"
+            style={{ position: "absolute", top: insets.top + 12, alignSelf: "center" }}
+          />
+        )}
         <View style={[side, { padding: 20, gap: 2 }]}>
           <T style={type.footnote} c="rgba(255,255,255,0.7)">
             {meta}
