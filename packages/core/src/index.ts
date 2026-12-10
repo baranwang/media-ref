@@ -328,6 +328,7 @@ export {
   planCatalogSeasonMove,
   type CatalogSeasonRecheckJobOptions,
   type RecordedCatalogEntry,
+  type RecordedEntryMediaTmdb,
 } from "./catalog-season-recheck.ts";
 export {
   approveChangeRequest,
@@ -413,6 +414,7 @@ export {
   placeCatalogEntryInEpisodeGap,
   placeCatalogEntrySeason,
   placeCatalogEntrySeasonWithTmdb,
+  placeOwnCatalogEntryOnTmdbSeries,
   placeTargetCatalogEntryOnTmdb,
   rebaseCatalogEntrySegments,
   boundedTargetCatalogEntryEnd,

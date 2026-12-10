@@ -37,6 +37,34 @@ const DOUBAN: Record<string, { title: string; year: string; episodes: number }> 
   "90000001": { title: "同名剧 第二季", year: "2010", episodes: 10 },
   // An animated 「第二季」 of the live-action show's S2 year, with another count.
   "90000002": { title: "真人剧 第二季", year: "2019", episodes: 12 },
+  // #386: 干杯酒吧 第九季 (Cheers S9), 26 集 on Douban, 25 in TMDB S9; its 第一季.
+  "20444509": { title: "干杯酒吧 第九季", year: "1990", episodes: 26 },
+  "1957976": { title: "干杯酒吧 第一季", year: "1982", episodes: 22 },
+  // #386: 魔鬼的计谋：死亡重启 (데블스 플랜: 데드 어게인), TMDB S3; the first season's entry.
+  "37662385": { title: "魔鬼的计谋：死亡重启", year: "2026", episodes: 14 },
+  "36151602": { title: "魔鬼的计谋", year: "2023", episodes: 12 },
+  // A namesake on a series of other years and counts, and a 「第九季」 two episodes off.
+  "90000004": { title: "同名综艺：新篇", year: "2019", episodes: 10 },
+  "90000005": { title: "同名综艺 第二季", year: "2025", episodes: 14 },
+};
+
+/** TMDB series by ID, with their season names (#347). */
+const TMDB_SERIES: Record<string, { name: string; seasons: (Season & { name: string })[] }> = {
+  "214582": {
+    name: "데블스 플랜",
+    seasons: [
+      { season: 1, episodeCount: 12, airYear: 2023, name: "시즌 1" },
+      { season: 2, episodeCount: 12, airYear: 2025, name: "시즌 2" },
+      { season: 3, episodeCount: 14, airYear: 2026, name: "데드 어게인" },
+    ],
+  },
+  "999001": {
+    name: "同名综艺",
+    seasons: [
+      { season: 1, episodeCount: 12, airYear: 2023, name: "第 1 季" },
+      { season: 2, episodeCount: 12, airYear: 2025, name: "第 2 季" },
+    ],
+  },
 };
 
 let doubanDown = false;
@@ -67,6 +95,23 @@ function httpStub(request: ExternalHttpRequest): ExternalHttpResponse {
         episodes_count: entry.episodes,
       });
     }
+  }
+  const tmdbId = url.hostname === "api.themoviedb.org" && /\/tv\/(\d+)$/.exec(url.pathname)?.[1];
+  const series = tmdbId ? TMDB_SERIES[tmdbId] : undefined;
+  if (series) {
+    return jsonResponse(request.url, {
+      id: Number(tmdbId),
+      name: series.name,
+      original_name: series.name,
+      first_air_date: `${series.seasons[0]!.airYear}-01-01`,
+      seasons: series.seasons.map((s) => ({
+        season_number: s.season,
+        episode_count: s.episodeCount,
+        air_date: `${s.airYear}-01-01`,
+        name: s.name,
+      })),
+      external_ids: {},
+    });
   }
   throw new Error(`Unexpected request: ${request.namespace} ${request.url}`);
 }
@@ -119,9 +164,16 @@ async function addDouban(
   db: Db,
   mediaId: string,
   nativeId: string,
-  segment: { season: number; episodeEnd: number | null; baseline: BaselineSourceRow },
+  segment: {
+    season: number;
+    episodeEnd: number | null;
+    baseline: BaselineSourceRow;
+    /** The segment's first episode, and its position in the entry; 1 by default. */
+    episodeStart?: number;
+  },
   options: { locked?: boolean } = {},
 ) {
+  const episodeStart = segment.episodeStart ?? 1;
   const row = await db
     .insertInto("associations")
     .values({
@@ -135,9 +187,9 @@ async function addDouban(
     .executeTakeFirstOrThrow();
   const stored = {
     season: segment.season,
-    episodeStart: 1,
+    episodeStart,
     episodeEnd: segment.episodeEnd,
-    targetEpisodeStart: 1,
+    targetEpisodeStart: episodeStart,
     baseline: segment.baseline,
     nonLinear: false,
     needsReview: false,
@@ -147,9 +199,9 @@ async function addDouban(
     .values({
       association_id: row.id,
       season: segment.season,
-      episode_start: 1,
+      episode_start: episodeStart,
       episode_end: segment.episodeEnd,
-      target_episode_start: 1,
+      target_episode_start: episodeStart,
       baseline: segment.baseline,
     })
     .execute();
@@ -701,6 +753,294 @@ describe("re-check of catalog entries recorded on the wrong season (#309)", () =
     expect(job).toMatchObject({
       status: "completed",
       result: { outcome: "kept", reason: "MEDIA_CHANGED" },
+    });
+  });
+});
+
+// #386: the series' media is itself a later season's Douban entry. It holds the whole series' TMDB
+// ID and lists TMDB's seasons, but its own entry stays `S1 / douban`, its own baseline, and the
+// series' season-1 entry can't merge in beside it.
+const CHEERS_SEASONS: Season[] = [
+  { season: 1, episodeCount: 22, airYear: 1982 },
+  { season: 2, episodeCount: 22, airYear: 1983 },
+  { season: 3, episodeCount: 25, airYear: 1984 },
+  { season: 4, episodeCount: 26, airYear: 1985 },
+  { season: 5, episodeCount: 26, airYear: 1986 },
+  { season: 6, episodeCount: 25, airYear: 1987 },
+  { season: 7, episodeCount: 22, airYear: 1988 },
+  { season: 8, episodeCount: 26, airYear: 1989 },
+  { season: 9, episodeCount: 25, airYear: 1990 },
+  { season: 10, episodeCount: 26, airYear: 1991 },
+  { season: 11, episodeCount: 28, airYear: 1992 },
+];
+const DEVILS_PLAN_SEASONS: Season[] = [
+  { season: 1, episodeCount: 12, airYear: 2023 },
+  { season: 2, episodeCount: 12, airYear: 2025 },
+  { season: 3, episodeCount: 14, airYear: 2026 },
+];
+
+describe("a later season's entry on its own series' season 1 (#386)", () => {
+  const handles: TestDbHandle[] = [];
+  afterEach(async () => {
+    for (const handle of handles.splice(0)) await handle.cleanup();
+  });
+
+  test("moves to the season it is, and the series' first season then merges in; namesakes stay", async () => {
+    const testDb = await createTestDb();
+    handles.push(testDb);
+    const db = testDb.writeDb;
+    doubanDown = false;
+    const now = new Date("2026-12-10T12:41:00.000Z");
+
+    // 1cf8485b: built from 「干杯酒吧 第九季」, then given tv:141 and TMDB's seasons.
+    const cheers = await addMedia(db, {
+      title: "干杯酒吧",
+      year: 1990,
+      baseline: "douban",
+      seasons: CHEERS_SEASONS,
+    });
+    await addTmdbId(db, cheers, "tv:141");
+    const cheersNine = await addDouban(db, cheers, "20444509", {
+      season: 1,
+      episodeEnd: 26,
+      baseline: "douban",
+    });
+    // 2bd4a982: 「干杯酒吧 第一季」 on its own.
+    const cheersOrphan = await addMedia(db, {
+      title: "干杯酒吧 第一季",
+      year: 1982,
+      baseline: "douban",
+      seasons: [{ season: 1, episodeCount: 22, airYear: 1982 }],
+    });
+    const cheersOne = await addDouban(db, cheersOrphan, "1957976", {
+      season: 1,
+      episodeEnd: 22,
+      baseline: "douban",
+    });
+    // 9d51cb48: built from 「魔鬼的计谋：死亡重启」, then given tv:214582.
+    const devils = await addMedia(db, {
+      title: "魔鬼的计谋",
+      year: 2026,
+      baseline: "douban",
+      seasons: DEVILS_PLAN_SEASONS,
+    });
+    await addTmdbId(db, devils, "tv:214582");
+    const devilsThree = await addDouban(db, devils, "37662385", {
+      season: 1,
+      episodeEnd: 14,
+      baseline: "douban",
+    });
+    // afd7508e: 「魔鬼的计谋」's first season on its own.
+    const devilsOrphan = await addMedia(db, {
+      title: "魔鬼的计谋",
+      year: 2023,
+      baseline: "douban",
+      seasons: [{ season: 1, episodeCount: 12, airYear: 2023 }],
+    });
+    const devilsOne = await addDouban(db, devilsOrphan, "36151602", {
+      season: 1,
+      episodeEnd: 12,
+      baseline: "douban",
+    });
+    // A namesake of other years and counts, and a 「第二季」 of the right year two episodes off.
+    const namesake = await addMedia(db, {
+      title: "同名综艺",
+      year: 2023,
+      baseline: "douban",
+      seasons: TMDB_SERIES["999001"]!.seasons.map(({ season, episodeCount, airYear }) => ({
+        season,
+        episodeCount,
+        airYear,
+      })),
+    });
+    await addTmdbId(db, namesake, "tv:999001");
+    const otherShow = await addDouban(db, namesake, "90000004", {
+      season: 1,
+      episodeEnd: 10,
+      baseline: "douban",
+    });
+    const offByTwo = await addDouban(db, namesake, "90000005", {
+      season: 1,
+      episodeEnd: 14,
+      baseline: "douban",
+    });
+
+    const merge = (source: string, target: string) =>
+      verifyAndAutoMergeDuplicateMedia(db, {
+        mediaIdA: source,
+        mediaIdB: target,
+        actorUserId: null,
+        reason: "test_386",
+      });
+    // Before: the later season's entry claims season 1 in the series' own baseline.
+    expect(await merge(cheersOrphan, cheers)).toMatchObject({
+      merged: false,
+      blockReason: "conflicting_catalog_association:douban",
+    });
+    expect(await merge(devilsOrphan, devils)).toMatchObject({
+      merged: false,
+      blockReason: "conflicting_catalog_association:douban",
+    });
+
+    const emitted: JobQueueMessage[] = [];
+    const worker = createBackgroundWorker({
+      db,
+      outbound: createFakeOutboundClient({ fetchExternal: httpStub }),
+      queue: {
+        async send(message) {
+          emitted.push(message);
+        },
+      },
+      config: {
+        enableDailyTmdbSync: false,
+        enableExplorationScheduling: false,
+        defaultRetryDelayMs: 0,
+      },
+      now: () => now,
+    });
+    await worker.scheduled(scheduledAt(now));
+    const checks = emitted.splice(0).filter((m) => m.jobType === CATALOG_SEASON_RECHECK_JOB_TYPE);
+    expect(
+      checks.map((m) => (m.payload as { associationId: string }).associationId).sort(),
+    ).toEqual([cheersNine, devilsThree, otherShow, offByTwo].sort());
+    await worker.queue(queueBatch(checks, now));
+
+    // TMDB lists 25 episodes in S9: positions kept, the 26th past its count, flagged.
+    expect(await segmentsOf(db, cheersNine)).toEqual([
+      {
+        season: 9,
+        episode_start: 1,
+        episode_end: 26,
+        baseline: "douban",
+        non_linear: false,
+        needs_review: true,
+      },
+    ]);
+    expect(await segmentsOf(db, devilsThree)).toEqual([
+      {
+        season: 3,
+        episode_start: 1,
+        episode_end: 14,
+        baseline: "douban",
+        non_linear: false,
+        needs_review: false,
+      },
+    ]);
+    expect(await segmentsOf(db, otherShow)).toMatchObject([{ season: 1, baseline: "douban" }]);
+    expect(await segmentsOf(db, offByTwo)).toMatchObject([{ season: 1, baseline: "douban" }]);
+
+    const results = await db
+      .selectFrom("background_jobs")
+      .select(["payload", "status", "result"])
+      .where("job_type", "=", CATALOG_SEASON_RECHECK_JOB_TYPE)
+      .execute();
+    const resultOf = (id: string) =>
+      results.find((r) => (r.payload as { associationId: string }).associationId === id);
+    expect(resultOf(cheersNine)).toMatchObject({
+      status: "completed",
+      result: {
+        outcome: "moved",
+        rulesVersion: 2,
+        placed: { season: 9, rule: "one_episode_fewer" },
+        mediaTmdbId: "tv:141",
+      },
+    });
+    expect(resultOf(devilsThree)).toMatchObject({
+      status: "completed",
+      result: {
+        outcome: "moved",
+        placed: { season: 3, rule: "same_year_and_count" },
+        mediaTmdbId: "tv:214582",
+      },
+    });
+    expect(resultOf(otherShow)).toMatchObject({
+      status: "completed",
+      result: { outcome: "kept", reason: "no_single_season" },
+    });
+    expect(resultOf(offByTwo)).toMatchObject({
+      status: "completed",
+      result: { outcome: "kept", reason: "no_single_season" },
+    });
+
+    // The first seasons now merge in, onto S1.
+    expect(await merge(cheersOrphan, cheers)).toMatchObject({
+      merged: true,
+      targetMediaId: cheers,
+    });
+    expect(await segmentsOf(db, cheersOne)).toMatchObject([
+      { season: 1, episode_start: 1, episode_end: 22, baseline: "douban" },
+    ]);
+    expect(await merge(devilsOrphan, devils)).toMatchObject({
+      merged: true,
+      targetMediaId: devils,
+    });
+    expect(await segmentsOf(db, devilsOne)).toMatchObject([
+      { season: 1, episode_start: 1, episode_end: 12, baseline: "douban" },
+    ]);
+  });
+  test("a part of an entry one episode longer than its season stays flagged for review", async () => {
+    const testDb = await createTestDb();
+    handles.push(testDb);
+    const db = testDb.writeDb;
+    doubanDown = false;
+    const now = new Date("2026-12-10T12:41:00.000Z");
+
+    const cheers = await addMedia(db, {
+      title: "干杯酒吧",
+      year: 1990,
+      baseline: "douban",
+      seasons: CHEERS_SEASONS,
+    });
+    await addTmdbId(db, cheers, "tv:141");
+    // E10–20 of the 26 集 entry: within S9's 25, but which of its episodes TMDB lacks is unknown.
+    const part = await addDouban(db, cheers, "20444509", {
+      season: 1,
+      episodeStart: 10,
+      episodeEnd: 20,
+      baseline: "douban",
+    });
+
+    const emitted: JobQueueMessage[] = [];
+    const worker = createBackgroundWorker({
+      db,
+      outbound: createFakeOutboundClient({ fetchExternal: httpStub }),
+      queue: {
+        async send(message) {
+          emitted.push(message);
+        },
+      },
+      config: {
+        enableDailyTmdbSync: false,
+        enableExplorationScheduling: false,
+        defaultRetryDelayMs: 0,
+      },
+      now: () => now,
+    });
+    await worker.scheduled(scheduledAt(now));
+    const checks = emitted.splice(0).filter((m) => m.jobType === CATALOG_SEASON_RECHECK_JOB_TYPE);
+    expect(checks.map((m) => (m.payload as { associationId: string }).associationId)).toEqual([
+      part,
+    ]);
+    await worker.queue(queueBatch(checks, now));
+
+    expect(await segmentsOf(db, part)).toEqual([
+      {
+        season: 9,
+        episode_start: 10,
+        episode_end: 20,
+        baseline: "douban",
+        non_linear: false,
+        needs_review: true,
+      },
+    ]);
+    const job = await db
+      .selectFrom("background_jobs")
+      .select(["status", "result"])
+      .where("job_type", "=", CATALOG_SEASON_RECHECK_JOB_TYPE)
+      .executeTakeFirstOrThrow();
+    expect(job).toMatchObject({
+      status: "completed",
+      result: { outcome: "moved", placed: { season: 9, rule: "one_episode_fewer" } },
     });
   });
 });

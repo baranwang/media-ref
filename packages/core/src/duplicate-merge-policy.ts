@@ -365,14 +365,17 @@ export function titleSeasonSuffix(title: string | null | undefined): TitleSeason
  * How a catalog entry's own season 1 found its season in the target: the same air year and
  * episode count (#201), the only same-year season while it is still airing (#211), the only
  * same-year season whose count is the entry's split into parts (#225), the same-year season its
- * title names with one episode more than the entry (#291), the start of the only season of a
- * show its 「年番1」 title names (#317), or a season a reviewer named on `MergeMedia` (#211).
+ * title names with one episode more than the entry (#291), or with one episode fewer for a later
+ * season's entry placed on its own series (#386, `placeOwnCatalogEntryOnTmdbSeries`), the start of
+ * the only season of a show its 「年番1」 title names (#317), or a season a reviewer named on
+ * `MergeMedia` (#211).
  */
 export type CatalogEntrySeasonRule =
   | "same_year_and_count"
   | "airing_same_year"
   | "split_episodes"
   | "trailing_extra_episode"
+  | "one_episode_fewer"
   | "first_annual_part"
   | "requested";
 
@@ -381,8 +384,8 @@ export interface CatalogEntrySeasonPlacement {
   rule: CatalogEntrySeasonRule;
   /**
    * `split_episodes`: the entry's own episode count, to tell segments covering it all apart.
-   * `trailing_extra_episode`, `first_annual_part`, and `requested` with `episodeOffset`: the
-   * entry's count, where an open end stops.
+   * `trailing_extra_episode`, `one_episode_fewer`, `first_annual_part`, and `requested` with
+   * `episodeOffset`: the entry's count, where an open end stops.
    */
   entryEpisodes?: number;
   /**
@@ -453,9 +456,26 @@ function isTrailingExtraEpisodeCount(entryCount: number, tmdbCount: number): boo
   return entryCount >= MIN_SPLIT_ENTRY_EPISODES && tmdbCount === entryCount + 1;
 }
 
-/** Whether a placement makes the entry the season's E1–E(N): an open end stops at its own count. */
+/**
+ * Whether a TMDB season counts one episode fewer than a catalog entry of the same season: TMDB
+ * lists a two-part episode as one where Douban counts two (「干杯酒吧 第九季」, 26 集 on Douban,
+ * 25 in TMDB S9 1990, #386). Which of the entry's episodes TMDB folded is unknown.
+ */
+function isOneEpisodeFewerCount(entryCount: number, tmdbCount: number): boolean {
+  return tmdbCount >= MIN_SPLIT_ENTRY_EPISODES && tmdbCount === entryCount - 1;
+}
+
+/**
+ * Whether a placement makes the entry the season's E1–E(N): an open end stops at its own count.
+ * `one_episode_fewer` too: its last episode then runs past the season's count, so the segment
+ * stays flagged for review, its positions unverified.
+ */
 export function boundsOpenEndAtEntryCount(placement: CatalogEntrySeasonPlacement): boolean {
-  return placement.rule === "trailing_extra_episode" || placement.rule === "first_annual_part";
+  return (
+    placement.rule === "trailing_extra_episode" ||
+    placement.rule === "one_episode_fewer" ||
+    placement.rule === "first_annual_part"
+  );
 }
 
 /** 「大主宰 年番1」 (or 「年番一」): the title names the first yearly part of a show. */
@@ -745,6 +765,56 @@ export function placeTargetCatalogEntryOnTmdb(
     return { season: named, rule: "split_episodes", entryEpisodes: only.episodeCount };
   return isTrailingExtraEpisodeCount(only.episodeCount, tmdb.episodeCount)
     ? { season: named, rule: "trailing_extra_episode", entryEpisodes: only.episodeCount }
+    : null;
+}
+
+/**
+ * The season of its own TMDB series that media built from one later season's Douban/Bangumi entry
+ * is, once it holds that series' TMDB ID (#386). Merges place such a target only when another
+ * entry merges in (`placeTargetCatalogEntryOnTmdb`, #272); until then its own entry sits on its
+ * series as `season 1`, and the series' real season-1 entry can't merge in beside it. This places
+ * it by itself, on the rules of `placeTargetCatalogEntryOnTmdb`, and two more that need the series'
+ * ID to be the entry's own:
+ *
+ * - a season the title names, in the entry's air year, with one episode fewer on TMDB
+ *   (`one_episode_fewer`): 「干杯酒吧 第九季」 lists 26 集 of 1990, tv:141's S9 has 25;
+ * - for a title naming no season and no TMDB season named as it (`tmdbSeasonNamePlacement`), the
+ *   series' only regular season of the entry's air year and episode count (at least four), when
+ *   that is not season 1 and TMDB's season 1 aired in another year: 「魔鬼的计谋：死亡重启」 (2026, 14) is
+ *   tv:214582's S3 (2026, 14) beside S1 (2023, 12) and S2 (2025, 12). A title ending in a bare
+ *   number (「深夜食堂3」) names its season already and places nowhere else.
+ *
+ * Another year, a count further off (and not the entry's in parts), two seasons of the year and
+ * count, or a season 1 of the entry's year place nothing: a namesake is not a later season.
+ */
+export function placeOwnCatalogEntryOnTmdbSeries(
+  entry: SeasonPlacementSide,
+  tmdbSeasons: readonly SeasonSnapshot[],
+  tmdbNames: TmdbSeasonNames | null = null,
+): CatalogEntrySeasonPlacement | null {
+  const only = catalogEntryOwnSeason(entry, { baseline: "tmdb", seasons: tmdbSeasons });
+  if (!only || only.airYear == null || only.episodeCount <= 0) return null;
+  const placed = placeTargetCatalogEntryOnTmdb(entry, tmdbSeasons, tmdbNames);
+  if (placed) return placed;
+  const explicit = titleSeasonNumber(entry.title);
+  if (explicit !== null) {
+    const tmdb = tmdbSeasons.find((s) => s.season === explicit);
+    return tmdb &&
+      explicit > 0 &&
+      tmdb.airYear === only.airYear &&
+      isOneEpisodeFewerCount(only.episodeCount, tmdb.episodeCount)
+      ? { season: explicit, rule: "one_episode_fewer", entryEpisodes: only.episodeCount }
+      : null;
+  }
+  if (titleSeasonSuffix(entry.title) !== null || only.episodeCount < MIN_SPLIT_ENTRY_EPISODES)
+    return null;
+  const first = tmdbSeasons.find((s) => s.season === 1);
+  if (!first || first.airYear == null || first.airYear === only.airYear) return null;
+  const exact = tmdbSeasons.filter(
+    (s) => s.season > 0 && s.airYear === only.airYear && s.episodeCount === only.episodeCount,
+  );
+  return exact.length === 1 && exact[0]!.season > 1
+    ? { season: exact[0]!.season, rule: "same_year_and_count" }
     : null;
 }
 

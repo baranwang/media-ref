@@ -2444,6 +2444,35 @@ describe("catalog-group exploration", () => {
     });
   });
 
+  test("a 年番 with a locked association keeps its coordinates when it takes an unclaimed series ID", async () => {
+    const ctx = await setupAnnual(
+      () => callTool("submit_tmdb_id", { nativeId: "tv:236534", season: 1, episodeStart: 105 }),
+      { title: "牧神记 年番3", year: 2026, unclaimed: true },
+    );
+    // No automatic path moves a locked association (ADR 0004 §3).
+    await ctx.testDb.writeDb
+      .updateTable("associations")
+      .set({ locked: true })
+      .where("media_id", "=", ctx.mediaId)
+      .where("namespace", "=", "bangumi")
+      .execute();
+
+    await ctx.runJobs();
+    expect(await externalIds(ctx.testDb, ctx.mediaId)).toEqual([
+      { namespace: "tmdb", native_id: "tv:236534", source: "agent" },
+    ]);
+    expect(await ctx.segments()).toEqual([
+      { season: 1, episode_start: 1, episode_end: 52, baseline: "bangumi", needs_review: false },
+    ]);
+    expect(
+      await ctx.testDb.readDb
+        .selectFrom("media")
+        .select(["baseline", "seasons"])
+        .where("id", "=", ctx.mediaId)
+        .executeTakeFirstOrThrow(),
+    ).toMatchObject({ baseline: "bangumi", seasons: [{ season: 1, episodeCount: 52 }] });
+  });
+
   test("a rival series that could hold the 年番 as well makes the range submission ambiguous (#241)", async () => {
     const toolReplies: unknown[] = [];
     let step = 0;
@@ -3126,6 +3155,202 @@ describe("catalog-group exploration", () => {
         reason: "title_mismatch",
       });
       expect(await externalIds(testDb, mediaId)).toEqual([]);
+    }
+  });
+
+  // #386: 「干杯酒吧 第九季」 takes the whole series' TMDB ID (tv:141) through the IMDb chain, no
+  // model step. Its own entry goes to the season it is, or it would stay the series' season 1
+  // and block 「干杯酒吧 第一季」 from merging in.
+  async function setupLaterSeasonEntry(input: {
+    title: string;
+    entry: { year: number; episodes: number };
+    tmdb: { id: number; name: string; seasons: Array<[number, number, number, string?]> };
+    locked?: boolean;
+  }) {
+    const imdb = "tt0083399";
+    const ctx = await setup({
+      baseline: "douban",
+      type: "tv",
+      title: input.title,
+      originalTitle: input.tmdb.name,
+      year: input.entry.year,
+      seasons: [{ season: 1, episodeCount: input.entry.episodes, airYear: input.entry.year }],
+      externalIds: [["imdb", imdb]],
+      extraHttpStub(request) {
+        const url = new URL(request.url);
+        if (request.namespace === "tmdb" && url.pathname.endsWith(`/find/${imdb}`))
+          return json(request.url, { movie_results: [], tv_results: [{ id: input.tmdb.id }] });
+        if (request.namespace === "tmdb" && url.pathname.endsWith(`/tv/${input.tmdb.id}`))
+          return json(request.url, {
+            id: input.tmdb.id,
+            name: input.tmdb.name,
+            original_name: input.tmdb.name,
+            first_air_date: `${input.tmdb.seasons[0]![2]}-09-30`,
+            seasons: input.tmdb.seasons.map(([season, episodes, year, name]) => ({
+              season_number: season,
+              episode_count: episodes,
+              air_date: `${year}-09-30`,
+              name: name ?? `Season ${season}`,
+            })),
+            external_ids: { imdb_id: imdb },
+          });
+        return null;
+      },
+    });
+    const db = ctx.testDb.writeDb;
+    const entry = await db
+      .insertInto("associations")
+      .values({
+        media_id: ctx.mediaId,
+        namespace: "douban",
+        native_id: "20444509",
+        status: "confirmed",
+        locked: input.locked ?? false,
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await db
+      .insertInto("segments")
+      .values({
+        association_id: entry.id,
+        season: 1,
+        episode_start: 1,
+        episode_end: input.entry.episodes,
+        target_episode_start: 1,
+        baseline: "douban",
+      })
+      .execute();
+    const segments = () =>
+      ctx.testDb.readDb
+        .selectFrom("segments")
+        .select(["season", "episode_start", "episode_end", "baseline", "needs_review"])
+        .where("association_id", "=", entry.id)
+        .execute();
+    const media = () =>
+      ctx.testDb.readDb
+        .selectFrom("media")
+        .select(["baseline", "seasons"])
+        .where("id", "=", ctx.mediaId)
+        .executeTakeFirstOrThrow();
+    return { ...ctx, segments, media };
+  }
+  const CHEERS_TMDB: Array<[number, number, number]> = [
+    [1, 22, 1982],
+    [2, 22, 1983],
+    [3, 25, 1984],
+    [4, 26, 1985],
+    [5, 26, 1986],
+    [6, 25, 1987],
+    [7, 22, 1988],
+    [8, 26, 1989],
+    [9, 25, 1990],
+    [10, 26, 1991],
+    [11, 28, 1992],
+  ];
+
+  test("a later season's entry that takes its series' TMDB ID moves to the season its title names (#386)", async () => {
+    const ctx = await setupLaterSeasonEntry({
+      title: "干杯酒吧 第九季",
+      entry: { year: 1990, episodes: 26 },
+      tmdb: { id: 141, name: "Cheers", seasons: CHEERS_TMDB },
+    });
+
+    expect(await ctx.runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(await externalIds(ctx.testDb, ctx.mediaId)).toEqual([
+      { namespace: "imdb", native_id: "tt0083399", source: "sync" },
+      { namespace: "tmdb", native_id: "tv:141", source: "agent" },
+    ]);
+    // TMDB counts 25 in S9: positions kept, the 26th past its count, flagged.
+    expect(await ctx.segments()).toEqual([
+      { season: 9, episode_start: 1, episode_end: 26, baseline: "tmdb", needs_review: true },
+    ]);
+    expect(await ctx.media()).toMatchObject({
+      baseline: "tmdb",
+      seasons: CHEERS_TMDB.map(([season, episodeCount, airYear]) => ({
+        season,
+        episodeCount,
+        airYear,
+      })),
+    });
+  });
+
+  test("a subtitle naming no season moves to its series' only season of its year and count (#386)", async () => {
+    const ctx = await setupLaterSeasonEntry({
+      title: "魔鬼的计谋：死亡重启",
+      entry: { year: 2026, episodes: 14 },
+      tmdb: {
+        id: 214582,
+        name: "데블스 플랜",
+        seasons: [
+          [1, 12, 2023],
+          [2, 12, 2025],
+          [3, 14, 2026],
+        ],
+      },
+    });
+
+    expect(await ctx.runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(await externalIds(ctx.testDb, ctx.mediaId)).toContainEqual({
+      namespace: "tmdb",
+      native_id: "tv:214582",
+      source: "agent",
+    });
+    expect(await ctx.segments()).toEqual([
+      { season: 3, episode_start: 1, episode_end: 14, baseline: "tmdb", needs_review: false },
+    ]);
+  });
+
+  test("a later season's entry with a locked association keeps its coordinates (#386)", async () => {
+    const ctx = await setupLaterSeasonEntry({
+      title: "干杯酒吧 第九季",
+      entry: { year: 1990, episodes: 26 },
+      tmdb: { id: 141, name: "Cheers", seasons: CHEERS_TMDB },
+      locked: true,
+    });
+
+    expect(await ctx.runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    // The ID is written, as for an entry that places nowhere; the locked entry isn't moved.
+    expect(await externalIds(ctx.testDb, ctx.mediaId)).toContainEqual({
+      namespace: "tmdb",
+      native_id: "tv:141",
+      source: "agent",
+    });
+    expect(await ctx.segments()).toEqual([
+      { season: 1, episode_start: 1, episode_end: 26, baseline: "douban", needs_review: false },
+    ]);
+    expect(await ctx.media()).toMatchObject({
+      baseline: "douban",
+      seasons: [{ season: 1, episodeCount: 26, airYear: 1990 }],
+    });
+  });
+
+  test("a named season of another year or count off by more than one stays where it is (#386)", async () => {
+    for (const entry of [
+      { year: 1991, episodes: 26 },
+      { year: 1990, episodes: 23 },
+    ]) {
+      const ctx = await setupLaterSeasonEntry({
+        title: "干杯酒吧 第九季",
+        entry,
+        tmdb: { id: 141, name: "Cheers", seasons: CHEERS_TMDB },
+      });
+      expect(await ctx.runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+      // The series' ID is still written: only the entry's season stays unplaced.
+      expect(await externalIds(ctx.testDb, ctx.mediaId)).toContainEqual({
+        namespace: "tmdb",
+        native_id: "tv:141",
+        source: "agent",
+      });
+      expect(await ctx.segments()).toEqual([
+        {
+          season: 1,
+          episode_start: 1,
+          episode_end: entry.episodes,
+          baseline: "douban",
+          needs_review: false,
+        },
+      ]);
+      expect(await ctx.media()).toMatchObject({ baseline: "douban" });
     }
   });
 

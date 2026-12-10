@@ -128,6 +128,147 @@ describe("placing a recorded catalog entry on its media's season (#309)", () => 
   });
 });
 
+// #386: the series' media is itself a later season's Douban entry. It holds the whole series' TMDB
+// ID and lists TMDB's seasons, but its own entry still sits on `S1 / douban`, its own baseline.
+const CHEERS = {
+  baseline: "douban" as const,
+  seasons: [
+    { season: 0, episodeCount: 3, airYear: 1985 },
+    { season: 1, episodeCount: 22, airYear: 1982 },
+    { season: 2, episodeCount: 22, airYear: 1983 },
+    { season: 3, episodeCount: 25, airYear: 1984 },
+    { season: 4, episodeCount: 26, airYear: 1985 },
+    { season: 5, episodeCount: 26, airYear: 1986 },
+    { season: 6, episodeCount: 25, airYear: 1987 },
+    { season: 7, episodeCount: 22, airYear: 1988 },
+    { season: 8, episodeCount: 26, airYear: 1989 },
+    { season: 9, episodeCount: 25, airYear: 1990 },
+    { season: 10, episodeCount: 26, airYear: 1991 },
+    { season: 11, episodeCount: 28, airYear: 1992 },
+  ],
+};
+const DEVILS_PLAN = {
+  baseline: "douban" as const,
+  seasons: [
+    { season: 1, episodeCount: 12, airYear: 2023 },
+    { season: 2, episodeCount: 12, airYear: 2025 },
+    { season: 3, episodeCount: 14, airYear: 2026 },
+  ],
+};
+const heldTmdb = { names: null };
+
+describe("a later season's entry on its own series' season 1 (#386)", () => {
+  test("the season its title names, with one episode fewer on TMDB (干杯酒吧 第九季)", () => {
+    expect(
+      placeRecordedCatalogEntry(
+        entry("干杯酒吧 第九季", 1990, 26),
+        { ...CHEERS, tmdb: heldTmdb },
+        onDoubanS1,
+      ),
+    ).toEqual({ season: 9, rule: "one_episode_fewer", entryEpisodes: 26 });
+    // One more on TMDB, as before (#291).
+    expect(
+      placeRecordedCatalogEntry(entry("干杯酒吧 第九季", 1990, 24), CHEERS, onDoubanS1),
+    ).toEqual({ season: 9, rule: "trailing_extra_episode", entryEpisodes: 24 });
+  });
+
+  test("a named season of another year, or two episodes off, stays", () => {
+    expect(
+      placeRecordedCatalogEntry(
+        entry("干杯酒吧 第九季", 1991, 26),
+        { ...CHEERS, tmdb: heldTmdb },
+        onDoubanS1,
+      ),
+    ).toBeNull();
+    expect(
+      placeRecordedCatalogEntry(
+        entry("干杯酒吧 第九季", 1990, 27),
+        { ...CHEERS, tmdb: heldTmdb },
+        onDoubanS1,
+      ),
+    ).toBeNull();
+    expect(
+      placeRecordedCatalogEntry(
+        entry("干杯酒吧 第九季", 1990, 23),
+        { ...CHEERS, tmdb: heldTmdb },
+        onDoubanS1,
+      ),
+    ).toBeNull();
+  });
+
+  test("a subtitle naming no season: the series' only season of its year and count (魔鬼的计谋：死亡重启)", () => {
+    expect(
+      placeRecordedCatalogEntry(
+        entry("魔鬼的计谋：死亡重启", 2026, 14),
+        { ...DEVILS_PLAN, tmdb: heldTmdb },
+        onDoubanS1,
+      ),
+    ).toEqual({ season: 3, rule: "same_year_and_count" });
+    // Without the series' TMDB ID its seasons may be Douban's own: only a title tells them apart.
+    expect(
+      placeRecordedCatalogEntry(entry("魔鬼的计谋：死亡重启", 2026, 14), DEVILS_PLAN, onDoubanS1),
+    ).toBeNull();
+  });
+
+  test("a namesake, the season-1 entry itself, or a season 1 of the entry's year stays", () => {
+    const held = { ...DEVILS_PLAN, tmdb: heldTmdb };
+    // Another show of the same name: another year and count.
+    expect(placeRecordedCatalogEntry(entry("魔鬼的计谋", 2019, 10), held, onDoubanS1)).toBeNull();
+    // The season it is on has its year and count.
+    expect(placeRecordedCatalogEntry(entry("魔鬼的计谋", 2023, 12), held, onDoubanS1)).toBeNull();
+    // S1 of the entry's year: a later season of that year is no stronger a reading than S1.
+    const sameYear = {
+      baseline: "douban" as const,
+      seasons: [
+        { season: 1, episodeCount: 10, airYear: 2026 },
+        { season: 2, episodeCount: 14, airYear: 2026 },
+      ],
+      tmdb: heldTmdb,
+    };
+    expect(placeRecordedCatalogEntry(entry("同年两季", 2026, 14), sameYear, onDoubanS1)).toBeNull();
+    // Two seasons of its year and count.
+    const twins = {
+      baseline: "douban" as const,
+      seasons: [
+        { season: 1, episodeCount: 12, airYear: 2023 },
+        { season: 2, episodeCount: 14, airYear: 2026 },
+        { season: 3, episodeCount: 14, airYear: 2026 },
+      ],
+      tmdb: heldTmdb,
+    };
+    expect(placeRecordedCatalogEntry(entry("双季", 2026, 14), twins, onDoubanS1)).toBeNull();
+  });
+
+  test("a TMDB season named as the entry places it where year and count can't (#347)", () => {
+    const strategists = {
+      baseline: "douban" as const,
+      seasons: [
+        { season: 1, episodeCount: 42, airYear: 2017 },
+        { season: 2, episodeCount: 44, airYear: 2017 },
+      ],
+    };
+    const names = {
+      names: { 1: "军师联盟", 2: "虎啸龙吟" },
+      seriesTitles: ["大军师司马懿之军师联盟"],
+    };
+    expect(
+      placeRecordedCatalogEntry(
+        entry("大军师司马懿：虎啸龙吟", 2017, 44),
+        { ...strategists, tmdb: { names } },
+        onDoubanS1,
+      ),
+    ).toEqual({ season: 2, rule: "same_year_and_count" });
+    // Without the names, S1 of the entry's year leaves it where it is.
+    expect(
+      placeRecordedCatalogEntry(
+        entry("大军师司马懿：虎啸龙吟", 2017, 44),
+        { ...strategists, tmdb: heldTmdb },
+        onDoubanS1,
+      ),
+    ).toBeNull();
+  });
+});
+
 describe("closing a moved entry's open end", () => {
   const placement = { season: 5, rule: "same_year_and_count" as const };
 
@@ -156,6 +297,22 @@ describe("closing a moved entry's open end", () => {
     ).toEqual({
       ok: true,
       episodeRange: { episodeStart: 1, episodeEnd: 6, targetEpisodeStart: 3 },
+    });
+  });
+});
+
+describe("one episode fewer on the season (#386)", () => {
+  test("keeps positions; an open end stops at the entry's last episode, past the season's count", () => {
+    expect(
+      planCatalogSeasonMove(
+        [{ episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1 }],
+        { season: 9, rule: "one_episode_fewer", entryEpisodes: 26 },
+        26,
+        25,
+      ),
+    ).toEqual({
+      ok: true,
+      episodeRange: { episodeStart: 1, episodeEnd: 26, targetEpisodeStart: 1 },
     });
   });
 });
