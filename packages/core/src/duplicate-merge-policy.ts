@@ -2117,9 +2117,22 @@ export async function verifyAutoMergeEligibilityInTx(
         if (requested.ok) {
           placement = requested.placement;
           gapRange = { season: gap.season, firstEpisode: gap.firstEpisode };
+        } else if (secondPart) {
+          unplaced = { reason: requested.reason, details: { ...gap } };
         }
       } else if (gap) {
         unplaced = { reason: gap.reason, details: gap.details };
+      }
+      // A second part the target anchors goes after its first part or nowhere: a refusal blocks
+      // the merge even where the entry's own coordinates happen not to conflict.
+      if (secondPart && gap && unplaced) {
+        return {
+          eligible: false,
+          blockReason: unplaced.reason,
+          sourceMediaId: picked.source.id,
+          targetMediaId: target.id,
+          details: unplaced.details,
+        };
       }
     }
   }

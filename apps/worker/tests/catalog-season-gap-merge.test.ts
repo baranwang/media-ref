@@ -811,6 +811,28 @@ describe("the second part of a season Douban splits in two, after the first (#39
     expect(await segmentsOf(db, orphanDouban)).toEqual([seg(1, 21, 60)]);
   });
 
+  test("京剧猫（下） waits on the anchored gap even where its own coordinates don't conflict", async () => {
+    // Illustrative: 京剧猫（上） on S2 E1–20, so the entry's own S1 E1–40 overlaps nothing.
+    const db = await freshDb();
+    const c: Case = {
+      ...BEIJING_OPERA_CAT,
+      parent: {
+        ...BEIJING_OPERA_CAT.parent,
+        seasons: [
+          { season: 1, episodeCount: 10, airYear: 2013 },
+          { season: 2, episodeCount: 60, airYear: 2015 },
+        ],
+        douban: [{ ...BEIJING_OPERA_CAT.parent.douban[0]!, season: 2 }],
+      },
+    };
+    const { parentId, orphanId } = await seed(db, c);
+    expect(await merge(db, c, orphanId, parentId)).toMatchObject({
+      merged: false,
+      blockReason: "episode_gap_unverified",
+    });
+    expect(await mergedInto(db, orphanId)).toBeNull();
+  });
+
   test("京剧猫（下） stays apart when the parent holds no 京剧猫（上）", async () => {
     const db = await freshDb();
     const c: Case = {
