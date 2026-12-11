@@ -2095,12 +2095,18 @@ export async function verifyAutoMergeEligibilityInTx(
       };
     // A later season TMDB numbers on in one long season goes in the one gap its count fits
     // (#312), placed like a verified range: mergeMediaInTx gets it as targetSeason/EpisodeStart.
-    if (placement === null) {
+    // A second part (「（下）」) whose first part the target holds goes right after it, even when
+    // another season happens to match its year and count (#395): that anchor decides first.
+    const secondPart =
+      (titleSeasonPart(picked.source.title) ?? titleSeasonPart(picked.source.originalTitle))
+        ?.part === 2;
+    if (placement === null || secondPart) {
       const gap = placeCatalogEntryInEpisodeGap(
         picked.source,
         target,
         heldTmdbSeasonEpisodes(target.externalIds, input.targetSeasonEpisodes),
       );
+      if (gap && placement !== null) placement = null;
       if (gap?.ok) {
         const requested = requestedCatalogEntrySeason(
           picked.source,

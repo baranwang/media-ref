@@ -791,6 +791,26 @@ describe("the second part of a season Douban splits in two, after the first (#39
     expect(await segmentsOf(db, parentDouban.get("26345138")!)).toEqual([seg(1, 1, 20)]);
   });
 
+  test("京剧猫（下） goes after 京剧猫（上） even when another season matches its year and count", async () => {
+    // Illustrative: a 2016 season of 40 episodes would take the entry by year and count alone.
+    const db = await freshDb();
+    const c: Case = {
+      ...BEIJING_OPERA_CAT,
+      parent: {
+        ...BEIJING_OPERA_CAT.parent,
+        seasons: [
+          { season: 1, episodeCount: 60, airYear: 2015 },
+          { season: 2, episodeCount: 40, airYear: 2016 },
+        ],
+      },
+    };
+    const { parentId, orphanId, orphanDouban } = await seed(db, c);
+    expect(await merge(db, c, orphanId, parentId, operaCatEpisodes())).toMatchObject({
+      merged: true,
+    });
+    expect(await segmentsOf(db, orphanDouban)).toEqual([seg(1, 21, 60)]);
+  });
+
   test("京剧猫（下） stays apart when the parent holds no 京剧猫（上）", async () => {
     const db = await freshDb();
     const c: Case = {
