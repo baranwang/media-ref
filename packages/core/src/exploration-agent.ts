@@ -2214,6 +2214,35 @@ function listsSeasonOfYearAndCount(
 /** A matching season with fewer episodes than this is too common to corroborate identity. */
 const MIN_IDENTITY_SEASON_EPISODES = 4;
 
+/**
+ * A TMDB name that only marks the entry as one to delete: 「重复」, 「Duplicate」, 「删除」. TMDB users
+ * leave such entries behind when they add a show twice (tv:328951 「重复」 beside tv:323204
+ * 《卧底厨神》, #414); they name no work of their own.
+ */
+const TMDB_PLACEHOLDER_NAME =
+  /^(?:请|請|待)?(?:重复|重複|删除|刪除)(?:条目|條目)?$|^(?:please )?(?:duplicated?|dupe?|delete[d]?)(?: entry)?$/iu;
+
+/** An episode name that is only its number: 「第3集」, 「第 3 话」, 「Episode 3」, 「3」. */
+const GENERIC_EPISODE_NAME =
+  /^(?:第\s*[\d一二三四五六七八九十百零〇]+\s*[集话話期回]|(?:episode|ep\.?)\s*\d+|\d+)$/iu;
+
+function hasTmdbPlaceholderName(candidate: TmdbIdentityDetails): boolean {
+  return [candidate.snapshot.title, candidate.snapshot.originalTitle].some((title) => {
+    const bare = title
+      ?.trim()
+      .replace(/^[\p{P}\p{S}\s]+|[\p{P}\p{S}\s]+$/gu, "")
+      .replace(/\s+/gu, " ");
+    return !!bare && TMDB_PLACEHOLDER_NAME.test(bare);
+  });
+}
+
+/** Whether `rival` lists an IMDb or TVDB ID that `candidate` doesn't: an entry of its own. */
+function hasOwnExternalIds(rival: TmdbIdentityDetails, candidate: TmdbIdentityDetails): boolean {
+  return (["imdb", "tvdb"] as const).some(
+    (ns) => !!rival.externalIds[ns] && rival.externalIds[ns] !== candidate.externalIds[ns],
+  );
+}
+
 function evaluateTmdbIdentityMatch(
   media: ExplorationTargetMedia,
   source: TmdbLookupSourceContext,
@@ -2788,9 +2817,12 @@ function createTmdbLookup(
     null;
   /**
    * Whether a same-title `rival` is shown to be another show by the season the entry's title names:
-   * it lists that season, dated more than a year from the entry (无耻之徒 第九季 2012 vs US tv:34307
+   * it lists that season, dated in another year than the entry (无耻之徒 第九季 2012 vs US tv:34307
    * S9 2018, #393), and its last season isn't one of the entry's year still short of its count (a
-   * season partly aired proves nothing). A rival lacking that season isn't ruled out.
+   * season partly aired proves nothing). A rival lacking that season isn't ruled out. It is only
+   * asked once the parent's series holds the entry on that season by its own air year, so a year
+   * apart is enough: 超级宝贝JOJO 第二季 (2021) is tv:106142 S2 (2021), not the renamed re-listing
+   * tv:287759, whose S2 aired in 2020 (#414).
    */
   const namedSeasonRulesOut = (rival: TmdbIdentityDetails) => {
     const named = entrySeasonNumber();
@@ -2799,8 +2831,7 @@ function createTmdbLookup(
     if (named === null || !entry || entry.airYear == null) return false;
     const regular = rival.snapshot.seasons.filter((s) => s.season > 0);
     const season = regular.find((s) => s.season === named);
-    if (!season || season.airYear == null || Math.abs(season.airYear - entry.airYear) <= 1)
-      return false;
+    if (!season || season.airYear == null || season.airYear === entry.airYear) return false;
     const last = regular.reduce((a, b) => (b.season > a.season ? b : a));
     return !(
       (last.airYear == null || last.airYear === entry.airYear) &&
@@ -2825,6 +2856,91 @@ function createTmdbLookup(
       .executeTakeFirst();
     return parent !== undefined;
   };
+  const confirmedParents = new Map<string, Promise<boolean>>();
+  const isConfirmedParentOnce = (candidate: TmdbIdentityDetails) => {
+    const key = candidate.externalIds.tmdb ?? "";
+    let held = confirmedParents.get(key);
+    if (!held) confirmedParents.set(key, (held = isConfirmedParent(candidate)));
+    return held;
+  };
+  /**
+   * Whether two regular seasons, one of each series, list the same episodes: as many, each with
+   * the same name and air date, all of them dated and named by more than their number (「第1话」
+   * could be any show's).
+   */
+  const listsSameEpisodes = async (
+    a: TmdbIdentityDetails,
+    b: TmdbIdentityDetails,
+    signal: AbortSignal,
+  ): Promise<boolean> => {
+    const idA = parseTmdbNativeId(a.externalIds.tmdb ?? "");
+    const idB = parseTmdbNativeId(b.externalIds.tmdb ?? "");
+    if (!idA || !idB) return false;
+    for (const sa of a.snapshot.seasons) {
+      if (sa.season < 1 || sa.airYear == null || sa.episodeCount < MIN_IDENTITY_SEASON_EPISODES)
+        continue;
+      for (const sb of b.snapshot.seasons) {
+        if (sb.season < 1 || sb.airYear !== sa.airYear || sb.episodeCount !== sa.episodeCount)
+          continue;
+        const [ea, eb] = await Promise.all(
+          [
+            [idA.id, sa.season],
+            [idB.id, sb.season],
+          ].map(([id, season]) =>
+            withinTmdbBudget(taskBudget, () =>
+              gateway.fetchSeasonEpisodes(id as string, season as number, signal),
+            ).catch((error: unknown) => {
+              // Episodes TMDB can't list prove nothing: the rival stays a rival.
+              if (error instanceof Error && error.message === BUDGET_EXCEEDED) throw error;
+              return null;
+            }),
+          ),
+        );
+        if (
+          ea &&
+          eb &&
+          ea.length >= MIN_IDENTITY_SEASON_EPISODES &&
+          ea.length === eb.length &&
+          ea.every((e, i) => {
+            const f = eb[i]!;
+            return (
+              e.title !== null &&
+              !GENERIC_EPISODE_NAME.test(e.title.trim()) &&
+              e.airDate !== null &&
+              e.episode === f.episode &&
+              normalizeTitleForComparison(e.title) === normalizeTitleForComparison(f.title ?? "") &&
+              e.airDate === f.airDate
+            );
+          })
+        )
+          return true;
+      }
+    }
+    return false;
+  };
+  /**
+   * Whether a same-title `rival` is another TMDB entry of the work `candidate` is, which the parent
+   * (or a same-title media) already holds confirmed: TMDB users add a show twice and leave the
+   * extra entry behind, named 「重复」 (tv:328951 beside tv:323204 《卧底厨神》, #414), or listing a
+   * season episode for episode the same as one of the candidate's. A rival with an IMDb or TVDB ID
+   * of its own, or with cast none of whom the candidate lists, is still another work; without a
+   * confirmed holder of the candidate nothing changes.
+   */
+  const isSameWorkDuplicate = async (
+    candidate: TmdbIdentityDetails,
+    rival: TmdbIdentityDetails,
+    signal: AbortSignal,
+  ): Promise<boolean> => {
+    if (hasOwnExternalIds(rival, candidate)) return false;
+    if (
+      rival.cast.length > 0 &&
+      candidate.cast.length > 0 &&
+      intersectNormalizedNames(rival.cast, candidate.cast) === 0
+    )
+      return false;
+    if (!(await isConfirmedParentOnce(candidate))) return false;
+    return hasTmdbPlaceholderName(rival) || (await listsSameEpisodes(candidate, rival, signal));
+  };
   /**
    * Whether `candidate` is another media's confirmed TMDB ID (the parent series) and this
    * per-season entry lands on the season its title names, by air year and episode count. A search
@@ -2838,7 +2954,7 @@ function createTmdbLookup(
     if (ctx.media.type !== "tv" || !tmdbId || !countPlacesEntry(candidate)) return false;
     const named = entrySeasonNumber();
     if (named === null || placeEntrySeason(candidate)?.season !== named) return false;
-    return isConfirmedParent(candidate);
+    return isConfirmedParentOnce(candidate);
   };
   const submit = async (
     candidate: TmdbIdentityDetails,
@@ -2870,6 +2986,14 @@ function createTmdbLookup(
     for (const [key, other] of candidates) {
       if (byTitle && other === undefined) return { reason: "incomplete_tmdb_search" };
       if (!other || key === candidate.externalIds.tmdb) continue;
+      // Another TMDB entry of the same work the parent holds is no rival, unless it matches by an
+      // external ID the submission lacks (#414).
+      if (byTitle && (await isSameWorkDuplicate(candidate, other, budget.signal))) {
+        const rival = evaluateTmdbIdentityMatch(ctx.media, source, finds, other);
+        if ("matchedBy" in rival && rival.matchedBy !== "title")
+          return { reason: "ambiguous_tmdb_find" };
+        continue;
+      }
       // A rival the same placement rules reach has the same evidence the submission relied on.
       const rivalRange = entryRange !== null && (await couldHoldEntryRange(other, budget.signal));
       const rivalPlaced = (seasonPlaced && countPlacesEntry(other)) || rivalRange;

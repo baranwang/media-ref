@@ -3084,14 +3084,25 @@ describe("catalog-group exploration", () => {
     [2, 10, 1996],
     [3, 11, 1999],
   ];
+  interface NumberedSeries {
+    id: number;
+    name: string;
+    originalName: string;
+    seasons: SeriesSeason[];
+    /** TMDB alternative titles. */
+    aliases?: string[];
+    externalIds?: { imdb_id?: string; tvdb_id?: number };
+    /** Episode names and air dates by season, which `/tv/{id}/season/{n}` lists. */
+    episodes?: Record<number, Array<[name: string, airDate: string]>>;
+  }
   async function setupNumberedSeason(options: {
     title: string;
     originalTitle: string;
     douban: string;
     entry: { year: number; episodes: number };
-    series: { id: number; name: string; originalName: string; seasons: SeriesSeason[] };
+    series: NumberedSeries;
     /** Other TMDB series the search returns, such as a remake from another country. */
-    others?: Array<{ id: number; name: string; originalName: string; seasons: SeriesSeason[] }>;
+    others?: NumberedSeries[];
     submit: { nativeId: string; season?: number };
     /** A media already holds the series' TMDB ID, confirmed, in TMDB's baseline. */
     parent?: boolean;
@@ -3107,9 +3118,11 @@ describe("catalog-group exploration", () => {
         episode_count: count,
         air_date: year == null ? null : `${year}-04-01`,
       })),
-      external_ids: {},
+      external_ids: s.externalIds ?? {},
+      alternative_titles: { results: (s.aliases ?? []).map((title) => ({ title })) },
     });
-    const hits = [options.series, ...(options.others ?? [])].map(tmdbSeries);
+    const allSeries = [options.series, ...(options.others ?? [])];
+    const hits = allSeries.map(tmdbSeries);
     const ctx = await setup({
       baseline: "douban",
       type: "tv",
@@ -3143,6 +3156,20 @@ describe("catalog-group exploration", () => {
             total_pages: 1,
             total_results: hits.length,
           });
+        }
+        const seasonPath = /\/tv\/(\d+)\/season\/(\d+)$/.exec(url.pathname);
+        if (request.namespace === "tmdb" && seasonPath) {
+          const series = allSeries.find((x) => x.id === Number(seasonPath[1]));
+          const episodes = series?.episodes?.[Number(seasonPath[2])];
+          return episodes
+            ? json(request.url, {
+                episodes: episodes.map(([name, airDate], i) => ({
+                  episode_number: i + 1,
+                  name,
+                  air_date: airDate,
+                })),
+              })
+            : json(request.url, { status_message: "not found" }, 404);
         }
         const hit = hits.find((h) => url.pathname.endsWith(`/tv/${h.id}`));
         return hit ? json(request.url, hit) : null;
@@ -3515,6 +3542,238 @@ describe("catalog-group exploration", () => {
       ...SHAMELESS_UK_SAMPLES[1]!,
       others: [twin],
       parent: true,
+    });
+
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({
+      ok: false,
+      error: "IDENTITY_CHECK_FAILED",
+      reason: "ambiguous_tmdb_find",
+    });
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+    expect(await mergedInto()).toBeNull();
+  });
+
+  // #414: 超级宝贝JOJO 第二季 (Douban 35376469: 2021, 26 集) is tv:106142 S2 (2021, 52 episodes, the
+  // entry's split in two), which the parent holds confirmed. tv:287759 《宝宝巴士之宝贝赳赳》 is the
+  // same cartoon re-listed under its new name: its S2 aired in 2020, its S3 in 2021, 52 each. S1 of
+  // both and S3's count of tv:106142 are illustrative.
+  const JOJO = {
+    id: 106_142,
+    name: "超级宝贝JOJO",
+    originalName: "Super JoJo",
+    seasons: [
+      [1, 104, 2020],
+      [2, 52, 2021],
+      [3, 52, 2021],
+    ] satisfies SeriesSeason[],
+  };
+  const JOJO_RELISTED = {
+    id: 287_759,
+    name: "宝宝巴士之宝贝赳赳",
+    originalName: "宝宝巴士之宝贝赳赳",
+    aliases: ["超级宝贝JoJo", "Super JoJo"],
+    seasons: [
+      [1, 52, 2019],
+      [2, 52, 2020],
+      [3, 52, 2021],
+    ] satisfies SeriesSeason[],
+  };
+  const jojo2 = {
+    title: "超级宝贝JOJO 第二季",
+    originalTitle: "Super JoJo Season 2",
+    douban: "35376469",
+    entry: { year: 2021, episodes: 26 },
+    series: JOJO,
+    others: [JOJO_RELISTED],
+    submit: { nativeId: "tv:106142", season: 2 },
+  };
+
+  test("a re-listing whose named season aired the year before doesn't block the parent's series (#414)", async () => {
+    const { testDb, mediaId, parentId, mergedInto, runJobs } = await setupNumberedSeason({
+      ...jojo2,
+      parent: true,
+    });
+
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(await mergedInto()).toBe(parentId);
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+  });
+
+  test("a same-title show whose named season holds the entry too stays ambiguous (#414)", async () => {
+    // Illustrative: a re-listing whose S2 also aired in 2021 with 52 episodes.
+    const twin = {
+      ...JOJO_RELISTED,
+      seasons: [
+        [1, 52, 2020],
+        [2, 52, 2021],
+      ] satisfies SeriesSeason[],
+    };
+    const { testDb, mediaId, toolReplies, mergedInto, runJobs } = await setupNumberedSeason({
+      ...jojo2,
+      others: [twin],
+      parent: true,
+    });
+
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({
+      ok: false,
+      error: "IDENTITY_CHECK_FAILED",
+      reason: "ambiguous_tmdb_find",
+    });
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+    expect(await mergedInto()).toBeNull();
+  });
+
+  test("without a parent holding the series, the re-listing still makes it ambiguous (#414)", async () => {
+    const { testDb, mediaId, toolReplies, mergedInto, runJobs } = await setupNumberedSeason(jojo2);
+
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({
+      ok: false,
+      error: "IDENTITY_CHECK_FAILED",
+      reason: "ambiguous_tmdb_find",
+    });
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+    expect(await mergedInto()).toBeNull();
+  });
+
+  // #414: 卧底厨神 (Douban 38482054, 언더커버 셰프: 2026, 10 集) is tv:323204, which a same-title media
+  // holds confirmed with tvdb:478177. tv:328951 is named 「重复」, its only alias 卧底厨神, its S1 the
+  // same 10 episodes on the same dates, with no IDs or cast of its own. Episode names are illustrative:
+  // names that are only a number (「第1集」) wouldn't tell two shows apart.
+  const UNDERCOVER_EPISODES: Array<[string, string]> = [
+    "2026-05-21",
+    "2026-05-28",
+    "2026-06-04",
+    "2026-06-11",
+    "2026-06-18",
+    "2026-06-25",
+    "2026-07-02",
+    "2026-07-09",
+    "2026-07-16",
+    "2026-07-23",
+  ].map((date, i) => [`卧底第${i + 1}夜`, date]);
+  const UNDERCOVER = {
+    id: 323_204,
+    name: "卧底厨神",
+    originalName: "언더커버 셰프",
+    seasons: [[1, 10, 2026]] satisfies SeriesSeason[],
+    externalIds: { tvdb_id: 478_177 },
+    episodes: { 1: UNDERCOVER_EPISODES },
+  };
+  const UNDERCOVER_DUPLICATE = {
+    id: 328_951,
+    name: "重复",
+    originalName: "重复",
+    aliases: ["卧底厨神"],
+    seasons: [[1, 10, 2026]] satisfies SeriesSeason[],
+    episodes: { 1: UNDERCOVER_EPISODES },
+  };
+  const undercover = {
+    title: "卧底厨神",
+    originalTitle: "언더커버 셰프",
+    douban: "38482054",
+    entry: { year: 2026, episodes: 10 },
+    series: UNDERCOVER,
+    others: [UNDERCOVER_DUPLICATE],
+    submit: { nativeId: "tv:323204" },
+  };
+
+  test.each([
+    ["an entry named 「重复」", UNDERCOVER_DUPLICATE],
+    ["an entry named 「Duplicate」", { ...UNDERCOVER_DUPLICATE, name: "Duplicate", episodes: {} }],
+    [
+      "a same-title entry listing the same episodes",
+      { ...UNDERCOVER_DUPLICATE, name: "卧底厨神", originalName: "언더커버 셰프", aliases: [] },
+    ],
+  ])(
+    "another TMDB entry of the work a same-title media holds is no rival (#414): %s",
+    async (_, duplicate) => {
+      const { testDb, mediaId, parentId, mergedInto, runJobs } = await setupNumberedSeason({
+        ...undercover,
+        others: [duplicate],
+        parent: true,
+      });
+
+      expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+      expect(await mergedInto()).toBe(parentId);
+      expect(await externalIds(testDb, mediaId)).toEqual([]);
+    },
+  );
+
+  test.each([
+    ["no media holds the series", undercover, false],
+    [
+      "the placeholder entry lists a TVDB ID of its own",
+      {
+        ...undercover,
+        others: [{ ...UNDERCOVER_DUPLICATE, externalIds: { tvdb_id: 999_001 } }],
+      },
+      true,
+    ],
+    [
+      "a same-title show lists other episodes",
+      {
+        ...undercover,
+        others: [
+          {
+            ...UNDERCOVER_DUPLICATE,
+            name: "卧底厨神",
+            originalName: "Undercover Chef",
+            episodes: {
+              1: UNDERCOVER_EPISODES.map(([, date], i): [string, string] => [
+                `Episode ${i + 1}`,
+                date,
+              ]),
+            },
+          },
+        ],
+      },
+      true,
+    ],
+    [
+      "the episodes both list are named only by their number",
+      {
+        ...undercover,
+        series: {
+          ...UNDERCOVER,
+          episodes: {
+            1: UNDERCOVER_EPISODES.map(([, date], i): [string, string] => [`第${i + 1}集`, date]),
+          },
+        },
+        others: [
+          {
+            ...UNDERCOVER_DUPLICATE,
+            name: "卧底厨神",
+            originalName: "언더커버 셰프",
+            episodes: {
+              1: UNDERCOVER_EPISODES.map(([, date], i): [string, string] => [`第${i + 1}集`, date]),
+            },
+          },
+        ],
+      },
+      true,
+    ],
+    [
+      "a same-title show lists no episodes",
+      {
+        ...undercover,
+        others: [
+          {
+            ...UNDERCOVER_DUPLICATE,
+            name: "卧底厨神",
+            originalName: "언더커버 셰프",
+            episodes: {},
+          },
+        ],
+      },
+      true,
+    ],
+  ])("a same-title TMDB entry stays a rival when %s (#414)", async (_, sample, parent) => {
+    const { testDb, mediaId, toolReplies, mergedInto, runJobs } = await setupNumberedSeason({
+      ...sample,
+      parent,
     });
 
     expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
