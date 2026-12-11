@@ -333,6 +333,7 @@ export {
 export {
   approveChangeRequest,
   approveChangeRequestInTransaction,
+  fetchApprovalTargetTmdbSeasons,
   collectionAvailability,
   createChangeRequest,
   EVIDENCE_CHECK_JOB_TYPE,

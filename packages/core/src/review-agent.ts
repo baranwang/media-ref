@@ -50,6 +50,7 @@ import {
 } from "./catalog-gateway.ts";
 import { catalogRuntimeSeconds, derivativeWorkSignal, mappedPositions } from "./derivative-work.ts";
 import { ensureDemandExplorableNowInTx, reopenDemandsAfterRevokeInTx } from "./demands.ts";
+import type { TmdbSeasonStructure } from "./duplicate-merge-policy.ts";
 import {
   evaluateEvidenceGateStep1,
   evaluateEvidenceGateStep2,
@@ -77,6 +78,7 @@ import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
 import {
   approveChangeRequestInTransaction,
   changeRequestUnchangedInTx,
+  fetchApprovalTargetTmdbSeasons,
   getChangeRequestById,
   isUuid,
   MediaServiceError,
@@ -1795,6 +1797,17 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
       }
     }
 
+    // A catalog duplicate the approval merges is placed on the seasons of the TMDB series the
+    // request's media holds (#411): fetch them outside the transaction too.
+    const tmdbSeasonsById = new Map<string, TmdbSeasonStructure | null>();
+    for (const d of decisions) {
+      if ((d.concluded?.verdict !== "approve" && !d.endorsed) || d.fallback !== null) continue;
+      tmdbSeasonsById.set(
+        d.member.cr.id,
+        await fetchApprovalTargetTmdbSeasons(ctx.db, d.member.cr, tmdbGateway),
+      );
+    }
+
     const applies = decisions.map(({ member, concluded, correction, fallback, endorsed }) => {
       const id = member.cr.id;
       const record = recordFor(member);
@@ -1874,6 +1887,7 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
             evidence: { ...memberEvidence, reviewAgent },
             conflictReason: memberCr.conflictReason,
             prefetchedCatalog: memberCr.mediaId === null ? prefetchedCatalog : null,
+            targetTmdbSeasons: tmdbSeasonsById.get(memberCr.id) ?? null,
             allowedStatuses: decidable,
             replacesAssociationId: memberCr.replacesAssociationId,
             enforceUnlockedCheck: true,
