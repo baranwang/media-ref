@@ -18,6 +18,8 @@ import doubanWholeSeasons from "./fixtures/variety/douban-whole-seasons.json" wi
 import doubanBaselineTmdbSeasons from "./fixtures/variety/douban-baseline-tmdb-seasons.json" with { type: "json" };
 import splitPartTmdbSeasons from "./fixtures/variety/split-part-tmdb-seasons.json" with { type: "json" };
 import placeholderTailTmdbSeason from "./fixtures/variety/placeholder-tail-tmdb-season.json" with { type: "json" };
+import unevenPartsTmdbSeasons from "./fixtures/variety/uneven-parts-tmdb-seasons.json" with { type: "json" };
+import catalogExtrasTmdbSeasons from "./fixtures/variety/catalog-extras-tmdb-seasons.json" with { type: "json" };
 
 const collection = (episodes: number): CollectionInfo => ({
   namespace: "bilibili",
@@ -2424,6 +2426,230 @@ describe("season coverage of a variety season closing with specials (#385)", () 
     expect(coverage(season([...catalogTitles.slice(0, 11), "第10集"]), mango())).toBe(
       "season_finale_unverified",
     );
+  });
+});
+
+/** A variety sample: the platform collection and the TMDB season as each lists it live. */
+type VarietySample = {
+  changeRequest: string;
+  media: string;
+  tmdb: string;
+  season: number;
+  airYear: number;
+  title: string;
+  year: number;
+  episodes: (string | null)[][];
+  catalogEpisodes: (string | number | null)[][];
+};
+
+/** Whole-season nonLinear coverage of a sample, as the review checks a correction. */
+function varietyCoverage(
+  key: string,
+  sample: VarietySample,
+  {
+    keep = (_label: string, _index: number): boolean => true,
+    title = sample.title,
+    years = 0,
+    checkedAt = "2026-12-09T15:00:00Z" as string | null,
+    catalogEpisodes = sample.catalogEpisodes,
+    episodeEnd = null as number | null,
+    baseline = "tmdb" as "tmdb" | "douban",
+  } = {},
+): string | null {
+  const shift = (date: string | null) =>
+    date?.replace(/^\d{4}/u, (year) => String(Number(year) + years)) ?? null;
+  const featureEpisodes = sample.episodes
+    .filter(([label], i) => keep(label!, i))
+    .map(([label, longTitle, airDate], i) => ({
+      index: i + 1,
+      title: label!,
+      ...(longTitle ? { longTitle } : {}),
+      airDate: shift(airDate!),
+    }));
+  const [namespace, canonicalId] = key.split(/:(.*)/u) as ["iqiyi", string];
+  return (
+    seasonCoverageConflict(
+      {
+        namespace: "tmdb",
+        canonicalId: sample.tmdb.slice("tmdb:".length),
+        title: sample.media,
+        year: sample.airYear,
+        mediaType: "tv",
+        externalIds: {},
+        seasons: [
+          { season: sample.season, episodeCount: catalogEpisodes.length, airYear: sample.airYear },
+        ],
+        seasonEpisodes: {
+          [sample.season]: catalogEpisodes.map(([episode, catalogTitle, airDate]) => ({
+            episode: episode as number,
+            title: catalogTitle as string,
+            airDate: airDate as string | null,
+          })),
+        },
+        reviewedSeasons: [sample.season],
+        ...(checkedAt ? { checkedAt } : {}),
+      },
+      {
+        namespace,
+        canonicalId,
+        title,
+        year: sample.year + years,
+        mediaType: "tv",
+        featureEpisodeCount: featureEpisodes.length,
+        featureEpisodes,
+      },
+      [
+        {
+          season: sample.season,
+          episodeStart: 1,
+          episodeEnd,
+          targetEpisodeStart: 1,
+          baseline,
+          nonLinear: true,
+        },
+      ],
+    )?.code ?? null
+  );
+}
+
+const installmentOf = (label: string) => Number(label.match(/^第(\d+)期/u)?.[1]);
+
+// #391: iQIYI splits installments into unequal numbered parts. 奔跑吧第8季 (= tmdb:tv:98031 S12, 12
+// themed titles) runs 第1期 to (四) and its finale 第12期 to (三); 王牌对王牌第2季 (= tmdb:tv:88580 S2)
+// runs 第2期 to (三) and closes on 第15期(一)(二), while TMDB names E1–E12 and lists E13–E15 as
+// placeholders without dates. Collections and seasons as iQIYI and TMDB list them; checked when
+// e1dd4132 … c03df20d and ab1042a6 were reviewed.
+describe("season coverage of installments split into unequal parts (#391)", () => {
+  const samples = Object.entries(unevenPartsTmdbSeasons as Record<string, VarietySample>);
+  const [runKey, run] = samples.find(([key]) => key === "iqiyi:4692369396964801")!;
+  const [aceKey, ace] = samples.find(([key]) => key === "iqiyi:205651101")!;
+
+  test("the samples are split unevenly", () => {
+    const parts = (sample: VarietySample, n: number) =>
+      sample.episodes.filter(([label]) => installmentOf(label!) === n).length;
+    expect([parts(run, 1), parts(run, 12)]).toEqual([4, 3]);
+    expect([parts(ace, 2), parts(ace, 15)]).toEqual([3, 2]);
+    expect(ace.catalogEpisodes.slice(12)).toEqual([
+      [13, "第 13 集", null],
+      [14, "第 14 集", null],
+      [15, "第 15 集", null],
+    ]);
+  });
+
+  test.each(samples)("%s whole season reaches the finale", (key, sample) => {
+    expect(varietyCoverage(key, sample)).toBeNull();
+    expect(varietyCoverage(key, sample, { baseline: "douban" })).toBeNull();
+    expect(varietyCoverage(key, sample, { episodeEnd: sample.catalogEpisodes.length })).toBeNull();
+  });
+
+  test.each(samples)("%s with only part (一) of the last installment does not", (key, sample) => {
+    const last = Math.max(...sample.episodes.map(([label]) => installmentOf(label!)));
+    const keep = (label: string) => installmentOf(label) !== last || label.endsWith("(一)");
+    expect(varietyCoverage(key, sample, { keep })).toBe("season_finale_unverified");
+  });
+
+  test.each(samples)("%s stopping an installment short does not", (key, sample) => {
+    const last = Math.max(...sample.episodes.map(([label]) => installmentOf(label!)));
+    const keep = (label: string) => installmentOf(label) !== last;
+    expect(varietyCoverage(key, sample, { keep })).toBe("season_finale_unverified");
+  });
+
+  // Counted in another baseline (豆瓣), the collection itself must show it is this season.
+  test.each(samples)("%s premiering in another year or as an extra cut does not", (key, sample) => {
+    const baseline = "douban";
+    expect(varietyCoverage(key, sample, { years: -1, baseline })).toBe("season_finale_unverified");
+    expect(varietyCoverage(key, sample, { title: `${sample.title} 纯享版`, baseline })).toBe(
+      "season_finale_unverified",
+    );
+  });
+
+  test("a final installment the platform may still be adding parts to needs as many as before", () => {
+    // 第12期(一)(二) a week after it aired, earlier installments having run to (三): (三) may follow.
+    const cut = (label: string) => label !== "第12期(三)";
+    expect(varietyCoverage(runKey, run, { keep: cut })).toBeNull();
+    expect(varietyCoverage(runKey, run, { keep: cut, checkedAt: "2024-07-19T00:00:00Z" })).toBe(
+      "season_finale_unverified",
+    );
+    // Without knowing when it was checked, nothing says the parts are all up.
+    expect(varietyCoverage(runKey, run, { keep: cut, checkedAt: null })).toBe(
+      "season_finale_unverified",
+    );
+    // The whole 第12期 is no different once settled, but not before.
+    expect(varietyCoverage(runKey, run, { checkedAt: "2024-07-19T00:00:00Z" })).toBe(
+      "season_finale_unverified",
+    );
+    expect(varietyCoverage(runKey, run, { checkedAt: "2024-08-20T00:00:00Z" })).toBeNull();
+  });
+
+  test("a catalog running past the final installment is a season still airing", () => {
+    // TMDB lists a 13th episode a week after 第12期: the platform's 12 installments stop short.
+    const longer = [...run.catalogEpisodes, [13, "收官之战", "2024-07-19"]];
+    expect(varietyCoverage(runKey, run, { catalogEpisodes: longer })).toBe(
+      "season_finale_unverified",
+    );
+    // The same twelve episodes, the last dated after 第12期 aired: not the platform's finale.
+    const later = run.catalogEpisodes.map((row) =>
+      row[0] === 12 ? [12, row[1], "2024-07-19"] : row,
+    );
+    const cut = (label: string) => label !== "第12期(三)";
+    expect(varietyCoverage(runKey, run, { keep: cut, catalogEpisodes: later })).toBe(
+      "season_finale_unverified",
+    );
+  });
+
+  test("TMDB's trailing placeholders count when the installments run to them", () => {
+    // 第1期..第14期 against 15: neither the season with placeholders nor without.
+    const keep = (label: string) => installmentOf(label) !== 15;
+    expect(varietyCoverage(aceKey, ace, { keep })).toBe("season_finale_unverified");
+    // Twelve installments, each aired with TMDB's episode of its number, still close at TMDB's last
+    // dated broadcast (#345).
+    const twelve = ace.episodes
+      .filter(([label]) => installmentOf(label!) <= 12)
+      .map(([label, longTitle]) => [
+        label,
+        longTitle,
+        ace.catalogEpisodes[installmentOf(label!) - 1]![2] as string,
+      ]);
+    expect(varietyCoverage(aceKey, { ...ace, episodes: twelve })).toBeNull();
+    expect(
+      varietyCoverage(aceKey, {
+        ...ace,
+        episodes: twelve.filter(([label]) => installmentOf(label!) <= 11),
+      }),
+    ).toBe("season_finale_unverified");
+  });
+});
+
+// #392: TMDB numbers add-ons with the broadcasts and lists some after the last one: 我是特优声
+// (tmdb:tv:115340 S1) closes on 「第10期大会员衍生未公开特辑」 after 「第10期（下）」, 伦敦合伙人
+// (tmdb:tv:331587 S1) on 「合伙人日记：…」 after 「第11期：…」. Bilibili ss35905 and Mango TV 895854
+// list the broadcasts alone; collections and seasons as each lists them, checked when 94b16a40 and
+// 5f1009a5 were reviewed.
+describe("season coverage of a catalog listing add-ons after the finale (#392)", () => {
+  const samples = Object.entries(catalogExtrasTmdbSeasons as Record<string, VarietySample>);
+  const label = ([title, longTitle]: (string | null)[]) =>
+    installmentOf(title!) ? title! : longTitle!;
+
+  test.each(samples)("%s whole season reaches the last broadcast", (key, sample) => {
+    expect(varietyCoverage(key, sample)).toBeNull();
+    expect(varietyCoverage(key, sample, { baseline: "douban" })).toBeNull();
+  });
+
+  test.each(samples)("%s short of the last broadcast TMDB lists does not", (key, sample) => {
+    const tmdbLast = Math.max(
+      ...sample.catalogEpisodes.map(([, title]) => installmentOf(String(title)) || 0),
+    );
+    const keep = (_: string, i: number) => installmentOf(label(sample.episodes[i]!)) < tmdbLast;
+    expect(varietyCoverage(key, sample, { keep })).toBe("season_finale_unverified");
+  });
+
+  // Counted in another baseline (豆瓣), the collection itself must show it is this season.
+  test.each(samples)("%s as an extra cut or another year's season does not", (key, sample) => {
+    const baseline = "douban";
+    expect(varietyCoverage(key, sample, { title: `${sample.title} 纯享版`, baseline })).toBe(
+      "season_finale_unverified",
+    );
+    expect(varietyCoverage(key, sample, { years: -1, baseline })).toBe("season_finale_unverified");
   });
 });
 

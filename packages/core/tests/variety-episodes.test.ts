@@ -133,3 +133,31 @@ describe("hasVarietyExtraMarker", () => {
     expect(broadcast.map((ep) => ep.title)).toEqual(labels.slice(1, 11));
   });
 });
+
+// #392: TMDB numbers 我是特优声's 大会员 add-ons and 伦敦合伙人's 超长营业 / 合伙人日记 with the broadcasts.
+describe("hasVarietyExtraMarker on add-ons TMDB lists beside the broadcasts (#392)", () => {
+  test.each([
+    "第10期大会员衍生未公开特辑",
+    "第1期大会员《下一个是谁》 大型配音圈团建现场",
+    "第3期大会员衍生《为你读书》 胖雪人朗读格林童话之《出外磨练胆识的人》",
+    "第2期会员加更",
+    "超长营业：合伙人营业前准备",
+    "合伙人日记：街头热聊推销情况",
+  ])("%s is an extra", (label) => {
+    expect(hasVarietyExtraMarker(label)).toBe(true);
+  });
+
+  test.each([
+    // TMDB's own title for the finale, run together with an add-on's name after its half.
+    "第10期（下） 总决赛收官会员大会员衍生未公开特辑 选手收到“最终回剧本”",
+    "第8期（上） 姜sir被迫营业跳舞了",
+    "第5期：合伙人整装待发营业啦",
+    "第11期：合伙人三线运行忙不停",
+    "第12期上 会员抢先看",
+    "第1期",
+    "开业大吉：第一天营业",
+    "营业日",
+  ])("%s is no extra", (label) => {
+    expect(hasVarietyExtraMarker(label)).toBe(false);
+  });
+});
