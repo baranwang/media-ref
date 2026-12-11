@@ -247,6 +247,44 @@ function earlierParts(periods: ReadonlyMap<number, ReadonlySet<string>>, number:
   return most;
 }
 
+/** A platform may still be adding an installment's parts this long after it aired. */
+const PARTS_SETTLE_DAYS = 30;
+
+/**
+ * Whether the platform has done adding parts to the final installment, aired on `dates` (#391): every
+ * part is dated, the latest at least PARTS_SETTLE_DAYS before the check and no earlier than the
+ * catalog's latest dated regular episode (a catalog running later says the season is still airing).
+ * Platforms split installments unevenly (奔跑吧 第8季 runs 第1期 to (四) and its finale 第12期 to (三)),
+ * so only a final installment still being uploaded need run to as many parts as an earlier one.
+ */
+function partsSettled(
+  dates: readonly (string | null | undefined)[],
+  catalog: CatalogEvidence,
+  catalogLatest: string | null,
+): boolean {
+  const checkedAt = catalog.checkedAt ? Date.parse(catalog.checkedAt) : NaN;
+  if (Number.isNaN(checkedAt) || dates.length === 0 || dates.some((d) => !d)) return false;
+  const latest = dates
+    .map((d) => d!.slice(0, 10))
+    .toSorted()
+    .at(-1)!;
+  return (
+    Date.parse(latest) <= checkedAt - PARTS_SETTLE_DAYS * 86_400_000 &&
+    (catalogLatest === null || latest >= catalogLatest.slice(0, 10))
+  );
+}
+
+/** The latest air date among a season's regular (not extra) episodes; null when none is dated. */
+function latestRegularAirDate(episodes: readonly SeasonEpisode[], season: number): string | null {
+  return (
+    episodes
+      .filter((ep) => ep.airDate && (!ep.title || season === 0 || !hasVarietyExtraMarker(ep.title)))
+      .map((ep) => ep.airDate!.slice(0, 10))
+      .toSorted()
+      .at(-1) ?? null
+  );
+}
+
 /**
  * Whether the numbered parts of `half` ("" for the whole installment) run unbroken from (一) to
  * at least two and at least `atLeast`: a lone (一) says more parts follow, and a gap says one is
@@ -505,8 +543,10 @@ function matchesSeasonEpisodes(
     (ep) => !ep.title || scope.season === 0 || !hasVarietyExtraMarker(ep.title),
   );
   const finale = completeCatalog ? regular.at(-1) : undefined;
+  const catalogLatest = latestRegularAirDate(byEpisode, scope.season);
   const platformTitles = new Set<string>();
   const periods = new Map<number, Set<string>>();
+  const periodDates = new Map<number, (string | null | undefined)[]>();
   const labeledEpisodes = new Set<number>();
   const featureEpisodes = info.featureEpisodes.filter(
     (ep) => ep.index >= scope.targetStart && ep.index <= scope.targetEnd,
@@ -524,6 +564,10 @@ function matchesSeasonEpisodes(
         const parts = periods.get(installment.number) ?? new Set<string>();
         parts.add(installment.part);
         periods.set(installment.number, parts);
+        periodDates.set(installment.number, [
+          ...(periodDates.get(installment.number) ?? []),
+          ep.airDate,
+        ]);
       }
     }
   }
@@ -582,9 +626,13 @@ function matchesSeasonEpisodes(
     if (!installment) continue;
     const { number, part } = installment;
     const parts = periods.get(number);
-    // The finale's numbered parts must run as far as any earlier installment's did: a collection
-    // still adding (二)(三) after (一) has not reached it yet.
-    const atLeast = ep === finale ? earlierParts(periods, number) : 0;
+    // The finale's numbered parts must run as far as any earlier installment's did while the
+    // platform may still be adding them: a collection with (一)(二) of a final installment that
+    // aired last week may add (三). Once settled, its own unbroken (一)(二)… suffice (#391).
+    const atLeast =
+      ep === finale && !partsSettled(periodDates.get(number) ?? [], catalog, catalogLatest)
+        ? earlierParts(periods, number)
+        : 0;
     const covered = parts !== undefined && coversCatalogPart(parts, part, atLeast);
     const parent = part.charAt(0);
     const coveredByParent = part.length > 1 && parts?.has(parent);
@@ -645,9 +693,16 @@ const SEASON_FINALE_PATTERN = /收官|总决赛|大结局|最终[期集回话篇
  * Whether the labels show every part of an installment: an unsplit entry; with 上/中/下, the 下
  * half, its numbered parts (一)(二)… unbroken up to as many as any earlier installment had; with
  * numbered parts alone, those up to as many as earlier installments had (they show how many a
- * split installment runs to). Story arcs (Ⅱ, Ⅲ) say nothing about which one is last.
+ * split installment runs to). Once the platform is `settled` (partsSettled), parts unbroken from
+ * (一) to at least (二) suffice: installments run to different counts (王牌对王牌 第2季 closes on
+ * 第15期(一)(二) after 第2期 ran to (三); #391), but a lone (一) still says more parts follow. Story arcs
+ * (Ⅱ, Ⅲ) say nothing about which one is last.
  */
-function installmentComplete(parts: readonly EpisodeInstallment[], earlierParts: number): boolean {
+function installmentComplete(
+  parts: readonly EpisodeInstallment[],
+  earlierParts: number,
+  settled: boolean,
+): boolean {
   const numbered = (group: readonly EpisodeInstallment[]) => {
     const numbers = new Set(group.map((p) => p.part).filter((n): n is number => n !== null));
     if (numbers.size === 0) return null;
@@ -661,7 +716,8 @@ function installmentComplete(parts: readonly EpisodeInstallment[], earlierParts:
   if (last.length === 0) return false;
   const highest = numbered(last);
   if (highest === null) return true;
-  return highest > 0 && highest >= earlierParts && (halves || earlierParts > 0);
+  if (highest === 0) return false;
+  return (highest >= earlierParts && (halves || earlierParts > 0)) || (settled && highest >= 2);
 }
 
 /** A collection's broadcast episode and the installment it belongs to. */
@@ -731,6 +787,7 @@ function installmentsReachFinale(
   info: CollectionInfo,
   scope: CoverageScope,
   airYear: number | null,
+  settled: (dates: readonly (string | null | undefined)[]) => boolean,
 ): boolean {
   if (scope.count <= 0 || isVarietyExtraCollection(info.title)) return false;
   const inScope = info.featureEpisodes
@@ -772,7 +829,10 @@ function installmentsReachFinale(
         !isVarietyExtraEpisode(ep) &&
         [ep.title, ep.longTitle].some((label) => label && SEASON_FINALE_PATTERN.test(label)),
     );
-    return closed || installmentComplete(parts.get(last)!, earlierParts);
+    const finalDates = entries
+      .filter((e) => e.installment.number === last)
+      .map((e) => e.episode.airDate);
+    return closed || installmentComplete(parts.get(last)!, earlierParts, settled(finalDates));
   }
   // Each half counted as an episode: every installment, the last included, is an 上 and a 下.
   return (
@@ -882,6 +942,19 @@ function withoutTrailingPlaceholders(
   return finishedLongAgo || nextSeasonAired ? sorted.slice(0, end) : null;
 }
 
+/** Whether the collection's broadcast installments in scope are exactly 第1期..第`count`期. */
+function installmentsRunTo(info: CollectionInfo, scope: CoverageScope, count: number): boolean {
+  const numbers = new Set(
+    info.featureEpisodes
+      .filter((ep) => ep.index >= scope.targetStart && ep.index <= scope.targetEnd)
+      .flatMap((ep) => {
+        const installment = episodeInstallment(ep);
+        return installment ? [installment.number] : [];
+      }),
+  );
+  return numbers.size === count && Math.max(...numbers) === count;
+}
+
 export function seasonCoverageConflict(
   catalog: CatalogEvidence,
   info: CollectionInfo,
@@ -897,9 +970,11 @@ export function seasonCoverageConflict(
     // end counted elsewhere says nothing about this catalog's season.
     const counted = sameBaseline || (scope.prefixEnd === null && scope.openEnded);
     let episodes = counted ? (catalog.seasonEpisodes?.[scope.season] ?? []) : [];
-    // A finished season ends at its last broadcast, not at TMDB's placeholders after it (#345).
+    // A finished season ends at its last broadcast, not at TMDB's placeholders after it (#345),
+    // unless the collection's installments run exactly to the count with them: then TMDB left the
+    // titles and dates of broadcasts out, as it does for 王牌对王牌 S2's last three (#391).
     const aired = withoutTrailingPlaceholders(catalog, scope.season, scope.count, episodes);
-    if (aired) {
+    if (aired && !installmentsRunTo(info, scope, scope.count)) {
       episodes = aired;
       scope = { ...scope, count: aired.length };
     }
@@ -932,7 +1007,9 @@ export function seasonCoverageConflict(
           (catalog.reviewedSeasons?.includes(scope.season) &&
             listLeavesFinaleUnnamed(episodes, scope) &&
             airsWithCollection(info, scope, finale?.airDate ?? null))) &&
-        installmentsReachFinale(info, scope, airYear);
+        installmentsReachFinale(info, scope, airYear, (dates) =>
+          partsSettled(dates, catalog, latestRegularAirDate(episodes, scope.season)),
+        );
       if (!sameSeason || (!byList && !byInstallments))
         return {
           code: "season_finale_unverified",
