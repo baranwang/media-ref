@@ -23,6 +23,21 @@ const EXTRA_PREFIX_PATTERN =
 const VARIETY_EXTRA_MARKER_PATTERN =
   /^(?:第\s*\d+\s*[期集]\s*[上中下]?\s*[:：\s]*)?(?:(?:先导片?|纯享版?|加更[版篇]?|加长版|福利篇|陪看|预告片?|花絮|彩蛋|幕后|直拍|抢先版|超前版|精编版|特辑|特别[篇版]|番外篇?|衍生篇)[上中下]?(?=$|[\s:：（(\d])|(?:reaction|prologue|special|bonus|extra|recap)(?:\s+(?:episode|clip))?(?=$|\s*[:(-]))/iu;
 
+/**
+ * An add-on named after the installment it goes with, its name running straight on from 第N期 with
+ * no half, part or separator between: TMDB's 「第10期大会员衍生未公开特辑」 and 「第3期大会员《为你读书》」
+ * close 我是特优声 S1 after 「第10期（下）」 (#392). A broadcast 「第10期（下） 总决赛收官…」 or
+ * 「第5期：合伙人整装待发营业啦」 sets its name apart, so it is not one.
+ */
+const INSTALLMENT_ADDON_PATTERN =
+  /^第\s*\d+\s*期(?![\s:：（(上中下]|$)[^\s:：]*?(?:会员|衍生|特辑|未公开|营业|日记|彩排|加更|纯享|花絮|彩蛋|幕后)/u;
+
+/**
+ * A recurring add-on series named before a colon: 伦敦合伙人's 「超长营业：…」 and 「合伙人日记：…」 follow
+ * each 「第N期：…」 on TMDB (#392).
+ */
+const ADDON_SERIES_PATTERN = /^[^\s:：第]{0,6}(?:日记|超长营业|加长营业)\s*[:：]/u;
+
 /** A collection is broadcast-structured when at least this many episodes carry such a label. */
 const MIN_BROADCAST_LABELS = 2;
 
@@ -46,7 +61,11 @@ export function broadcastInstallment(label: string): { number: number; part: str
 
 /** True when a catalog/platform episode title names a prologue, bonus, or extra clip. */
 export function hasVarietyExtraMarker(label: string): boolean {
-  return VARIETY_EXTRA_MARKER_PATTERN.test(label);
+  return (
+    VARIETY_EXTRA_MARKER_PATTERN.test(label) ||
+    INSTALLMENT_ADDON_PATTERN.test(label) ||
+    ADDON_SERIES_PATTERN.test(label)
+  );
 }
 
 /** "01案：…", "第1案（上）": detective shows (Mango TV) number cases, the unit catalogs count. */

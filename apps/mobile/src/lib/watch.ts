@@ -12,6 +12,8 @@ export interface WatchOption {
   previewOnly: boolean;
   /** The page the 去看 button opens. */
   nativeId: string;
+  /** A whole season still airing: the platform is up to this episode, the rest still to come. */
+  airedThrough?: number;
 }
 
 export function watchOptions(item: MediaItem, season: number): WatchOption[] {
@@ -21,8 +23,12 @@ export function watchOptions(item: MediaItem, season: number): WatchOption[] {
     const live = segments.filter((s) => s.status !== "muted");
     if (live.length === 0) return [];
     const ok = live.filter((s) => s.status === "confirmed" && !s.previewOnly);
-    const episodes = new Set(ok.flatMap((s) => range(s.start, s.end)));
+    // Episodes of an airing season that the platform has not put up yet are not counted.
+    const episodes = new Set(
+      ok.flatMap((s) => range(s.start, Math.min(s.end, s.airedThrough ?? s.end))),
+    );
     const target = ok[0] ?? live[0]!;
+    const airing = live.find((s) => s.airedThrough !== undefined);
     return [
       {
         row,
@@ -31,6 +37,7 @@ export function watchOptions(item: MediaItem, season: number): WatchOption[] {
         pending: live.some((s) => s.status === "pending"),
         previewOnly: live.every((s) => s.previewOnly),
         nativeId: target.nativeId,
+        ...(airing ? { airedThrough: airing.airedThrough } : {}),
       },
     ];
   });

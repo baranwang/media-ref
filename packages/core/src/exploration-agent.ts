@@ -2674,15 +2674,20 @@ function createTmdbLookup(
     },
   } satisfies TmdbGateway;
 
-  /** The season of `candidate` the merge would place this per-season entry on, if any (#225). */
-  const placeEntrySeason = (candidate: TmdbIdentityDetails) =>
+  /**
+   * The season of `candidate` the merge would place this per-season entry on, if any (#225).
+   * `confirmedSeries`: another media already holds `candidate`'s TMDB ID, confirmed, so an entry
+   * of unknown episode count may place by the season its title names (#394).
+   */
+  const placeEntrySeason = (candidate: TmdbIdentityDetails, confirmedSeries = false) =>
     placeCatalogEntrySeason(
       {
         baseline: ctx.media.baseline,
         seasons: ctx.media.snapshot.seasons,
         title: ctx.media.snapshot.title,
+        originalTitle: ctx.media.snapshot.originalTitle,
       },
-      { baseline: "tmdb", seasons: candidate.snapshot.seasons },
+      { baseline: "tmdb", seasons: candidate.snapshot.seasons, confirmedSeries },
     );
   /**
    * Whether the placement on `candidate` is episode-count evidence of identity: the same count, or
@@ -2802,19 +2807,10 @@ function createTmdbLookup(
       last.episodeCount < entry.episodeCount
     );
   };
-  /**
-   * Whether `candidate` is another media's confirmed TMDB ID (the parent series) and this
-   * per-season entry lands on the season its title names, by air year and episode count. A search
-   * cut short could hide a same-title show, but not one that is also linked to the parent and
-   * holds that season: the parent's own link tells the series apart (老友记 第三季 → tv:1668 S3,
-   * #271). The search need not be cut short: a returned same-title show is judged by the same
-   * season placement below (#393).
-   */
-  const isPlacedSeasonOfConfirmedParent = async (candidate: TmdbIdentityDetails) => {
+  /** Whether `candidate` is another media's confirmed TMDB ID: the parent series (#271, #394). */
+  const isConfirmedParent = async (candidate: TmdbIdentityDetails) => {
     const tmdbId = candidate.externalIds.tmdb;
-    if (ctx.media.type !== "tv" || !tmdbId || !countPlacesEntry(candidate)) return false;
-    const named = entrySeasonNumber();
-    if (named === null || placeEntrySeason(candidate)?.season !== named) return false;
+    if (ctx.media.type !== "tv" || !tmdbId) return false;
     const parent = await ctx.db
       .selectFrom("associations")
       .innerJoin("media", "media.id", "associations.media_id")
@@ -2828,6 +2824,21 @@ function createTmdbLookup(
       .where("media.type", "=", ctx.media.type)
       .executeTakeFirst();
     return parent !== undefined;
+  };
+  /**
+   * Whether `candidate` is another media's confirmed TMDB ID (the parent series) and this
+   * per-season entry lands on the season its title names, by air year and episode count. A search
+   * cut short could hide a same-title show, but not one that is also linked to the parent and
+   * holds that season: the parent's own link tells the series apart (老友记 第三季 → tv:1668 S3,
+   * #271). The search need not be cut short: a returned same-title show is judged by the same
+   * season placement below (#393).
+   */
+  const isPlacedSeasonOfConfirmedParent = async (candidate: TmdbIdentityDetails) => {
+    const tmdbId = candidate.externalIds.tmdb;
+    if (ctx.media.type !== "tv" || !tmdbId || !countPlacesEntry(candidate)) return false;
+    const named = entrySeasonNumber();
+    if (named === null || placeEntrySeason(candidate)?.season !== named) return false;
+    return isConfirmedParent(candidate);
   };
   const submit = async (
     candidate: TmdbIdentityDetails,
@@ -2904,7 +2915,15 @@ function createTmdbLookup(
       entryRange,
     );
   };
-  return { tmdb, candidates, submit, placeEntrySeason, countPlacesEntry, checkEntryRange };
+  return {
+    tmdb,
+    candidates,
+    submit,
+    placeEntrySeason,
+    countPlacesEntry,
+    checkEntryRange,
+    isConfirmedParent,
+  };
 }
 
 interface ExplorationTaskBudget {
@@ -2983,7 +3002,7 @@ async function runTmdbAgentFallback(
           "You link a media entry in MediaRef to its exact TMDB entry (`tv:<id>` or `movie:<id>`).",
           'Search TMDB (including original title, Traditional/Simplified variants, English aliases), inspect Douban/Bangumi entries or use web search to find the exact TMDB URL/ID, then ALWAYS call `get_catalog_entry(source="tmdb", id=...)` to inspect the candidate before submitting.',
           "Verify a reciprocal external ID or a title from the linked catalogs (including TMDB translations and aliases) supported by independent titles, credits or a matching season's air year and episode count. Inspect competing hits before relying on titles. If uncertain, call `mark_not_found`.",
-          "A target that is one season of a series (a Douban/Bangumi entry such as 「X 第二季」 with a single season) belongs to the TMDB series when TMDB has no separate entry for it: submit the series ID with `season` set to the matching TMDB season. That season must air the same year and either have the same episode count or a count TMDB's splitting explains: each episode listed in parts (上/下), so an integer multiple of the target's count or about twice it ±1 (12 期 listed as 23 parts). Never submit a series for a spin-off or special (特别篇, 衍生), for a season 0 special, or for a same-title show from another year.",
+          "A target that is one season of a series (a Douban/Bangumi entry such as 「X 第二季」 with a single season) belongs to the TMDB series when TMDB has no separate entry for it: submit the series ID with `season` set to the matching TMDB season. That season must air the same year and either have the same episode count or a count TMDB's splitting explains: each episode listed in parts (上/下), so an integer multiple of the target's count or about twice it ±1 (12 期 listed as 23 parts). An episode count of 0 means Douban doesn't list the count yet (a season just started), not a mismatch: when the title names the season (「第3季」, 「第三季」, a trailing 「3」) and that TMDB season airs in the same year, submit it with `season`; code accepts it when the TMDB series is already linked to another media in the library. Never submit a series for a spin-off or special (特别篇, 衍生), for a season 0 special, or for a same-title show from another year.",
           "A yearly part (年番2, 年番3 …) of a show TMDB lists as one long season numbered on across years (牧神记 年番2 is 第53-104集 of TMDB S1, 115 episodes from 2024) is that show, not a show TMDB lacks: when titles, credits and story confirm the same work, submit the series ID with `season` and `episodeStart` set to the TMDB episode the part starts at (53), found from its aliases (第53-104集), the earlier parts' episode counts or web search. Code checks that TMDB's episode episodeStart of that season first aired in the part's year. Do not call `mark_not_found` because the TMDB season's year or episode count differs from the part's. A spin-off with its own title (牧神记之延康变法) is still another work.",
         ].join("\n"),
       },
@@ -3090,13 +3109,18 @@ async function runTmdbAgentFallback(
       }
       if (namedSeason) {
         // The merge places the target's season by these rules; a season they don't reach is a guess.
-        const placement = lookup.placeEntrySeason(candidate);
+        // An entry of unknown episode count places by its title's season only on a series another
+        // media already holds (#394): the merge into that media checks it again.
+        const placement = lookup.placeEntrySeason(
+          candidate,
+          await lookup.isConfirmedParent(candidate),
+        );
         if (placement === null || placement.season !== args.season) {
           return {
             ok: false,
             error: "SEASON_NOT_PLACEABLE",
             message:
-              "The target's single season does not match that TMDB season by air year and episode count (the same count, or parts of its episodes in the season its title names). If no season does, call `mark_not_found`.",
+              "The target's single season does not match that TMDB season by air year and episode count (the same count, or parts of its episodes in the season its title names), nor, with its episode count still unknown (0), by the season its title names in the same air year on a series already in the library. If no season does, call `mark_not_found`.",
           };
         }
       }

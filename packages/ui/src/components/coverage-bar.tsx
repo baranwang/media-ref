@@ -1,6 +1,7 @@
 import { Tooltip, TooltipContent, TooltipTrigger } from "./tooltip";
 import { cn } from "../lib/utils";
 import {
+  formatAiringSeasonLabel,
   formatMovieCoverageLabel,
   formatSegmentEpisodeLabel,
   type CoverageSegment,
@@ -67,8 +68,11 @@ export function CoverageRuler({
 
 export function CoverageLegend({
   labels = ["已确认", "待审核", "未收录"],
+  upcoming = false,
 }: {
   labels?: [string, string, string];
+  /** Adds 待更新: episodes of a whole season still airing that the platform has not put up yet. */
+  upcoming?: boolean;
 }) {
   return (
     <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
@@ -84,6 +88,14 @@ export function CoverageLegend({
         <span className="inline-block h-2.5 w-3.5 rounded-xs bg-track ring-1 ring-border" />
         {labels[2]}
       </span>
+      {upcoming && (
+        <span className="inline-flex items-center gap-1.5">
+          <span className="relative inline-block h-2.5 w-3.5 overflow-hidden rounded-xs bg-coverage">
+            <span className="absolute inset-0 bg-background/50" />
+          </span>
+          待更新
+        </span>
+      )}
     </div>
   );
 }
@@ -144,6 +156,15 @@ export function CoverageTrack({
           isNonLinearEpisodeBar && clampedStart === 1 && clampedEnd === safeTotal;
 
         const isPreviewMovieBar = mode === "movie" && Boolean(seg.previewOnly);
+        // Whole season still airing: episodes past the platform's latest are to come, not missing.
+        const airedThrough =
+          mode === "episode" && seg.airedThrough !== undefined
+            ? Math.max(clampedStart - 1, Math.min(seg.airedThrough, clampedEnd))
+            : null;
+        const upcomingPct =
+          airedThrough !== null
+            ? ((clampedEnd - airedThrough) / (clampedEnd - clampedStart + 1)) * 100
+            : 0;
         const rangeText =
           mode === "movie"
             ? formatMovieCoverageLabel(seg)
@@ -151,7 +172,9 @@ export function CoverageTrack({
               ? clampedStart === clampedEnd
                 ? `第 ${clampedStart} 季`
                 : `第 ${clampedStart}–${clampedEnd} 季`
-              : formatSegmentEpisodeLabel(clampedStart, clampedEnd, seg.nonLinear, safeTotal);
+              : airedThrough !== null
+                ? formatAiringSeasonLabel(airedThrough)
+                : formatSegmentEpisodeLabel(clampedStart, clampedEnd, seg.nonLinear, safeTotal);
 
         const barClass =
           seg.status === "pending"
@@ -185,7 +208,14 @@ export function CoverageTrack({
                 />
               }
             >
-              <span className="truncate">{seg.title}</span>
+              {upcomingPct > 0 && (
+                <span
+                  aria-hidden="true"
+                  style={{ width: `${upcomingPct}%` }}
+                  className="pointer-events-none absolute inset-y-0 right-0 bg-background/50"
+                />
+              )}
+              <span className="relative truncate">{seg.title}</span>
               {isNonLinearEpisodeBar && !isNarrow && (
                 <span className="ml-1.5 truncate font-normal opacity-80">
                   {isWholeSeasonNonLinear ? "· 整季不拆集" : "· 不按集对应"}
@@ -193,6 +223,9 @@ export function CoverageTrack({
               )}
               {isPreviewMovieBar && !isNarrow && (
                 <span className="ml-1.5 shrink-0 font-normal opacity-80">· 待上映</span>
+              )}
+              {airedThrough !== null && !isNarrow && (
+                <span className="relative ml-1.5 shrink-0 font-normal opacity-80">· 连载中</span>
               )}
             </TooltipTrigger>
             <TooltipContent side="top" className="max-w-xs">
@@ -209,6 +242,11 @@ export function CoverageTrack({
                 {isPreviewMovieBar && (
                   <div className="text-2xs opacity-80">
                     平台上还没有正片，只有预告或花絮；上线后会自动更新
+                  </div>
+                )}
+                {airedThrough !== null && (
+                  <div className="text-2xs opacity-80">
+                    整季关联，浅色部分是平台还没更新的集数，更新后自动补上
                   </div>
                 )}
                 <div className="text-2xs opacity-80">

@@ -1,4 +1,4 @@
-import { buildExternalUrl, type MediaItem } from "@media-ref/ui/lib/media";
+import { buildExternalUrl, formatAiringSeasonLabel, type MediaItem } from "@media-ref/ui/lib/media";
 import { Image } from "expo-image";
 import { Link, Stack, useLocalSearchParams } from "expo-router";
 import { useEffect, useState } from "react";
@@ -188,7 +188,9 @@ function DetailBody({
             ? o.previewOnly
               ? "只有预告 · 正片还没上线"
               : "正片"
-            : `已确认 ${o.confirmed} / ${total} 集${o.pending ? " · 部分审核中" : ""}`}
+            : o.airedThrough !== undefined
+              ? `${formatAiringSeasonLabel(o.airedThrough)}${o.pending ? " · 部分审核中" : ""}`
+              : `已确认 ${o.confirmed} / ${total} 集${o.pending ? " · 部分审核中" : ""}`}
         </T>
       </View>
       <Pill

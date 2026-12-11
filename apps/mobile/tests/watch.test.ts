@@ -63,6 +63,12 @@ describe("watchOptions + rankOptions", () => {
     expect(rankOptions(watchOptions(series, 4), new Set(["mgtv"])).pick).toBeUndefined();
   });
 
+  test("a whole season still airing counts only the episodes up so far (#390)", () => {
+    const airing = item("tv", [row("tencent", { 1: [seg(1, 30, { airedThrough: 18 })] })]);
+    expect(watchOptions(airing, 1)).toMatchObject([{ confirmed: 18, airedThrough: 18 }]);
+    expect(watchOptions(series, 4)[0]).not.toHaveProperty("airedThrough");
+  });
+
   test("a film: trailer-only pages never become the pick", () => {
     const film = item("movie", [
       row("bilibili", { 0: [seg(1, 1, { previewOnly: true })] }),
