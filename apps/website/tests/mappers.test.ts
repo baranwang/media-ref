@@ -1,7 +1,7 @@
 import { proto, type MediaDocument } from "@media-ref/client";
 import type * as internalProto from "@media-ref/client/internal";
-import { expect, test } from "vite-plus/test";
-import { formatSegmentEpisodeLabel } from "../src/lib/format.ts";
+import { describe, expect, test } from "vite-plus/test";
+import { formatAiringSeasonLabel, formatSegmentEpisodeLabel } from "../src/lib/format.ts";
 import { buildReviewCoveragePreview } from "../src/lib/review-preview.ts";
 import {
   apiKeyFromProto,
@@ -112,6 +112,83 @@ test("an open-ended run stops at the page's own episode count", () => {
     ["2", 25, 59], // the season ends first
     ["3", 48, 59], // page size unknown
   ]);
+});
+
+describe("a whole season mapped open-ended on a season still airing (#390)", () => {
+  // 此刻的生活: Douban counts 30 episodes; Tencent is up to episode 18 so far.
+  const seg = (season: number, episodeStart = 1, targetEpisodeStart = 1) => ({
+    season,
+    episodeStart,
+    episodeEnd: null,
+    targetEpisodeStart,
+    baseline: "douban",
+    nonLinear: false,
+  });
+  const document = (segments: ReturnType<typeof seg>[], episodeCount = 18) =>
+    ({
+      media: {
+        id: "m1",
+        type: "tv",
+        baseline: "douban",
+        snapshot: {
+          title: "此刻的生活",
+          seasons: [
+            { season: 1, episodeCount: 30 },
+            { season: 2, episodeCount: 30 },
+          ],
+        },
+      },
+      variants: [],
+      externalIds: [],
+      associations: [
+        {
+          id: "a1",
+          namespace: "tencent",
+          nativeId: "mzc00200twnytas",
+          status: "active",
+          segments,
+          episodeCount,
+        },
+      ],
+    }) as unknown as MediaDocument;
+  const detail = (status: string) => ({
+    status,
+    seasons: [],
+    genres: [],
+    regions: [],
+    credits: [],
+  });
+  const bars = (doc: MediaDocument, status: string, season: number) =>
+    mediaItemFrom("m1", doc, detail(status) as never)!.platformRows[0]!.segmentsBySeason[season]!;
+
+  test("the bar spans the season and notes how far the platform has got", () => {
+    const [bar] = bars(document([seg(2)]), "ongoing", 2);
+    expect(bar).toMatchObject({ start: 1, end: 30, airedThrough: 18 });
+    expect(formatAiringSeasonLabel(bar!.airedThrough!)).toBe("整季 · 连载中（已更新至第 18 集）");
+  });
+
+  test("a finished season the platform holds only part of stays cut to the page", () => {
+    const [ended] = bars(document([seg(2)]), "ended", 2);
+    expect(ended).toMatchObject({ start: 1, end: 18 });
+    expect(ended).not.toHaveProperty("airedThrough");
+    // Only the last season of a series still airing is airing.
+    const [earlier] = bars(document([seg(1)]), "ongoing", 1);
+    expect(earlier).toMatchObject({ start: 1, end: 18 });
+    expect(earlier).not.toHaveProperty("airedThrough");
+  });
+
+  test("runs that do not start the season stay cut to the page", () => {
+    expect(bars(document([seg(2, 13)]), "ongoing", 2)).toEqual([
+      expect.not.objectContaining({ airedThrough: expect.anything() }),
+    ]);
+    expect(bars(document([seg(2, 1, 13)]), "ongoing", 2)[0]).toMatchObject({ start: 1, end: 6 });
+  });
+
+  test("a page holding the whole season is drawn as before", () => {
+    const [bar] = bars(document([seg(2)], 30), "ongoing", 2);
+    expect(bar).toMatchObject({ start: 1, end: 30 });
+    expect(bar).not.toHaveProperty("airedThrough");
+  });
 });
 
 test("auto-check list shows Step 1 and Step 2 conflicts together when Step 1 fails", () => {
