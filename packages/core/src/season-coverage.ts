@@ -439,6 +439,7 @@ function twoStoryFinale(
   entries: readonly FeatureEpisode[],
   storyNames: (entry: FeatureEpisode) => readonly string[],
   collectionTitle: string,
+  storyParts: (entry: FeatureEpisode, name: string) => ReadonlySet<string>,
 ): boolean {
   const finale = regular.at(-1);
   const penultimate = regular.at(-2);
@@ -479,8 +480,16 @@ function twoStoryFinale(
   };
   const penultimateName = ownName(-2);
   const finaleName = ownName(-1);
-  const naming = (name: string | null, ep: FeatureEpisode) =>
-    name !== null && storyNames(ep).some((label) => isNamed(label, name));
+  // Where both name a part, it must be the same one: 「上：X」 is not 「第2期 下：X」 (#413).
+  const naming = (name: string | null, ep: FeatureEpisode, catalogPart: string) =>
+    name !== null &&
+    storyNames(ep).some((label) => {
+      if (!isNamed(label, name)) return false;
+      const parts = storyParts(ep, label);
+      return catalogPart === "" || parts.has("") || parts.has(catalogPart);
+    });
+  const finalePart = leadingPart(finale.title ?? "", collectionTitle);
+  const penultimatePart = leadingPart(penultimate.title ?? "", collectionTitle);
   // An entry that also names another story (「E4/E5」) holds that one with the penultimate, not
   // the finale: its length says nothing more.
   const namesOther = (ep: FeatureEpisode) =>
@@ -493,8 +502,8 @@ function twoStoryFinale(
   if (
     entries.some(
       (ep) =>
-        naming(finaleName, ep) ||
-        (naming(penultimateName, ep) && twoStoriesLong(ep) && !namesOther(ep)),
+        naming(finaleName, ep, finalePart) ||
+        (naming(penultimateName, ep, penultimatePart) && twoStoriesLong(ep) && !namesOther(ep)),
     )
   )
     return true;
@@ -725,9 +734,12 @@ function matchesSeasonEpisodes(
       titles.set(name, (titles.get(name) ?? new Set()).add(part));
     }
   }
-  const catalogParts = new Map<string, string>();
   const platformLabelled = labeledEpisodes.size >= 2;
-  const catalogTitles = new Map<string, number | null>();
+  /**
+   * Each catalog story name with its part ("" for none) and episode; null where another episode
+   * bears the same name and part, or the same name with or without a part: no title tells them apart.
+   */
+  const catalogTitles: { name: string; part: string; episode: number | null }[] = [];
   const prefixInstallments = new Set<string>();
   let coversBroadcasts = true;
   let matchedEpisode = 0;
@@ -735,8 +747,13 @@ function matchesSeasonEpisodes(
   for (const ep of regular) {
     const title = subtitle(ep.title ?? "", info.title);
     if (title) {
-      catalogTitles.set(title, catalogTitles.has(title) ? null : ep.episode);
-      catalogParts.set(title, leadingPart(ep.title ?? "", info.title));
+      const part = leadingPart(ep.title ?? "", info.title);
+      const clashes = catalogTitles.filter(
+        (other) =>
+          other.name === title && (other.part === part || other.part === "" || part === ""),
+      );
+      for (const other of clashes) other.episode = null;
+      catalogTitles.push({ name: title, part, episode: clashes.length ? null : ep.episode });
     }
     const installment = catalogInstallment(ep.title ?? "", platformLabelled);
     if (!installment) continue;
@@ -765,10 +782,9 @@ function matchesSeasonEpisodes(
     }
   }
   let matchedTitleEpisode = 0;
-  for (const [title, episode] of catalogTitles) {
+  for (const { name, part, episode } of catalogTitles) {
     // Where both name a part, it must be the same one: 「上：X」 is not 「第10期 下：X」 (#413).
-    const parts = titles.get(title);
-    const part = catalogParts.get(title) ?? "";
+    const parts = titles.get(name);
     if (episode && parts && (part === "" || parts.has("") || parts.has(part)))
       matchedTitleEpisode = Math.max(matchedTitleEpisode, episode);
   }
@@ -793,6 +809,12 @@ function matchesSeasonEpisodes(
       featureEpisodes.filter((ep) => !isVarietyExtraEpisode(ep)),
       (ep) => storyNames([ep.title, ep.longTitle]),
       info.title,
+      (ep, name) =>
+        new Set(
+          [ep.title, ep.longTitle].flatMap((label) =>
+            label && storyNames([label]).includes(name) ? [leadingPart(label, info.title)] : [],
+          ),
+        ),
     );
   // One story per entry (or per pair of halves) the catalog names in another script: whole-season
   // claims only, by counts and lengths (#412).

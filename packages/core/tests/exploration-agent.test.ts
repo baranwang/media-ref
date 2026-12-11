@@ -2918,6 +2918,80 @@ describe("season coverage of variety parts labelled without the installment (#41
     });
     expect(coverage(swapped)).toBe("season_finale_unverified");
   });
+
+  /** A collection of `labels`, one a week from 2022-06-01, each a 45-minute broadcast. */
+  const labelled = (labels: readonly string[]): CollectionInfo => ({
+    namespace: "youku",
+    canonicalId: "made-up",
+    title: "怦然心动20岁 第二季",
+    year: 2022,
+    mediaType: "tv",
+    featureEpisodeCount: labels.length,
+    featureEpisodes: labels.map((label, i) => ({
+      index: i + 1,
+      title: label,
+      durationSeconds: 2700,
+      airDate: new Date(Date.parse("2022-06-01") + i * 7 * 86_400_000).toISOString().slice(0, 10),
+    })),
+  });
+
+  test("two stories per entry: the finale's name under the other part does not reach it", () => {
+    // 第2期's halves air the same day and list no runtimes: twoStoryFinale's fallback.
+    const fourParts: SeasonEpisode[] = [
+      ["第1期 上：初次见面的心动瞬间", "2022-06-01"],
+      ["第1期 下：心动短信发给了谁", "2022-06-08"],
+      ["第2期 上：约会地点大揭秘", "2022-06-15"],
+      ["第2期 下：最后选择揭晓", "2022-06-15"],
+    ].map(([title, airDate], i) => ({ episode: i + 1, title, airDate }));
+    const closing = (label: string) =>
+      labelled(["上：初次见面的心动瞬间", "下：心动短信发给了谁", label]);
+    expect(
+      wholeSeasonCoverage(
+        "206122",
+        "怦然心动20岁",
+        2,
+        2022,
+        fourParts,
+        closing("下：最后选择揭晓"),
+      ),
+    ).toBeNull();
+    expect(
+      wholeSeasonCoverage(
+        "206122",
+        "怦然心动20岁",
+        2,
+        2022,
+        fourParts,
+        closing("上：最后选择揭晓"),
+      ),
+    ).toBe("season_finale_unverified");
+  });
+
+  test("a catalog naming both parts of one story tells them apart by the part", () => {
+    const halves: SeasonEpisode[] = [
+      "第1期 上：初次见面的心动瞬间",
+      "第1期 下：心动短信发给了谁",
+      "第2期 上：共同度过美好时光",
+      "第2期 下：共同度过美好时光",
+    ].map((title, i) => ({
+      episode: i + 1,
+      title,
+      airDate: `2022-06-${String(1 + i * 7).padStart(2, "0")}`,
+    }));
+    const labels = halves.map((ep) => ep.title!.replace(/^第\d+期 /u, ""));
+    const cover = (labels: readonly string[]) =>
+      wholeSeasonCoverage("206122", "怦然心动20岁", 2, 2022, halves, labelled(labels));
+    expect(cover(labels)).toBeNull();
+    // Without 「下：…」 the collection stops at 第2期 上.
+    expect(cover(labels.slice(0, 3))).toBe("season_finale_unverified");
+    // One part named twice in the catalog is ambiguous: no title says which is the finale.
+    const twice = halves.map((ep, i) =>
+      i === 2 ? { ...ep, title: "第2期 下：共同度过美好时光" } : ep,
+    );
+    expect(wholeSeasonCoverage("206122", "怦然心动20岁", 2, 2022, twice, labelled(labels))).toBe(
+      "season_finale_unverified",
+    );
+  });
 });
 
 // #412: TMDB lists 托马斯和他的朋友们 (tmdb:tv:2304) S21 as 18 English-only episodes of 11 minutes,
