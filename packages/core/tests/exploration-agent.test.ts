@@ -2992,6 +2992,29 @@ describe("season coverage of variety parts labelled without the installment (#41
       "season_finale_unverified",
     );
   });
+
+  test("a label naming no part does not reach a finale whose name both parts share", () => {
+    // 「共同度过美好时光」 alone could be 第2期 上 or 下: nothing says the closing 下 broadcast is there.
+    const halves: SeasonEpisode[] = [
+      "第1期 上：初次见面的心动瞬间",
+      "第1期 下：心动短信发给了谁",
+      "第2期 上：共同度过美好时光",
+      "第2期 下：共同度过美好时光",
+    ].map((title, i) => ({
+      episode: i + 1,
+      title,
+      airDate: `2022-06-${String(1 + i * 7).padStart(2, "0")}`,
+    }));
+    const opening = ["上：初次见面的心动瞬间", "下：心动短信发给了谁"];
+    const cover = (catalog: readonly SeasonEpisode[], labels: readonly string[]) =>
+      wholeSeasonCoverage("206122", "怦然心动20岁", 2, 2022, [...catalog], labelled(labels));
+    expect(cover(halves, [...opening, "共同度过美好时光"])).toBe("season_finale_unverified");
+    // Two stories per entry: 第2期's halves the same day, still no part to tell them apart.
+    const sameDay = halves.map((ep, i) => (i === 3 ? { ...ep, airDate: halves[2]!.airDate } : ep));
+    expect(cover(sameDay, [...opening, "共同度过美好时光"])).toBe("season_finale_unverified");
+    // The part named, the label is the finale's.
+    expect(cover(halves, [...opening, "上：共同度过美好时光", "下：共同度过美好时光"])).toBeNull();
+  });
 });
 
 // #412: TMDB lists 托马斯和他的朋友们 (tmdb:tv:2304) S21 as 18 English-only episodes of 11 minutes,

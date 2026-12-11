@@ -480,7 +480,9 @@ function twoStoryFinale(
   };
   const penultimateName = ownName(-2);
   const finaleName = ownName(-1);
-  // Where both name a part, it must be the same one: 「上：X」 is not 「第2期 下：X」 (#413).
+  // Where both name a part, it must be the same one: 「上：X」 is not 「第2期 下：X」 (#413). A label
+  // naming no part may stand for either part: `ownName` already drops a name several catalog
+  // episodes share (「上：X」 and 「下：X」), so 「X」 never verifies one of them.
   const naming = (name: string | null, ep: FeatureEpisode, catalogPart: string) =>
     name !== null &&
     storyNames(ep).some((label) => {
@@ -783,9 +785,13 @@ function matchesSeasonEpisodes(
   }
   let matchedTitleEpisode = 0;
   for (const { name, part, episode } of catalogTitles) {
-    // Where both name a part, it must be the same one: 「上：X」 is not 「第10期 下：X」 (#413).
+    // Where both name a part, it must be the same one: 「上：X」 is not 「第10期 下：X」 (#413). A label
+    // naming no part matches only a name the catalog gives one episode: 「X」 against 「上：X」 and
+    // 「下：X」 could be either.
     const parts = titles.get(name);
-    if (episode && parts && (part === "" || parts.has("") || parts.has(part)))
+    const partless =
+      parts?.has("") && catalogTitles.filter((other) => other.name === name).length === 1;
+    if (episode && parts && (part === "" || partless || parts.has(part)))
       matchedTitleEpisode = Math.max(matchedTitleEpisode, episode);
   }
   // Season zero has specials rather than a broadcast finale; the list itself can verify every title.
