@@ -54,7 +54,9 @@ import {
   loadMediaMergeCandidateSnapshotInTx,
   parseMediaSeasonsJson,
   resolveCanonicalMediaIdInTx,
+  tmdbSeasonStructure,
   type CatalogEntrySeasonPlacement,
+  type TmdbSeasonStructure,
 } from "./duplicate-merge-policy.ts";
 import { annualPartSegmentOnParent } from "./annual-part.ts";
 import {
@@ -69,7 +71,13 @@ import { MAX_LEAD_VARIANT_DESCRIPTION_LENGTH } from "./leads.ts";
 import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES, tryAdvisoryLockOrThrow } from "./locks.ts";
 import type { OutboundClient } from "./outbound.ts";
 import { enforceSubmissionQuotaInTx, type SubmissionQuotaConfig } from "./quota.ts";
-import { type TmdbGateway, type TmdbGatewayConfig, type TmdbMediaFetchResult } from "./tmdb.ts";
+import {
+  createTmdbGateway,
+  parseTmdbNativeId,
+  type TmdbGateway,
+  type TmdbGatewayConfig,
+  type TmdbMediaFetchResult,
+} from "./tmdb.ts";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -204,6 +212,8 @@ export interface ApproveChangeRequestInput {
   catalogConfig?: CatalogGatewayConfig;
   tmdbConfig?: TmdbGatewayConfig;
   tmdbGateway?: TmdbGateway;
+  /** As fetched by the caller; else fetched here when a catalog duplicate may merge (#411). */
+  targetTmdbSeasons?: TmdbSeasonStructure | null;
   allowedStatuses?: readonly ChangeRequestStatus[];
   now?: Date;
 }
@@ -216,6 +226,12 @@ export interface ApproveChangeRequestInTransactionInput {
   conflictReason?: string | null;
   prefetchedCatalog?: CatalogTargetSnapshot | null;
   prefetchedTmdb?: TmdbMediaFetchResult | null;
+  /**
+   * TMDB's season structure for the series the request's media holds, fetched before the
+   * transaction (`fetchApprovalTargetTmdbSeasons`): a catalog duplicate the approval merges is
+   * placed on its seasons, as exploration and convergence place it (#411).
+   */
+  targetTmdbSeasons?: TmdbSeasonStructure | null;
   allowedStatuses?: readonly ChangeRequestStatus[];
   replacesAssociationId?: string | null;
   enforceUnlockedCheck?: boolean;
@@ -1421,6 +1437,70 @@ export async function listChangeRequests(
   };
 }
 
+/**
+ * TMDB's season structure for the series a change request's media holds, confirmed, when another
+ * media holds the request's catalog collection (#411). Approval may merge that media as a catalog
+ * duplicate, and places it on the series' seasons as exploration and convergence do: an entry of
+ * unknown count (「喜人奇妙夜3」, 0 集) goes on the season its title names only on a series confirmed
+ * this way (#394). Fetched before approval's transaction, outside its locks. Null when no other
+ * media holds the collection, the media holds no confirmed TMDB ID, or TMDB fails: the merge then
+ * places the entry on the media's own seasons alone, as before.
+ */
+export async function fetchApprovalTargetTmdbSeasons(
+  db: DbExecutor,
+  cr: { mediaId: string | null; targetExternalKey: string; namespace: string; nativeId: string },
+  gateway: TmdbGateway,
+): Promise<TmdbSeasonStructure | null> {
+  if (!isCatalogNamespace(cr.namespace)) return null;
+  const target = parseTargetKey(cr.targetExternalKey);
+  const mediaId = cr.mediaId
+    ? await resolveCanonicalMediaIdInTx(db, cr.mediaId)
+    : target
+      ? ((await resolveExistingMediaByTarget(db, target))?.media.id ?? null)
+      : null;
+  if (!mediaId) return null;
+  const heldElsewhere = await db
+    .selectFrom("associations")
+    .select("id")
+    .where("is_external_id", "=", false)
+    .where("namespace", "=", cr.namespace)
+    .where("native_id", "=", cr.nativeId)
+    .where("status", "!=", "delisted")
+    .where("media_id", "!=", mediaId)
+    .executeTakeFirst();
+  if (!heldElsewhere) return null;
+  const held = await db
+    .selectFrom("associations")
+    .select("native_id")
+    .where("is_external_id", "=", true)
+    .where("namespace", "=", "tmdb")
+    .where("status", "=", "confirmed")
+    .where("media_id", "=", mediaId)
+    .executeTakeFirst();
+  const tmdb = held ? parseTmdbNativeId(held.native_id) : null;
+  if (!held || !tmdb) return null;
+  try {
+    const fetched = await gateway.fetchMediaSnapshotAndExternalIds(tmdb.type, tmdb.id);
+    return fetched?.externalIds.tmdb === held.native_id ? tmdbSeasonStructure(fetched) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A TMDB catalog snapshot's season structure, for approval's duplicate merges (#411). */
+function catalogTmdbSeasonStructure(
+  catalog: CatalogTargetSnapshot | null,
+): TmdbSeasonStructure | null {
+  const nativeId = catalog?.sourceNamespace === "tmdb" ? catalog.externalIds.tmdb : undefined;
+  return catalog && nativeId
+    ? {
+        nativeId,
+        seasons: catalog.snapshot.seasons,
+        titles: [catalog.snapshot.title, catalog.snapshot.originalTitle],
+      }
+    : null;
+}
+
 export async function approveChangeRequest(
   dbWrite: Db,
   outbound: OutboundClient,
@@ -1437,7 +1517,7 @@ export async function approveChangeRequest(
   // runs outside database locks.
   const preRead = await dbWrite
     .selectFrom("change_requests")
-    .select(["id", "status", "media_id", "target_external_key"])
+    .select(["id", "status", "media_id", "target_external_key", "namespace", "native_id"])
     .where("id", "=", input.changeRequestId)
     .executeTakeFirst();
 
@@ -1514,6 +1594,21 @@ export async function approveChangeRequest(
     prefetchedCatalog = resolvedCatalog.target;
   }
 
+  const targetTmdbSeasons =
+    input.targetTmdbSeasons ??
+    (await fetchApprovalTargetTmdbSeasons(
+      dbWrite,
+      {
+        mediaId: preRead.media_id,
+        targetExternalKey: preRead.target_external_key,
+        namespace: preRead.namespace,
+        nativeId: preRead.native_id,
+      },
+      input.catalogConfig?.tmdbGateway ??
+        input.tmdbGateway ??
+        createTmdbGateway(outbound, input.catalogConfig?.tmdb ?? input.tmdbConfig),
+    ));
+
   return dbWrite.transaction().execute((trx) =>
     approveChangeRequestInTransaction(trx, {
       changeRequestId: input.changeRequestId,
@@ -1522,6 +1617,7 @@ export async function approveChangeRequest(
       evidence: input.evidence,
       conflictReason: input.conflictReason,
       prefetchedCatalog,
+      targetTmdbSeasons,
       allowedStatuses,
       now: input.now,
     }),
@@ -1899,6 +1995,14 @@ export async function approveChangeRequestInTransaction(
   const prefetchedCatalog: CatalogTargetSnapshot | null =
     input.prefetchedCatalog ??
     (input.prefetchedTmdb ? buildCatalogTargetSnapshotFromTmdb(input.prefetchedTmdb) : null);
+  // The series a catalog duplicate merged below is placed on (#411): as fetched before the
+  // transaction, or the TMDB snapshot the media is created from. It counts only for a merge target
+  // holding that series' TMDB ID, confirmed.
+  const targetTmdbSeasons =
+    input.targetTmdbSeasons ??
+    (input.prefetchedTmdb
+      ? tmdbSeasonStructure(input.prefetchedTmdb)
+      : catalogTmdbSeasonStructure(prefetchedCatalog));
 
   // The media's merge lock comes before the request row: a merge of that media takes it and then
   // the requests it moves (`fenceMigratedEvidenceChecksInTx`), and approval takes it below (#254).
@@ -2106,6 +2210,7 @@ export async function approveChangeRequestInTransaction(
           actorUserId: input.reviewerUserId,
           reason: `cr_target_external_id_duplicate:${namespace}:${nativeId}`,
           acquireMergeLocks: true,
+          targetTmdbSeasons,
           now: input.now,
         });
         if (merge.merged) {
@@ -2553,6 +2658,7 @@ export async function approveChangeRequestInTransaction(
           reason: `cr_approve_catalog_duplicate:${namespace}:${nativeId}`,
           extraTitlesByMediaId,
           acquireMergeLocks: true,
+          targetTmdbSeasons,
           now,
         });
 

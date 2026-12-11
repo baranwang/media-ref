@@ -43,6 +43,7 @@ import {
   approveChangeRequestInTransaction,
   changeRequestUnchangedInTx,
   EVIDENCE_CHECK_JOB_TYPE,
+  fetchApprovalTargetTmdbSeasons,
   getChangeRequestById,
   isUuid,
   MediaServiceError,
@@ -586,6 +587,12 @@ function createUnguardedEvidenceCheck(options: EvidenceCheckJobOptions): JobHand
       options.catalogConfig?.tmdbGateway ??
       options.tmdbGateway ??
       createTmdbGateway(ctx.outbound, options.catalogConfig?.tmdb ?? options.tmdbConfig);
+    // The TMDB series a catalog duplicate the approval merges is placed on (#411), fetched
+    // before the commit's transaction.
+    const approvalTmdbSeasons = () =>
+      inJobPhase("fetch_tmdb_seasons", () =>
+        fetchApprovalTargetTmdbSeasons(ctx.db, changeRequest, tmdbGateway),
+      );
     catalogEvidence = await fetchSegmentEpisodeEvidence(
       tmdbGateway,
       catalogResult.target.evidence,
@@ -767,6 +774,7 @@ function createUnguardedEvidenceCheck(options: EvidenceCheckJobOptions): JobHand
       }
 
       // conflictResolution.kind === "auto_replace" (newPassed=true, oldPassed=false)
+      const targetTmdbSeasons = await approvalTmdbSeasons();
       return {
         status: "completed",
         result: {
@@ -785,6 +793,7 @@ function createUnguardedEvidenceCheck(options: EvidenceCheckJobOptions): JobHand
                 evidence: mergedConflictEvidence,
                 conflictReason: null,
                 prefetchedCatalog,
+                targetTmdbSeasons,
                 allowedStatuses: ["pending_evidence"],
                 replacesAssociationId,
                 enforceUnlockedCheck: true,
@@ -945,6 +954,7 @@ function createUnguardedEvidenceCheck(options: EvidenceCheckJobOptions): JobHand
     });
 
     if (gate.decision === "pass") {
+      const targetTmdbSeasons = await approvalTmdbSeasons();
       return {
         status: "completed",
         result: {
@@ -963,6 +973,7 @@ function createUnguardedEvidenceCheck(options: EvidenceCheckJobOptions): JobHand
                 evidence: evidenceRecord,
                 conflictReason: null,
                 prefetchedCatalog,
+                targetTmdbSeasons,
                 allowedStatuses: ["pending_evidence"],
                 replacesAssociationId,
                 enforceUnlockedCheck: true,
