@@ -2188,9 +2188,13 @@ function countMatchedIndependentTitles(
   return matchedGroups.size;
 }
 
-/** Whether TMDB lists the air year of at least one of `candidate`'s regular seasons. */
-function listsSeasonYears(candidate: TmdbIdentityDetails): boolean {
-  return candidate.snapshot.seasons.some((s) => s.season > 0 && s.airYear != null);
+/**
+ * Whether TMDB lists the air year and episode count of every one of `candidate`'s regular seasons.
+ * A season with either missing could still be the entry's, so such a rival can't be ruled out.
+ */
+function listsAllSeasonYearsAndCounts(candidate: TmdbIdentityDetails): boolean {
+  const regular = candidate.snapshot.seasons.filter((s) => s.season > 0);
+  return regular.length > 0 && regular.every((s) => s.airYear != null && s.episodeCount != null);
 }
 
 /** Whether `candidate` lists a regular season with the air year and episode count of one of `seasons`. */
@@ -2837,12 +2841,12 @@ function createTmdbLookup(
       // The submission is the parent's confirmed series and holds the entry on the season its title
       // names. A same-title show none of whose listed seasons holds it by year and count is another
       // show: 无耻之徒 第六季 (2009, 16 集) is UK tv:1906 S6, not US tv:34307, whose S6 is 2016's 12
-      // (#393). A rival with no season years listed, or with a regular season of the entry's year
+      // (#393). A rival with any regular season's year or count unlisted, or with a regular season of the entry's year
       // and count that the placement rules can't pick (two of them), can't be ruled out this way.
       if (
         parentPlaced &&
         !rivalPlaced &&
-        listsSeasonYears(other) &&
+        listsAllSeasonYearsAndCounts(other) &&
         !listsSeasonOfYearAndCount(other, [...ctx.media.snapshot.seasons, ...source.seasons])
       ) {
         const rival = evaluateTmdbIdentityMatch(ctx.media, source, finds, other);
