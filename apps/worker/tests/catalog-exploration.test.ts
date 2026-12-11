@@ -3073,7 +3073,7 @@ describe("catalog-group exploration", () => {
 
   // #326: a later season Douban titles with a bare trailing number or 「3rd season」. TMDB lists the
   // series under its plain title; the season of that number has the entry's year and count.
-  type SeriesSeason = [season: number, episodes: number, year: number];
+  type SeriesSeason = [season: number, episodes: number | null, year: number | null];
   const SHINYA_SEASONS: SeriesSeason[] = [
     [1, 10, 2009],
     [2, 10, 2011],
@@ -3105,7 +3105,7 @@ describe("catalog-group exploration", () => {
       seasons: s.seasons.map(([season, count, year]) => ({
         season_number: season,
         episode_count: count,
-        air_date: `${year}-04-01`,
+        air_date: year == null ? null : `${year}-04-01`,
       })),
       external_ids: {},
     });
@@ -3291,6 +3291,240 @@ describe("catalog-group exploration", () => {
       });
       expect(await externalIds(testDb, mediaId)).toEqual([]);
     }
+  });
+
+  // #393: Douban's per-season entries of the UK Shameless (tv:1906) and of the US one (tv:34307)
+  // share both titles, 无耻之徒 / Shameless. The search is not cut short; the entry's year and count
+  // land on the season its title names of only one of them, the series another media holds.
+  // S6, S9 and S11 of each are as TMDB lists them; the other seasons are illustrative.
+  const SHAMELESS_UK = {
+    id: 1906,
+    name: "无耻之徒",
+    originalName: "Shameless",
+    seasons: [
+      [1, 7, 2004],
+      [2, 10, 2005],
+      [3, 9, 2006],
+      [4, 15, 2007],
+      [5, 16, 2008],
+      [6, 16, 2009],
+      [7, 16, 2010],
+      [8, 22, 2011],
+      [9, 11, 2012],
+      [10, 9, 2012],
+      [11, 14, 2013],
+    ] satisfies SeriesSeason[],
+  };
+  const SHAMELESS_US = {
+    id: 34307,
+    name: "无耻之徒",
+    originalName: "Shameless",
+    seasons: [
+      [1, 12, 2011],
+      [2, 12, 2012],
+      [3, 12, 2013],
+      [4, 12, 2014],
+      [5, 12, 2015],
+      [6, 12, 2016],
+      [7, 12, 2016],
+      [8, 12, 2017],
+      [9, 14, 2018],
+      [10, 12, 2019],
+      [11, 12, 2020],
+    ] satisfies SeriesSeason[],
+  };
+  const shamelessUk = (
+    title: string,
+    season: number,
+    douban: string,
+    entry: { year: number; episodes: number },
+  ) => ({
+    title,
+    originalTitle: `Shameless Season ${season}`,
+    douban,
+    entry,
+    series: SHAMELESS_UK,
+    others: [SHAMELESS_US],
+    submit: { nativeId: "tv:1906", season },
+  });
+  const SHAMELESS_UK_SAMPLES = [
+    shamelessUk("无耻之徒 第六季", 6, "7162166", { year: 2009, episodes: 16 }),
+    shamelessUk("无耻之徒 第九季", 9, "10537097", { year: 2012, episodes: 11 }),
+    shamelessUk("无耻之徒 第十一季", 11, "22942964", { year: 2013, episodes: 14 }),
+  ];
+
+  test.each(SHAMELESS_UK_SAMPLES.map((sample) => [sample.title, sample] as const))(
+    "a same-title show that can't hold the season doesn't block the parent's confirmed series (#393): %s",
+    async (_, sample) => {
+      const { testDb, mediaId, parentId, mergedInto, runJobs } = await setupNumberedSeason({
+        ...sample,
+        parent: true,
+      });
+
+      expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+      expect(await mergedInto()).toBe(parentId);
+      expect(await externalIds(testDb, mediaId)).toEqual([]);
+    },
+  );
+
+  test("the US show's season merges into the parent holding tv:34307 the same way (#393)", async () => {
+    // 无耻之徒(美版) 第九季: 2018 with 14 episodes is US S9; UK tv:1906 lists no regular 2018
+    // season. Its specials (illustrative) aired in 2018, so it passes the whole-show year check.
+    const { parentId, mergedInto, runJobs } = await setupNumberedSeason({
+      title: "无耻之徒(美版) 第九季",
+      originalTitle: "Shameless Season 9",
+      douban: "27080867",
+      entry: { year: 2018, episodes: 14 },
+      series: SHAMELESS_US,
+      others: [
+        {
+          ...SHAMELESS_UK,
+          seasons: [...SHAMELESS_UK.seasons, [0, 4, 2018]] satisfies SeriesSeason[],
+        },
+      ],
+      submit: { nativeId: "tv:34307", season: 9 },
+      parent: true,
+    });
+
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(await mergedInto()).toBe(parentId);
+  });
+
+  test("without a parent holding the series, a same-title show still makes it ambiguous (#393)", async () => {
+    // US S2 aired in 2012 too, so the US show passes the title and year check.
+    const { testDb, mediaId, toolReplies, mergedInto, runJobs } = await setupNumberedSeason(
+      SHAMELESS_UK_SAMPLES[1]!,
+    );
+
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({
+      ok: false,
+      error: "IDENTITY_CHECK_FAILED",
+      reason: "ambiguous_tmdb_find",
+    });
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+    expect(await mergedInto()).toBeNull();
+  });
+
+  test("a same-title show whose season also has the entry's year and count stays ambiguous (#393)", async () => {
+    // Illustrative: a show of the same titles whose S6 also aired in 2009 with 16 episodes.
+    const twin = {
+      ...SHAMELESS_US,
+      seasons: SHAMELESS_US.seasons.map(([season, episodes, year]): SeriesSeason =>
+        season === 6 ? [6, 16, 2009] : [season, episodes, year],
+      ),
+    };
+    const { testDb, mediaId, toolReplies, mergedInto, runJobs } = await setupNumberedSeason({
+      ...SHAMELESS_UK_SAMPLES[0]!,
+      others: [twin],
+      parent: true,
+    });
+
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({
+      ok: false,
+      error: "IDENTITY_CHECK_FAILED",
+      reason: "ambiguous_tmdb_find",
+    });
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+    expect(await mergedInto()).toBeNull();
+  });
+
+  test("a same-title show whose season of the entry's count lists no air date stays ambiguous (#393)", async () => {
+    // Illustrative: TMDB lists the twin's S9 with 11 episodes but no date, so it can't be ruled out.
+    const twin = {
+      ...SHAMELESS_US,
+      seasons: SHAMELESS_US.seasons.map(([season, episodes, year]): SeriesSeason =>
+        season === 9 ? [9, 11, null] : [season, episodes, year],
+      ),
+    };
+    const { testDb, mediaId, toolReplies, mergedInto, runJobs } = await setupNumberedSeason({
+      ...SHAMELESS_UK_SAMPLES[1]!,
+      others: [twin],
+      parent: true,
+    });
+
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({
+      ok: false,
+      error: "IDENTITY_CHECK_FAILED",
+      reason: "ambiguous_tmdb_find",
+    });
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+    expect(await mergedInto()).toBeNull();
+  });
+
+  test("a same-title show whose season of the entry's year lists no episode count stays ambiguous (#393)", async () => {
+    // Illustrative: TMDB lists the twin's S9 as 2012 with no episode count, so it can't be ruled out.
+    const twin = {
+      ...SHAMELESS_US,
+      seasons: SHAMELESS_US.seasons.map(([season, episodes, year]): SeriesSeason =>
+        season === 9 ? [9, null, 2012] : [season, episodes, year],
+      ),
+    };
+    const { testDb, mediaId, toolReplies, mergedInto, runJobs } = await setupNumberedSeason({
+      ...SHAMELESS_UK_SAMPLES[1]!,
+      others: [twin],
+      parent: true,
+    });
+
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({
+      ok: false,
+      error: "IDENTITY_CHECK_FAILED",
+      reason: "ambiguous_tmdb_find",
+    });
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+    expect(await mergedInto()).toBeNull();
+  });
+
+  test("a same-title show without the named season, airing in the entry's year, stays ambiguous (#393)", async () => {
+    // Illustrative: a show of the same titles whose last season, 2012, has aired 3 episodes so far.
+    const airing = {
+      ...SHAMELESS_US,
+      seasons: [
+        [1, 12, 2009],
+        [2, 3, 2012],
+      ] satisfies SeriesSeason[],
+    };
+    const { testDb, mediaId, toolReplies, mergedInto, runJobs } = await setupNumberedSeason({
+      ...SHAMELESS_UK_SAMPLES[1]!,
+      others: [airing],
+      parent: true,
+    });
+
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({
+      ok: false,
+      error: "IDENTITY_CHECK_FAILED",
+      reason: "ambiguous_tmdb_find",
+    });
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+    expect(await mergedInto()).toBeNull();
+  });
+
+  test("a same-title show with two seasons of the entry's year and count stays ambiguous (#393)", async () => {
+    // Illustrative: the placement can't pick between them, but either could be the entry.
+    const twin = {
+      ...SHAMELESS_US,
+      seasons: SHAMELESS_US.seasons.map(([season, episodes, year]): SeriesSeason =>
+        season === 2 || season === 3 ? [season, 11, 2012] : [season, episodes, year],
+      ),
+    };
+    const { testDb, mediaId, toolReplies, mergedInto, runJobs } = await setupNumberedSeason({
+      ...SHAMELESS_UK_SAMPLES[1]!,
+      others: [twin],
+      parent: true,
+    });
+
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({
+      ok: false,
+      error: "IDENTITY_CHECK_FAILED",
+      reason: "ambiguous_tmdb_find",
+    });
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+    expect(await mergedInto()).toBeNull();
   });
 
   // #386: 「干杯酒吧 第九季」 takes the whole series' TMDB ID (tv:141) through the IMDb chain, no
