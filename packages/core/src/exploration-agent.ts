@@ -2773,6 +2773,35 @@ function createTmdbLookup(
       );
     }
   };
+  /** The season this per-season entry's title names, or null. */
+  const entrySeasonNumber = () =>
+    // A bare 「深夜食堂3」 names season 3 here too: the placement checks its year and count (#326).
+    titleSeasonNumber(ctx.media.snapshot.title) ??
+    titleSeasonNumber(ctx.media.snapshot.originalTitle) ??
+    titleSeasonSuffix(ctx.media.snapshot.title)?.season ??
+    titleSeasonSuffix(ctx.media.snapshot.originalTitle)?.season ??
+    null;
+  /**
+   * Whether a same-title `rival` is shown to be another show by the season the entry's title names:
+   * it lists that season, dated more than a year from the entry (无耻之徒 第九季 2012 vs US tv:34307
+   * S9 2018, #393), and its last season isn't one of the entry's year still short of its count (a
+   * season partly aired proves nothing). A rival lacking that season isn't ruled out.
+   */
+  const namedSeasonRulesOut = (rival: TmdbIdentityDetails) => {
+    const named = entrySeasonNumber();
+    const own = ctx.media.snapshot.seasons.filter((s) => s.season > 0);
+    const entry = own.length === 1 ? own[0]! : null;
+    if (named === null || !entry || entry.airYear == null) return false;
+    const regular = rival.snapshot.seasons.filter((s) => s.season > 0);
+    const season = regular.find((s) => s.season === named);
+    if (!season || season.airYear == null || Math.abs(season.airYear - entry.airYear) <= 1)
+      return false;
+    const last = regular.reduce((a, b) => (b.season > a.season ? b : a));
+    return !(
+      (last.airYear == null || last.airYear === entry.airYear) &&
+      last.episodeCount < entry.episodeCount
+    );
+  };
   /**
    * Whether `candidate` is another media's confirmed TMDB ID (the parent series) and this
    * per-season entry lands on the season its title names, by air year and episode count. A search
@@ -2784,13 +2813,7 @@ function createTmdbLookup(
   const isPlacedSeasonOfConfirmedParent = async (candidate: TmdbIdentityDetails) => {
     const tmdbId = candidate.externalIds.tmdb;
     if (ctx.media.type !== "tv" || !tmdbId || !countPlacesEntry(candidate)) return false;
-    // A bare 「深夜食堂3」 names season 3 here too: the placement below checks its year and count (#326).
-    const named =
-      titleSeasonNumber(ctx.media.snapshot.title) ??
-      titleSeasonNumber(ctx.media.snapshot.originalTitle) ??
-      titleSeasonSuffix(ctx.media.snapshot.title)?.season ??
-      titleSeasonSuffix(ctx.media.snapshot.originalTitle)?.season ??
-      null;
+    const named = entrySeasonNumber();
     if (named === null || placeEntrySeason(candidate)?.season !== named) return false;
     const parent = await ctx.db
       .selectFrom("associations")
@@ -2848,7 +2871,8 @@ function createTmdbLookup(
         parentPlaced &&
         !rivalPlaced &&
         listsAllSeasonYearsAndCounts(other) &&
-        !listsSeasonOfYearAndCount(other, [...ctx.media.snapshot.seasons, ...source.seasons])
+        !listsSeasonOfYearAndCount(other, [...ctx.media.snapshot.seasons, ...source.seasons]) &&
+        namedSeasonRulesOut(other)
       ) {
         const rival = evaluateTmdbIdentityMatch(ctx.media, source, finds, other);
         if ("matchedBy" in rival && rival.matchedBy !== "title")

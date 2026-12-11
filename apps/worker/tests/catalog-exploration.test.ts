@@ -3343,6 +3343,31 @@ describe("catalog-group exploration", () => {
     expect(await mergedInto()).toBeNull();
   });
 
+  test("a same-title show without the named season, airing in the entry's year, stays ambiguous (#393)", async () => {
+    // Illustrative: a show of the same titles whose last season, 2012, has aired 3 episodes so far.
+    const airing = {
+      ...SHAMELESS_US,
+      seasons: [
+        [1, 12, 2009],
+        [2, 3, 2012],
+      ] satisfies SeriesSeason[],
+    };
+    const { testDb, mediaId, toolReplies, mergedInto, runJobs } = await setupNumberedSeason({
+      ...SHAMELESS_UK_SAMPLES[1]!,
+      others: [airing],
+      parent: true,
+    });
+
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({
+      ok: false,
+      error: "IDENTITY_CHECK_FAILED",
+      reason: "ambiguous_tmdb_find",
+    });
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+    expect(await mergedInto()).toBeNull();
+  });
+
   test("a same-title show with two seasons of the entry's year and count stays ambiguous (#393)", async () => {
     // Illustrative: the placement can't pick between them, but either could be the entry.
     const twin = {
