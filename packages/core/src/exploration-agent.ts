@@ -2188,6 +2188,24 @@ function countMatchedIndependentTitles(
   return matchedGroups.size;
 }
 
+/** Whether TMDB lists the air year of at least one of `candidate`'s regular seasons. */
+function listsSeasonYears(candidate: TmdbIdentityDetails): boolean {
+  return candidate.snapshot.seasons.some((s) => s.season > 0 && s.airYear != null);
+}
+
+/** Whether `candidate` lists a regular season with the air year and episode count of one of `seasons`. */
+function listsSeasonOfYearAndCount(
+  candidate: TmdbIdentityDetails,
+  seasons: readonly { airYear?: number | null; episodeCount: number | null }[],
+): boolean {
+  return candidate.snapshot.seasons.some(
+    (s) =>
+      s.season > 0 &&
+      s.airYear != null &&
+      seasons.some((t) => t.airYear === s.airYear && t.episodeCount === s.episodeCount),
+  );
+}
+
 /** A matching season with fewer episodes than this is too common to corroborate identity. */
 const MIN_IDENTITY_SEASON_EPISODES = 4;
 
@@ -2755,7 +2773,8 @@ function createTmdbLookup(
    * per-season entry lands on the season its title names, by air year and episode count. A search
    * cut short could hide a same-title show, but not one that is also linked to the parent and
    * holds that season: the parent's own link tells the series apart (老友记 第三季 → tv:1668 S3,
-   * #271). Rivals the search did return are still judged below.
+   * #271). The search need not be cut short: a returned same-title show is judged by the same
+   * season placement below (#393).
    */
   const isPlacedSeasonOfConfirmedParent = async (candidate: TmdbIdentityDetails) => {
     const tmdbId = candidate.externalIds.tmdb;
@@ -2800,15 +2819,14 @@ function createTmdbLookup(
     if ("reason" in match) return match;
     const byTitle = match.matchedBy === "title";
     let seasonPlaced = placedSeason;
+    let parentPlaced = false;
     if (byTitle) {
       // A hit found but not yet inspected is inspected now, so it is judged as a rival (#271).
       await inspectUncheckedCandidates(budget);
-      if (truncated) {
-        if (!(await isPlacedSeasonOfConfirmedParent(candidate)))
-          return { reason: "incomplete_tmdb_search" };
-        // The submission now rests on its season placement, so rivals are judged on theirs too.
-        seasonPlaced = true;
-      }
+      parentPlaced = await isPlacedSeasonOfConfirmedParent(candidate);
+      if (truncated && !parentPlaced) return { reason: "incomplete_tmdb_search" };
+      // The submission now rests on its season placement, so rivals are judged on theirs too.
+      if (parentPlaced) seasonPlaced = true;
     }
     for (const [key, other] of candidates) {
       if (byTitle && other === undefined) return { reason: "incomplete_tmdb_search" };
@@ -2816,6 +2834,22 @@ function createTmdbLookup(
       // A rival the same placement rules reach has the same evidence the submission relied on.
       const rivalRange = entryRange !== null && (await couldHoldEntryRange(other, budget.signal));
       const rivalPlaced = (seasonPlaced && countPlacesEntry(other)) || rivalRange;
+      // The submission is the parent's confirmed series and holds the entry on the season its title
+      // names. A same-title show none of whose listed seasons holds it by year and count is another
+      // show: 无耻之徒 第六季 (2009, 16 集) is UK tv:1906 S6, not US tv:34307, whose S6 is 2016's 12
+      // (#393). A rival with no season years listed, or with a regular season of the entry's year
+      // and count that the placement rules can't pick (two of them), can't be ruled out this way.
+      if (
+        parentPlaced &&
+        !rivalPlaced &&
+        listsSeasonYears(other) &&
+        !listsSeasonOfYearAndCount(other, [...ctx.media.snapshot.seasons, ...source.seasons])
+      ) {
+        const rival = evaluateTmdbIdentityMatch(ctx.media, source, finds, other);
+        if ("matchedBy" in rival && rival.matchedBy !== "title")
+          return { reason: "ambiguous_tmdb_find" };
+        continue;
+      }
       const rival = evaluateTmdbIdentityMatch(
         ctx.media,
         source,
