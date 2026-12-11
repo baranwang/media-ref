@@ -2190,11 +2190,12 @@ function countMatchedIndependentTitles(
 
 /**
  * Whether TMDB lists the air year and episode count of every one of `candidate`'s regular seasons.
- * A season with either missing could still be the entry's, so such a rival can't be ruled out.
+ * A season with either missing (TMDB's parse leaves a missing count 0) could still be the entry's,
+ * so such a rival can't be ruled out.
  */
 function listsAllSeasonYearsAndCounts(candidate: TmdbIdentityDetails): boolean {
   const regular = candidate.snapshot.seasons.filter((s) => s.season > 0);
-  return regular.length > 0 && regular.every((s) => s.airYear != null && s.episodeCount != null);
+  return regular.length > 0 && regular.every((s) => s.airYear != null && s.episodeCount > 0);
 }
 
 /** Whether `candidate` lists a regular season with the air year and episode count of one of `seasons`. */

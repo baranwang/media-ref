@@ -2938,7 +2938,7 @@ describe("catalog-group exploration", () => {
 
   // #326: a later season Douban titles with a bare trailing number or 「3rd season」. TMDB lists the
   // series under its plain title; the season of that number has the entry's year and count.
-  type SeriesSeason = [season: number, episodes: number, year: number | null];
+  type SeriesSeason = [season: number, episodes: number | null, year: number | null];
   const SHINYA_SEASONS: SeriesSeason[] = [
     [1, 10, 2009],
     [2, 10, 2011],
@@ -3301,6 +3301,30 @@ describe("catalog-group exploration", () => {
       ...SHAMELESS_US,
       seasons: SHAMELESS_US.seasons.map(([season, episodes, year]): SeriesSeason =>
         season === 9 ? [9, 11, null] : [season, episodes, year],
+      ),
+    };
+    const { testDb, mediaId, toolReplies, mergedInto, runJobs } = await setupNumberedSeason({
+      ...SHAMELESS_UK_SAMPLES[1]!,
+      others: [twin],
+      parent: true,
+    });
+
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({
+      ok: false,
+      error: "IDENTITY_CHECK_FAILED",
+      reason: "ambiguous_tmdb_find",
+    });
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+    expect(await mergedInto()).toBeNull();
+  });
+
+  test("a same-title show whose season of the entry's year lists no episode count stays ambiguous (#393)", async () => {
+    // Illustrative: TMDB lists the twin's S9 as 2012 with no episode count, so it can't be ruled out.
+    const twin = {
+      ...SHAMELESS_US,
+      seasons: SHAMELESS_US.seasons.map(([season, episodes, year]): SeriesSeason =>
+        season === 9 ? [9, null, 2012] : [season, episodes, year],
       ),
     };
     const { testDb, mediaId, toolReplies, mergedInto, runJobs } = await setupNumberedSeason({
