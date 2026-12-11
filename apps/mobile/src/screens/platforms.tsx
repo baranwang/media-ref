@@ -1,7 +1,7 @@
 import { PLATFORM_NAMESPACES } from "@media-ref/client";
 import { ScrollView, Switch, View } from "react-native";
 import { setPlatformEnabled, useMyPlatforms } from "../lib/store";
-import { Badge, Card, color, label, T, type } from "../ui";
+import { Logo, Card, color, label, T, type } from "../ui";
 
 export default function Platforms() {
   const { mine, installed } = useMyPlatforms();
@@ -26,7 +26,7 @@ export default function Platforms() {
               paddingVertical: 11,
             }}
           >
-            <Badge ns={ns} size={28} />
+            <Logo ns={ns} size={28} />
             <View style={{ flex: 1 }}>
               <T style={type.body}>{label(ns)}</T>
               <T style={type.footnote} c={installed.has(ns) ? color.tint : color.secondary}>

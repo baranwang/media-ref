@@ -74,6 +74,8 @@ export const TRENDING_CACHE_TTL_SECONDS = 3600;
 /** An empty or failed shelf is remembered briefly in simple caches so a blocked upstream is not retried per page view. */
 export const TRENDING_FAILURE_TTL_SECONDS = 60;
 export const DETAIL_CACHE_TTL_SECONDS = 6 * 3600;
+/** A hung catalog upstream must not hold a browse RPC open until the edge cuts it off. */
+export const CATALOG_FETCH_TIMEOUT_MS = 8_000;
 export const TMDB_POSTER_BASE = "https://image.tmdb.org/t/p/w500";
 export const TMDB_BACKDROP_BASE = "https://image.tmdb.org/t/p/w1280";
 const DOUBAN_REXXAR_BASE = "https://m.douban.com/rexxar/api/v2";
@@ -135,7 +137,7 @@ async function fetchJson(
   namespace: string,
   url: string,
   headers: Record<string, string>,
-  timeoutMs?: number,
+  timeoutMs = CATALOG_FETCH_TIMEOUT_MS,
 ): Promise<unknown> {
   let response: ExternalHttpResponse;
   try {

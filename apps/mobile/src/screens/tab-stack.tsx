@@ -7,9 +7,17 @@ export function TabStack({ children }: { children: ReactNode }) {
   return (
     <Stack
       screenOptions={{
+        // Tint is for buttons and the back arrow; without the title colors below it tints titles too.
         headerTintColor: color.tint,
-        headerTitleStyle: { color: color.label },
-        headerLargeTitleStyle: { color: color.label },
+        headerBackButtonDisplayMode: "minimal",
+        headerTitleStyle: { color: "#fff" },
+        headerLargeTitleStyle: { color: "#fff" },
+        // No bar of its own: the large title collapses into a see-through bar, and iOS blurs the
+        // content scrolling under it, instead of a gray block on top of the list.
+        headerStyle: { backgroundColor: "transparent" },
+        headerLargeStyle: { backgroundColor: "transparent" },
+        headerShadowVisible: false,
+        headerLargeTitleShadowVisible: false,
         contentStyle: { backgroundColor: color.background },
       }}
     >

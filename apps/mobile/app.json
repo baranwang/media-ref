@@ -4,12 +4,19 @@
     "slug": "media-ref",
     "scheme": "mediaref",
     "version": "1.0.0",
-    "orientation": "portrait",
+    "runtimeVersion": {
+      "policy": "fingerprint"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/055bc2a4-2f58-4484-a011-7d9e0be6fd6a"
+    },
+    "orientation": "default",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "automatic",
+    "userInterfaceStyle": "dark",
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "org.mediaref.app",
+      "icon": "./assets/app.icon",
       "infoPlist": {
         "LSApplicationQueriesSchemes": ["bilibili", "tenvideo", "iqiyi", "youku", "imgotv"]
       }
@@ -29,7 +36,14 @@
     "locales": {
       "zh-Hans": "./locales/zh-Hans.json"
     },
-    "plugins": ["./plugins/with-siri-shortcuts", "expo-router", "expo-image", "expo-sqlite"],
+    "plugins": [
+      "./plugins/with-siri-shortcuts",
+      "expo-router",
+      "expo-image",
+      "expo-sqlite",
+      "expo-web-browser",
+      "expo-font"
+    ],
     "extra": {
       "eas": {
         "projectId": "055bc2a4-2f58-4484-a011-7d9e0be6fd6a"

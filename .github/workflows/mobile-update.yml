@@ -1,0 +1,33 @@
+# Publishes the JS bundle of apps/mobile as an EAS Update to the production channel.
+# Only builds whose native fingerprint matches (runtimeVersion policy "fingerprint") pick it up;
+# native changes need a release through release.yml instead.
+name: mobile-update
+
+on:
+  workflow_dispatch:
+    inputs:
+      message:
+        description: What this update changes
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      # @media-ref/client imports generated protobuf descriptors, which are not in git.
+      - run: bunx vp run @media-ref/client#gen
+      - name: Publish update
+        working-directory: apps/mobile
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          MESSAGE: ${{ inputs.message }}
+        run: bunx eas-cli update --platform ios --channel production --environment production --message "$MESSAGE" --non-interactive

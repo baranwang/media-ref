@@ -10,6 +10,10 @@ export default function Layout() {
         name="index"
         options={{ title: "想看什么？", headerLargeTitleEnabled: true, headerTransparent: true }}
       />
+      <Stack.Screen
+        name="discover/[catalog]"
+        options={{ headerLargeTitleEnabled: true, headerTransparent: true }}
+      />
     </TabStack>
   );
 }

@@ -580,6 +580,7 @@ export {
   type OutboundProxyConfig,
 } from "./outbound.ts";
 export {
+  CATALOG_FETCH_TIMEOUT_MS,
   TRENDING_CACHE_TTL_SECONDS,
   TRENDING_FAILURE_TTL_SECONDS,
   getCatalogDetail,
