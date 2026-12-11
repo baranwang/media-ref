@@ -3756,6 +3756,35 @@ describe("catalog-group exploration", () => {
       true,
     ],
     [
+      "the episodes both list are named only by a full-width number",
+      {
+        ...undercover,
+        series: {
+          ...UNDERCOVER,
+          episodes: {
+            1: UNDERCOVER_EPISODES.map(([, date], i): [string, string] => [
+              `第${String(i + 1).replace(/\d/g, (d) => String.fromCharCode(0xff10 + Number(d)))}集`,
+              date,
+            ]),
+          },
+        },
+        others: [
+          {
+            ...UNDERCOVER_DUPLICATE,
+            name: "卧底厨神",
+            originalName: "언더커버 셰프",
+            episodes: {
+              1: UNDERCOVER_EPISODES.map(([, date], i): [string, string] => [
+                `Episode ${String(i + 1).replace(/\d/g, (d) => String.fromCharCode(0xff10 + Number(d)))}`,
+                date,
+              ]),
+            },
+          },
+        ],
+      },
+      true,
+    ],
+    [
       "a same-title show lists no episodes",
       {
         ...undercover,

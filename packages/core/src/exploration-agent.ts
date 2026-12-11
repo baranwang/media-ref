@@ -2226,6 +2226,11 @@ const TMDB_PLACEHOLDER_NAME =
 const GENERIC_EPISODE_NAME =
   /^(?:第\s*[\d一二三四五六七八九十百零〇]+\s*[集话話期回]|(?:episode|ep\.?)\s*\d+|\d+)$/iu;
 
+/** NFKC first, so full-width 「第１集」/「Episode １」 count as numbered names too. */
+function isGenericEpisodeName(title: string): boolean {
+  return GENERIC_EPISODE_NAME.test(title.normalize("NFKC").trim());
+}
+
 function hasTmdbPlaceholderName(candidate: TmdbIdentityDetails): boolean {
   return [candidate.snapshot.title, candidate.snapshot.originalTitle].some((title) => {
     const bare = title
@@ -2905,7 +2910,8 @@ function createTmdbLookup(
             const f = eb[i]!;
             return (
               e.title !== null &&
-              !GENERIC_EPISODE_NAME.test(e.title.trim()) &&
+              !isGenericEpisodeName(e.title) &&
+              !isGenericEpisodeName(f.title ?? "") &&
               e.airDate !== null &&
               e.episode === f.episode &&
               normalizeTitleForComparison(e.title) === normalizeTitleForComparison(f.title ?? "") &&
