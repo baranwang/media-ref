@@ -33,6 +33,12 @@ export interface CoverageSegment {
   associationId?: string;
   /** A film's page with only trailers so far: the platform marks the film not released yet. */
   previewOnly?: boolean;
+  /**
+   * A whole season mapped open-ended while the season is still airing: the bar spans the season,
+   * and the platform has put up episodes 1..airedThrough so far; the rest are still to come, not
+   * missing (#390).
+   */
+  airedThrough?: number;
 }
 
 export interface PlatformVariantRow {
@@ -235,6 +241,11 @@ function coverageEntry(assoc: Association, id: string) {
   };
 }
 
+/** "整季 · 连载中（已更新至第 18 集）": a whole season still airing, platform partway through (#390). */
+export function formatAiringSeasonLabel(airedThrough: number): string {
+  return `整季 · 连载中（已更新至第 ${airedThrough} 集）`;
+}
+
 /** What a film's bar holds: the feature, or only trailers while the film is not out there (#240). */
 export function formatMovieCoverageLabel(segment: Pick<CoverageSegment, "previewOnly">): string {
   return segment.previewOnly ? "预告 · 待上映" : "正片";
@@ -244,6 +255,7 @@ function segmentsBySeason(
   assoc: Association,
   seasons: MediaSeasonInfo[],
   isMovie: boolean,
+  airingSeason: number | null,
 ): Record<number, CoverageSegment[]> {
   const out: Record<number, CoverageSegment[]> = {};
   const bar = (
@@ -252,12 +264,14 @@ function segmentsBySeason(
     end: number,
     targetStart?: number,
     nonLinear?: boolean,
+    airedThrough?: number,
   ): CoverageSegment => ({
     ...coverageEntry(assoc, id),
     start,
     end,
     ...(targetStart !== undefined ? { targetStart } : {}),
     ...(nonLinear ? { nonLinear: true } : {}),
+    ...(airedThrough !== undefined ? { airedThrough } : {}),
   });
   // No segments = the association covers the whole media: one full bar per season (key 0 for movies).
   if (assoc.segments.length === 0) {
@@ -272,13 +286,26 @@ function segmentsBySeason(
   }
   assoc.segments.forEach((seg, index) => {
     const season = isMovie ? 0 : seg.season;
+    const seasonEnd = seasonEpisodeCount(seasons, seg.season);
     // An open-ended run reaches the season's end, but no further than the page's own episodes
     // (a 24-episode Douban entry on a 59-episode TMDB season). Out-of-order pages keep the season.
     const pageEnd =
       assoc.episodeCount && !seg.nonLinear
         ? seg.episodeStart + assoc.episodeCount - Math.max(seg.targetEpisodeStart, 1)
         : Infinity;
-    const openEnd = Math.min(seasonEpisodeCount(seasons, seg.season) || Infinity, pageEnd);
+    // A whole season mapped open-ended on a season still airing grows with the season: the page
+    // holds fewer episodes only because the rest have not aired yet, so the bar spans the season
+    // and marks how far the page has got (#390).
+    const airing =
+      !isMovie &&
+      seg.season === airingSeason &&
+      seg.episodeEnd === null &&
+      seg.episodeStart === 1 &&
+      seg.targetEpisodeStart <= 1 &&
+      !seg.nonLinear &&
+      seasonEnd > 0 &&
+      pageEnd < seasonEnd;
+    const openEnd = airing ? seasonEnd : Math.min(seasonEnd || Infinity, pageEnd);
     const end =
       seg.episodeEnd ??
       (isMovie
@@ -287,7 +314,14 @@ function segmentsBySeason(
           ? Math.max(openEnd, seg.episodeStart)
           : seg.episodeStart);
     (out[season] ??= []).push(
-      bar(`${assoc.id}-${index}`, seg.episodeStart, end, seg.targetEpisodeStart, seg.nonLinear),
+      bar(
+        `${assoc.id}-${index}`,
+        seg.episodeStart,
+        end,
+        seg.targetEpisodeStart,
+        seg.nonLinear,
+        airing ? pageEnd : undefined,
+      ),
     );
   });
   for (const list of Object.values(out)) list.sort((a, b) => a.start - b.start);
@@ -349,6 +383,7 @@ function buildPlatformRows(
   document: MediaDocument,
   seasons: MediaSeasonInfo[],
   isMovie: boolean,
+  airingSeason: number | null,
 ): PlatformVariantRow[] {
   const variants = new Map(document.variants.map((v) => [v.id, v]));
   const groups = new Map<
@@ -375,7 +410,7 @@ function buildPlatformRows(
       label: variant?.label ?? "默认版本",
       isDefault: variant?.isDefault ?? true,
       segmentsBySeason: mergeSeasonMaps(
-        group.assocs.map((a) => segmentsBySeason(a, seasons, isMovie)),
+        group.assocs.map((a) => segmentsBySeason(a, seasons, isMovie, airingSeason)),
       ),
       allSeasonSegments: seasonRangeSegments(group.assocs, seasons),
     };
@@ -394,6 +429,7 @@ function buildCatalogRows(
   document: MediaDocument,
   seasons: MediaSeasonInfo[],
   isMovie: boolean,
+  airingSeason: number | null,
 ): CatalogDirectoryRow[] {
   const externalIdByNamespace = new Map<CatalogNamespace, ExternalId>();
   for (const ext of document.externalIds) {
@@ -453,7 +489,7 @@ function buildCatalogRows(
         ...(segmented.length > 0
           ? {
               segmentsBySeason: mergeSeasonMaps(
-                segmented.map((a) => segmentsBySeason(a, seasons, isMovie)),
+                segmented.map((a) => segmentsBySeason(a, seasons, isMovie, airingSeason)),
               ),
               allSeasonSegments: seasonRangeSegments(segmented, seasons),
             }
@@ -496,6 +532,9 @@ export function mediaItemFrom(
         .map((s) => ({ season: s.season, episodeCount: s.episodeCount }));
   const year = snapshot?.year ?? card?.year ?? null;
   const tmdb = document?.externalIds.find((id) => id.namespace === "tmdb");
+  // The catalog marks a series 连载中 (the page's statusLabel): its last season is the one airing.
+  const airingSeason =
+    !isMovie && detail?.status === "ongoing" ? (seasons.at(-1)?.season ?? null) : null;
   const catalogKey =
     card?.key ?? (tmdb ? `tmdb:${tmdb.nativeId}` : (document?.media.id ?? routeId));
 
@@ -521,7 +560,7 @@ export function mediaItemFrom(
     seasons,
     totalEpisodes: seasons.reduce((sum, s) => sum + s.episodeCount, 0) || undefined,
     defaultSeason: seasons.at(-1)?.season,
-    platformRows: document ? buildPlatformRows(document, seasons, isMovie) : [],
-    catalogRows: document ? buildCatalogRows(document, seasons, isMovie) : [],
+    platformRows: document ? buildPlatformRows(document, seasons, isMovie, airingSeason) : [],
+    catalogRows: document ? buildCatalogRows(document, seasons, isMovie, airingSeason) : [],
   };
 }

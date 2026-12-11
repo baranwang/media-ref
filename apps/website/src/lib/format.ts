@@ -1,6 +1,7 @@
 /** Display formatting shared by pages (Chinese UI). */
 
 export {
+  formatAiringSeasonLabel,
   formatEpisodeRange,
   formatMovieCoverageLabel,
   formatSegmentEpisodeLabel,

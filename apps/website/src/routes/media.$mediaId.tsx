@@ -47,7 +47,12 @@ import {
 import { TopNav } from "#/components/top-nav";
 import { useAppStore } from "#/lib/app-store";
 import { PLATFORM_COUNT } from "#/lib/catalogs";
-import { formatDate, formatMovieCoverageLabel, formatSegmentEpisodeLabel } from "#/lib/format";
+import {
+  formatAiringSeasonLabel,
+  formatDate,
+  formatMovieCoverageLabel,
+  formatSegmentEpisodeLabel,
+} from "#/lib/format";
 import { LONG_SERIES_SEASONS } from "#/lib/mappers";
 import { mediaSeo } from "#/lib/media-seo";
 import { mergedMediaRedirectTarget, parseMergedFromParam } from "#/lib/merged-media";
@@ -500,7 +505,11 @@ function MediaDetailPage() {
                           : `第 ${selectedSeason} 季${isLongSeries ? ` · ${totalEpisodesForAxis} 集` : ""} · 以 TMDB 的集数为准，横条是每个平台收录的集数`}
               </p>
             </div>
-            {platformRows.length > 0 && !isMovie && <CoverageLegend />}
+            {platformRows.length > 0 && !isMovie && (
+              <CoverageLegend
+                upcoming={platformSegments.some((s) => s.airedThrough !== undefined)}
+              />
+            )}
           </div>
 
           {platformRows.length === 0 ? (
@@ -652,14 +661,16 @@ function MediaDetailPage() {
                                       </div>
                                       <div className="order-last flex basis-full flex-wrap items-center gap-x-4 gap-y-1 lg:contents">
                                         <span className="shrink-0 text-xs text-muted-foreground lg:w-36">
-                                          {!isMovie
-                                            ? formatSegmentEpisodeLabel(
-                                                seg.start,
-                                                seg.end,
-                                                seg.nonLinear,
-                                                totalEpisodesForAxis,
-                                              )
-                                            : formatMovieCoverageLabel(seg)}
+                                          {isMovie
+                                            ? formatMovieCoverageLabel(seg)
+                                            : seg.airedThrough !== undefined
+                                              ? formatAiringSeasonLabel(seg.airedThrough)
+                                              : formatSegmentEpisodeLabel(
+                                                  seg.start,
+                                                  seg.end,
+                                                  seg.nonLinear,
+                                                  totalEpisodesForAxis,
+                                                )}
                                         </span>
                                         <div className="min-w-0 flex-auto lg:flex-1">
                                           {seg.status === "pending" ? (

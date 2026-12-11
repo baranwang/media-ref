@@ -157,23 +157,35 @@ export function Logo({ ns, size = 32 }: { ns: Namespace; size?: number }) {
   return toNative(NamespaceLogo({ namespace: ns }), size);
 }
 
-/** A season's coverage: lime = confirmed, amber = in review, gray = not on this page. */
+/**
+ * A season's coverage: lime = confirmed, amber = in review, gray = not on this page. A whole
+ * season still airing spans the season, the episodes not up yet drawn fainter (#390).
+ */
 export function CoverageBar({ segments, total }: { segments: CoverageSegment[]; total: number }) {
+  const part = (key: string, s: CoverageSegment, start: number, end: number, faint = false) => (
+    <View
+      key={key}
+      style={{
+        position: "absolute",
+        top: 0,
+        bottom: 0,
+        left: `${((start - 1) / total) * 100}%`,
+        width: `${((end - start + 1) / total) * 100}%`,
+        backgroundColor: s.status === "pending" ? color.pending : color.primary,
+        opacity: faint ? 0.4 : 1,
+      }}
+    />
+  );
   return (
     <View style={{ height: 6, borderRadius: 3, backgroundColor: color.fill, overflow: "hidden" }}>
-      {segments.map((s) => (
-        <View
-          key={s.id}
-          style={{
-            position: "absolute",
-            top: 0,
-            bottom: 0,
-            left: `${((s.start - 1) / total) * 100}%`,
-            width: `${((s.end - s.start + 1) / total) * 100}%`,
-            backgroundColor: s.status === "pending" ? color.pending : color.primary,
-          }}
-        />
-      ))}
+      {segments.flatMap((s) => {
+        const aired = s.airedThrough;
+        if (aired === undefined || aired >= s.end) return [part(s.id, s, s.start, s.end)];
+        return [
+          ...(aired >= s.start ? [part(s.id, s, s.start, aired)] : []),
+          part(`${s.id}-upcoming`, s, Math.max(aired + 1, s.start), s.end, true),
+        ];
+      })}
     </View>
   );
 }

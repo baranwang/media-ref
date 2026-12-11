@@ -176,7 +176,19 @@ export function MediaCardTitle({
           </Tabs>
         )}
 
-        <Section title="在哪看" aside={!isMovie && platformRows.length > 0 && <CoverageLegend />}>
+        <Section
+          title="在哪看"
+          aside={
+            !isMovie &&
+            platformRows.length > 0 && (
+              <CoverageLegend
+                upcoming={platformRows.some((r) =>
+                  r.segments.some((s) => s.airedThrough !== undefined),
+                )}
+              />
+            )
+          }
+        >
           {platformRows.length > 0 ? (
             <Matrix>
               {platformRows.map(({ row, segments }) => (
