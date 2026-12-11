@@ -28,7 +28,7 @@ type DbExecutor = Transaction<Database>;
 
 const TITLE_YEAR_SUFFIX_REGEX = /(?:\s*[([（【](?:19|20)\d{2}[)\]）】])+\s*$/u;
 const TITLE_SEASON_SUFFIX_REGEX =
-  /(?:\s*(?:第[一二三四五六七八九十\d]+[季部]|年番\s*[一二三四五六七八九十\d]+|Season\s+\d+|Series\s+\d+|Part\s+\d+|S0?\d{1,2}))+\s*$/iu;
+  /(?:\s*(?:第[一二三四五六七八九十\d]+[季部]|年番\s*[一二三四五六七八九十\d]+|Season\s+\d+|Series\s+\d+|Part\s+\d+|S0?\d{1,2}|[（(]\s*[上下]\s*[)）]|[上下][部篇]))+\s*$/iu;
 
 export interface MergeCandidateAssociation {
   id: string;
@@ -40,6 +40,8 @@ export interface MergeCandidateAssociation {
   segments: NormalizedSegment[];
   /** The collection's own episode count, where known (a Douban/Bangumi entry's 集数). */
   episodeCount?: number | null;
+  /** The collection's own title, where known (a Douban entry's 「京剧猫（上）」, #395). */
+  title?: string | null;
 }
 
 const ASSOCIATION_STATUS_RANK: Record<AssociationStatusRow, number> = {
@@ -267,6 +269,14 @@ interface SeasonPlacementSide {
   seasons: readonly SeasonSnapshot[];
   /** The source's title: a season it names (「第二季」) is needed to place split parts. */
   title?: string | null;
+  /** The source's original title, which may name the season where its title doesn't (#394). */
+  originalTitle?: string | null;
+  /**
+   * The target's: whether its seasons are those of a series whose identity other evidence already
+   * confirms, a TMDB ID the target (or another media) holds confirmed. Only then does an entry
+   * whose episode count is still unknown place by the season its title names (#394).
+   */
+  confirmedSeries?: boolean;
   /**
    * The target's: whether it already holds one of the show's catalog entries mapped whole onto a
    * season split into parts (`holdsCatalogEntryInParts`, #338). The show then counts in parts, so
@@ -367,8 +377,9 @@ export function titleSeasonSuffix(title: string | null | undefined): TitleSeason
  * same-year season whose count is the entry's split into parts (#225), the same-year season its
  * title names with one episode more than the entry (#291), or with one episode fewer for a later
  * season's entry placed on its own series (#386, `placeOwnCatalogEntryOnTmdbSeries`), the start of
- * the only season of a show its 「年番1」 title names (#317), or a season a reviewer named on
- * `MergeMedia` (#211).
+ * the only season of a show its 「年番1」 title names (#317), the season its title names in its air
+ * year while its episode count is still unknown, on a series other evidence confirms (#394), or a
+ * season a reviewer named on `MergeMedia` (#211).
  */
 export type CatalogEntrySeasonRule =
   | "same_year_and_count"
@@ -377,6 +388,7 @@ export type CatalogEntrySeasonRule =
   | "trailing_extra_episode"
   | "one_episode_fewer"
   | "first_annual_part"
+  | "named_season_unknown_count"
   | "requested";
 
 export interface CatalogEntrySeasonPlacement {
@@ -525,6 +537,9 @@ function catalogEntryOwnSeason(
  *   parts on in one season (「大主宰 年番1」, 52 集 of 2023 → TMDB S1's 157 of 2023, #317). The
  *   entry is its E1–E(N), as above; the later 年番 follow from E(N+1) (#241).
  *
+ * An entry whose episode count is still unknown (0: Douban lists none while a season airs) places
+ * only by the season its title names (`namedSeasonUnknownCount`, #394).
+ *
  * Season 0 never matches, a show from another year never matches, and two same-year regular
  * seasons that the episode count can't tell apart place nothing: a wrong season is worse than a
  * flagged one.
@@ -534,7 +549,8 @@ export function placeCatalogEntrySeason(
   target: SeasonPlacementSide,
 ): CatalogEntrySeasonPlacement | null {
   const only = catalogEntryOwnSeason(source, target);
-  if (!only || only.episodeCount <= 0 || only.airYear == null) return null;
+  if (!only || only.airYear == null) return null;
+  if (only.episodeCount <= 0) return namedSeasonUnknownCount(only, source, target);
   const sameYear = target.seasons.filter((s) => s.season > 0 && s.airYear === only.airYear);
   const exact = sameYear.filter((s) => s.episodeCount === only.episodeCount);
   if (exact.length === 1) return { season: exact[0]!.season, rule: "same_year_and_count" };
@@ -571,6 +587,52 @@ export function placeCatalogEntrySeason(
     sameYear.length === 1 &&
     sameYear[0]!.episodeCount > only.episodeCount
     ? { season: sameYear[0]!.season, rule: "first_annual_part", entryEpisodes: only.episodeCount }
+    : null;
+}
+
+/**
+ * The season an entry's title or original title names: 「我合成了全世界第3季」 → 3. A bare number or
+ * roman numeral at the end (「喜人奇妙夜3」, `titleSeasonSuffix`) counts from 2 on. Null when
+ * neither names one, or the two name different seasons.
+ */
+function entryNamedSeason(source: SeasonPlacementSide): number | null {
+  const named = [source.title, source.originalTitle].flatMap((title) => {
+    const explicit = titleSeasonNumber(title);
+    if (explicit !== null) return [explicit];
+    const suffix = titleSeasonSuffix(title);
+    return suffix && suffix.season >= 2 ? [suffix.season] : [];
+  });
+  return named.length > 0 && named.every((n) => n === named[0]) ? named[0]! : null;
+}
+
+/**
+ * Where an entry whose episode count is still unknown goes (#394): Douban lists 0 集 for a season
+ * that has just started, so no count can match. 「我合成了全世界第3季」 (2026, 0 集) is tv:337644's
+ * S3 (2026), though S2 aired in 2026 too: only the season its title (or original title) names
+ * tells them apart. That season must be a regular season of the target in the entry's air year, or
+ * one TMDB doesn't date yet when it is the series' last regular season and none before it aired
+ * after the entry's year. As the title alone names it, the target's series must be confirmed by
+ * other evidence (`confirmedSeries`). A title naming no season, another year, or a season the
+ * target doesn't list places nothing (`named_season_unknown_count`).
+ */
+function namedSeasonUnknownCount(
+  only: SeasonSnapshot,
+  source: SeasonPlacementSide,
+  target: SeasonPlacementSide,
+): CatalogEntrySeasonPlacement | null {
+  const airYear = only.airYear;
+  if (target.confirmedSeries !== true || airYear == null) return null;
+  const named = entryNamedSeason(source);
+  if (named === null || named < 1) return null;
+  const regular = target.seasons.filter((s) => s.season > 0);
+  const season = regular.find((s) => s.season === named);
+  if (!season) return null;
+  const placed = { season: named, rule: "named_season_unknown_count" as const };
+  if (season.airYear != null) return season.airYear === airYear ? placed : null;
+  const earlier = regular.filter((s) => s.season < named);
+  return named === Math.max(...regular.map((s) => s.season)) &&
+    earlier.every((s) => s.airYear != null && s.airYear <= airYear)
+    ? placed
     : null;
 }
 
@@ -874,7 +936,12 @@ export function placeCatalogEntrySeasonWithTmdb(
   tmdbNames: TmdbSeasonNames | null = null,
 ): TmdbCatalogEntryPlacement {
   const none = { placement: null, seasons: null, targetPlacement: null };
-  const placedOwn = placeCatalogEntrySeason(source, target);
+  // TMDB's seasons are given only for a target holding that series' TMDB ID, confirmed: the
+  // series is confirmed, and so is the target's own season list when it is TMDB's (#394).
+  const placedOwn = placeCatalogEntrySeason(
+    source,
+    tmdbSeasons && target.baseline === "tmdb" ? { ...target, confirmedSeries: true } : target,
+  );
   if (!tmdbSeasons) return { ...none, placement: placedOwn };
   // A target that is one Douban/Bangumi entry lists that entry's whole count, not the episodes
   // aired so far: a longer same-year entry is not that season still airing (#347). TMDB decides.
@@ -902,6 +969,7 @@ export function placeCatalogEntrySeasonWithTmdb(
   // when its seasons are TMDB's and it already held an entry in parts.
   const onTmdbTarget = {
     ...target,
+    confirmedSeries: true,
     countsInParts: targetPlacement
       ? targetPlacement.rule === "split_episodes"
       : extended && target.countsInParts === true,
@@ -921,7 +989,11 @@ export function placeCatalogEntrySeasonWithTmdb(
   )
     return none;
   if (extended || targetPlacement) return { placement, seasons: tmdbSeasons, targetPlacement };
-  return placement.rule === "same_year_and_count" || placement.rule === "split_episodes"
+  // A season the target doesn't list yet, named by an entry of unknown count (#394), is as sure as
+  // one its year and count name: TMDB sync just hasn't brought it in.
+  return placement.rule === "same_year_and_count" ||
+    placement.rule === "split_episodes" ||
+    placement.rule === "named_season_unknown_count"
     ? besideTargetOwnSeasons(placement, target, tmdbSeasons)
     : none;
 }
@@ -1156,14 +1228,18 @@ export type CatalogEntryEpisodeGapResult =
 export function placeCatalogEntryInEpisodeGap(
   source: SeasonPlacementSide,
   target: SeasonPlacementSide & {
-    associations: readonly Pick<
+    associations: readonly (Pick<
       MergeCandidateAssociation,
       "id" | "namespace" | "segments" | "episodeCount"
-    >[];
+    > &
+      Partial<Pick<MergeCandidateAssociation, "title" | "status">>)[];
   },
   episodes: SeasonEpisodeAirDates | null = null,
 ): CatalogEntryEpisodeGapResult | null {
   const own = catalogEntryOwnSeason(source, target);
+  const part = titleSeasonPart(source.title) ?? titleSeasonPart(source.originalTitle);
+  if (part?.part === 2)
+    return placeSecondPartInEpisodeGap(own, part.base, source, target, episodes);
   const named = titleSeasonNumber(source.title);
   if (!own || own.episodeCount <= 0 || own.airYear == null || named === null || named < 2)
     return null;
@@ -1184,22 +1260,10 @@ export function placeCatalogEntryInEpisodeGap(
     },
   });
 
-  // Each entry's mapped run on that season, in the target's numbering.
-  const runs: Array<{ id: string; start: number; end: number }> = [];
-  for (const a of target.associations) {
-    if (a.namespace !== source.baseline) continue;
-    if (a.segments.length === 0)
-      return refuse("whole_media_catalog_entry", { associationId: a.id });
-    for (const s of a.segments) {
-      if (s.season !== season.season || s.baseline !== target.baseline) continue;
-      const end = s.needsReview ? null : catalogEntrySegmentEnd(s, a.episodeCount);
-      if (end === null || end > season.episodeCount)
-        return refuse("unknown_catalog_entry_positions", { associationId: a.id });
-      runs.push({ id: a.id, start: s.episodeStart, end });
-    }
-  }
+  const mapped = catalogEntryRuns(source, target, season);
+  if (!Array.isArray(mapped)) return refuse(mapped.reason, { associationId: mapped.associationId });
+  const runs = mapped;
   if (runs.length === 0) return null;
-  runs.sort((a, b) => a.start - b.start);
 
   const gaps: Array<{ start: number; end: number }> = [];
   let next = 1;
@@ -1236,6 +1300,124 @@ export function placeCatalogEntryInEpisodeGap(
       return refuse("episode_gap_air_dates_mismatch", { gap, airDates: dates });
   }
   return { ok: true, season: season.season, firstEpisode: gap.start };
+}
+
+type GapTarget = Parameters<typeof placeCatalogEntryInEpisodeGap>[1];
+type CatalogEntryRun = { id: string; start: number; end: number };
+
+/**
+ * Each of the target's entries in the source's namespace mapped on `season`, as runs in the
+ * target's numbering sorted by start; or why their positions aren't known: an entry covering the
+ * whole media, or a segment whose end isn't known or runs past the season.
+ */
+function catalogEntryRuns(
+  source: SeasonPlacementSide,
+  target: GapTarget,
+  season: SeasonSnapshot,
+): CatalogEntryRun[] | { reason: string; associationId: string } {
+  const runs: CatalogEntryRun[] = [];
+  for (const a of target.associations) {
+    if (a.namespace !== source.baseline) continue;
+    if (a.segments.length === 0)
+      return { reason: "whole_media_catalog_entry", associationId: a.id };
+    for (const s of a.segments) {
+      if (s.season !== season.season || s.baseline !== target.baseline) continue;
+      const end = s.needsReview ? null : catalogEntrySegmentEnd(s, a.episodeCount);
+      if (end === null || end > season.episodeCount)
+        return { reason: "unknown_catalog_entry_positions", associationId: a.id };
+      runs.push({ id: a.id, start: s.episodeStart, end });
+    }
+  }
+  return runs.sort((a, b) => a.start - b.start);
+}
+
+/**
+ * A title naming one of two parts Douban splits a season into: 「京剧猫（上）」 → part 1 of
+ * 「京剧猫」, 「京剧猫（下）」 → part 2 (#395). Also 「上部」/「下部」 and 「上篇」/「下篇」.
+ */
+export function titleSeasonPart(
+  title: string | null | undefined,
+): { base: string; part: 1 | 2 } | null {
+  const m = title
+    ? /^(.*\S)\s*(?:[（(]\s*([上下])\s*[)）]|([上下])[部篇])$/u.exec(title.trim())
+    : null;
+  if (!m) return null;
+  const base = m[1]!.trim();
+  return base ? { base, part: (m[2] ?? m[3]) === "上" ? 1 : 2 } : null;
+}
+
+/**
+ * Where the second part of a season Douban splits in two goes, when TMDB numbers both parts on in
+ * one season (#395). 「京剧猫（上）」 (2015, 20 集) maps tv:89104's S1 E1–20; 「京剧猫（下）」 (2016,
+ * 40 集) is E21–60 of that same 60-episode season, which began in 2015.
+ *
+ * The target must already hold the first part (the same title with 「（上）」「上部」「上篇」) in
+ * the source's namespace, mapped on one of its seasons at known positions. The second part goes in
+ * the gap right after the first part's last episode, which must be exactly its count long (or, at
+ * the season's end, one more: TMDB counts a trailing special, #291). Its air year must lie between
+ * the season's first year and the year TMDB dates the gap's first episode: those dates, when given,
+ * must put that episode in the entry's year. A season that began in an earlier year than the entry
+ * waits on them (`episode_gap_unverified`), for the caller to fetch them and ask again. Null when
+ * the target holds no first part; a refusal says why the part places nowhere.
+ */
+function placeSecondPartInEpisodeGap(
+  own: SeasonSnapshot | null,
+  base: string,
+  source: SeasonPlacementSide,
+  target: GapTarget,
+  episodes: SeasonEpisodeAirDates | null,
+): CatalogEntryEpisodeGapResult | null {
+  if (!own || own.episodeCount <= 0 || own.airYear == null) return null;
+  const key = normalizeTitleForComparison(base);
+  const firstParts = target.associations.filter((a) => {
+    // A seed's place is still unconfirmed: it can't anchor another entry's.
+    if (a.namespace !== source.baseline || a.status === "seed_unconfirmed") return false;
+    const part = titleSeasonPart(a.title);
+    return part?.part === 1 && normalizeTitleForComparison(part.base) === key;
+  });
+  if (firstParts.length !== 1) return null;
+  const first = firstParts[0]!;
+  const refuse = (reason: string, extra: Record<string, unknown> = {}) => ({
+    ok: false as const,
+    reason,
+    details: {
+      firstPartAssociationId: first.id,
+      entryEpisodes: own.episodeCount,
+      entryAirYear: own.airYear,
+      ...extra,
+    },
+  });
+  const onSeasons = first.segments.filter((s) => s.baseline === target.baseline && s.season > 0);
+  const season =
+    onSeasons.length === 1 && first.segments.length === 1
+      ? target.seasons.find((s) => s.season === onSeasons[0]!.season)
+      : undefined;
+  if (!season) return refuse("unknown_catalog_entry_positions", { associationId: first.id });
+  const mapped = catalogEntryRuns(source, target, season);
+  if (!Array.isArray(mapped))
+    return refuse(mapped.reason, { season: season.season, associationId: mapped.associationId });
+  const firstEnd = mapped.find((r) => r.id === first.id)!.end;
+  const start = firstEnd + 1;
+  const next = mapped.filter((r) => r.end >= start).map((r) => r.start);
+  const end = Math.min(season.episodeCount, ...next.map((n) => n - 1));
+  const gap = { start, end };
+  const length = end - start + 1;
+  const seasonDetails = { season: season.season, seasonEpisodes: season.episodeCount, gap };
+  if (
+    length !== own.episodeCount &&
+    !(end === season.episodeCount && isTrailingExtraEpisodeCount(own.episodeCount, length))
+  )
+    return refuse("part_episode_gap_mismatch", seasonDetails);
+  if (season.airYear == null || own.airYear < season.airYear)
+    return refuse("part_air_year_mismatch", { ...seasonDetails, seasonAirYear: season.airYear });
+  if (episodes && episodes.season === season.season) {
+    const airDate = episodes.episodes.find((e) => e.episode === start)?.airDate ?? null;
+    if (!airDate || Number(airDate.slice(0, 4)) !== own.airYear)
+      return refuse("episode_gap_air_dates_mismatch", { ...seasonDetails, airDate });
+  } else if (own.airYear !== season.airYear) {
+    return refuse("episode_gap_unverified", seasonDetails);
+  }
+  return { ok: true, season: season.season, firstEpisode: start };
 }
 
 /** A TMDB season's episodes with their air dates (`YYYY-MM-DD`), as the caller fetched them. */
@@ -1704,7 +1886,16 @@ export async function loadMediaMergeCandidateSnapshotInTx(
     trx
       .selectFrom("associations")
       .where("is_external_id", "=", false)
-      .select(["id", "namespace", "native_id", "variant_id", "status", "locked", "episode_count"])
+      .select([
+        "id",
+        "namespace",
+        "native_id",
+        "variant_id",
+        "status",
+        "locked",
+        "episode_count",
+        "title",
+      ])
       .where("media_id", "=", row.id)
       .where("status", "in", ["confirmed", "seed_unconfirmed"])
       .orderBy("created_at", "asc")
@@ -1775,6 +1966,7 @@ export async function loadMediaMergeCandidateSnapshotInTx(
       locked: Boolean(assoc.locked),
       segments: segmentsByAssoc.get(assoc.id) ?? [],
       episodeCount: assoc.episode_count,
+      title: assoc.title,
     })),
   };
 }

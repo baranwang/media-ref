@@ -2543,7 +2543,7 @@ export async function mergeMediaInTx(
 
   const source = await trx
     .selectFrom("media")
-    .select(["id", "type", "baseline", "title", "merged_into_media_id"])
+    .select(["id", "type", "baseline", "title", "original_title", "merged_into_media_id"])
     .where("id", "=", input.sourceMediaId)
     .forUpdate()
     .executeTakeFirst();
@@ -2617,6 +2617,7 @@ export async function mergeMediaInTx(
     baseline: source.baseline,
     seasons: seasonsOf(source.id),
     title: source.title,
+    originalTitle: source.original_title,
   };
   // The target's catalog entries already in parts tell the eligibility check's placement (#338).
   const targetEntrySegments = await trx

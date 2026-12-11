@@ -2122,6 +2122,141 @@ describe("catalog-group exploration", () => {
     expect(segments).toEqual([{ season: 2, episode_start: 1, episode_end: 11 }]);
   });
 
+  // #394: Douban/Bangumi list 0 episodes for a season that has just started. Its title names S3;
+  // S2 and S3 both aired in 2026, so only the title tells them apart.
+  async function setupUnknownCount(options: { parent: boolean }) {
+    const toolReplies: unknown[] = [];
+    let systemPrompt = "";
+    const ctx = await setup({
+      baseline: "bangumi",
+      type: "tv",
+      title: "冷门合成 第3季",
+      originalTitle: null,
+      year: 2026,
+      seasons: [{ season: 1, episodeCount: 0, airYear: 2026 }],
+      externalIds: [],
+      bangumiAssociation: "499980",
+      explorationAgent: { maxDurationMs: 10 * 60_000, clockMs: () => T0.getTime() },
+      extraHttpStub(request) {
+        const url = new URL(request.url);
+        if (request.namespace === "bangumi" && url.pathname.endsWith("/subjects/499980")) {
+          // The same studio is the identity evidence: an unknown count is none (#394).
+          return json(request.url, {
+            id: 499980,
+            type: 2,
+            name: "冷门合成 第3季",
+            eps: 0,
+            infobox: [{ key: "动画制作", value: "Example Studio" }],
+          });
+        }
+        if (request.namespace === "tmdb" && url.pathname.endsWith("/search/tv")) {
+          return json(request.url, { results: [] });
+        }
+        if (url.pathname.endsWith("/tv/311860")) {
+          return json(request.url, {
+            id: 311860,
+            name: "冷门合成",
+            original_name: "冷门合成",
+            first_air_date: "2025-03-01",
+            seasons: [
+              { season_number: 1, episode_count: 300, air_date: "2025-03-01" },
+              { season_number: 2, episode_count: 320, air_date: "2026-01-05" },
+              { season_number: 3, episode_count: 351, air_date: "2026-11-09" },
+            ],
+            production_companies: [{ name: "Example Studio" }],
+            external_ids: {},
+          });
+        }
+        return null;
+      },
+      invokeModel(request) {
+        const last = request.messages.at(-1);
+        if (last?.role === "tool") toolReplies.push(JSON.parse(last.content));
+        if (!systemPrompt) systemPrompt = String(request.messages[0]?.content);
+        return toolReplies.length === 0
+          ? callTool("submit_tmdb_id", { nativeId: "tv:311860", season: 3 })
+          : callTool("mark_not_found", { reason: "not placeable" });
+      },
+    });
+    if (options.parent) {
+      const parent = await ctx.testDb.writeDb
+        .insertInto("media")
+        .values({
+          type: "tv",
+          baseline: "tmdb",
+          title: "冷门合成",
+          year: 2025,
+          seasons: JSON.stringify([
+            { season: 1, episodeCount: 300, airYear: 2025 },
+            { season: 2, episodeCount: 320, airYear: 2026 },
+            { season: 3, episodeCount: 351, airYear: 2026 },
+          ]),
+        })
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      await ctx.testDb.writeDb
+        .insertInto("associations")
+        .values({
+          media_id: parent.id,
+          namespace: "tmdb",
+          native_id: "tv:311860",
+          status: "confirmed",
+          is_external_id: true,
+          source: "agent",
+        })
+        .execute();
+      const entry = await ctx.testDb.writeDb
+        .selectFrom("associations")
+        .select("id")
+        .where("media_id", "=", ctx.mediaId)
+        .where("namespace", "=", "bangumi")
+        .executeTakeFirstOrThrow();
+      await ctx.testDb.writeDb
+        .insertInto("segments")
+        .values({
+          association_id: entry.id,
+          season: 1,
+          episode_start: 1,
+          episode_end: null,
+          target_episode_start: 1,
+          baseline: "bangumi",
+        })
+        .execute();
+      return { ...ctx, toolReplies, parentId: parent.id, prompt: () => systemPrompt };
+    }
+    return { ...ctx, toolReplies, parentId: null, prompt: () => systemPrompt };
+  }
+
+  test("an entry of unknown episode count is placed on its parent's season its title names (#394)", async () => {
+    const { testDb, mediaId, runJobs, toolReplies, parentId, prompt } = await setupUnknownCount({
+      parent: true,
+    });
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(prompt()).toContain("An episode count of 0 means");
+    expect(toolReplies[0]).not.toMatchObject({ error: "SEASON_NOT_PLACEABLE" });
+    const row = await testDb.readDb
+      .selectFrom("media")
+      .select("merged_into_media_id")
+      .where("id", "=", mediaId)
+      .executeTakeFirstOrThrow();
+    expect(row.merged_into_media_id).toBe(parentId);
+    const segments = await testDb.readDb
+      .selectFrom("segments")
+      .innerJoin("associations", "associations.id", "segments.association_id")
+      .select(["segments.season", "segments.episode_start", "segments.baseline"])
+      .where("associations.namespace", "=", "bangumi")
+      .where("associations.native_id", "=", "499980")
+      .execute();
+    expect(segments).toEqual([{ season: 3, episode_start: 1, baseline: "tmdb" }]);
+  });
+
+  test("an entry of unknown episode count is not placed on a series no media holds (#394)", async () => {
+    const { testDb, mediaId, runJobs, toolReplies } = await setupUnknownCount({ parent: false });
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({ ok: false, error: "SEASON_NOT_PLACEABLE" });
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+  });
+
   // #241: 牧神记 年番2 (Bangumi here, 52 episodes, 2025) is TMDB tv:236534 S1 E53–104 of a season
   // numbered on across years (115 episodes from 2024). 年番1 is already on the parent at E1–52.
   async function setupAnnual(

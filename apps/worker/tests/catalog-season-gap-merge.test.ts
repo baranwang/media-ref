@@ -21,6 +21,8 @@ interface ParentEntry {
   season: number;
   episodeStart: number;
   episodeEnd: number | null;
+  /** The entry's own Douban title, where a rule reads it (「京剧猫（上）」, #395). */
+  title?: string;
 }
 interface Case {
   parent: { title: string; year: number; tmdb: string; seasons: Season[]; douban: ParentEntry[] };
@@ -129,6 +131,7 @@ async function seed(db: Db, c: Case) {
       episodeStart: number;
       episodeEnd: number | null;
       baseline: "tmdb" | "douban";
+      title?: string;
     },
   ) => {
     const row = await db
@@ -139,6 +142,7 @@ async function seed(db: Db, c: Case) {
         native_id: nativeId,
         status: "confirmed",
         episode_count: episodeCount,
+        title: segment.title ?? null,
       })
       .returning("id")
       .executeTakeFirstOrThrow();
@@ -162,6 +166,7 @@ async function seed(db: Db, c: Case) {
       await addDouban(parent.id, d.douban, d.episodeCount, { ...d, baseline: "tmdb" }),
     );
   const orphanDouban = await addDouban(orphan.id, c.orphan.douban, c.orphan.episodes, {
+    title: c.orphan.title,
     season: 1,
     episodeStart: 1,
     episodeEnd: null,
@@ -170,13 +175,20 @@ async function seed(db: Db, c: Case) {
   return { parentId: parent.id, orphanId: orphan.id, orphanDouban, parentDouban };
 }
 
-const merge = (db: Db, c: Case, orphanId: string, parentId: string) =>
+const merge = (
+  db: Db,
+  c: Case,
+  orphanId: string,
+  parentId: string,
+  episodes: SeasonEpisodeAirDates | null = null,
+) =>
   verifyAndAutoMergeDuplicateMedia(db, {
     mediaIdA: orphanId,
     mediaIdB: parentId,
     actorUserId: null,
     reason: "test_312",
     targetTmdbSeasons: { nativeId: c.parent.tmdb, seasons: c.parent.seasons },
+    ...(episodes ? { targetSeasonEpisodes: { nativeId: c.parent.tmdb, ...episodes } } : {}),
   });
 
 async function segmentsOf(db: Db, associationId: string) {
@@ -224,6 +236,7 @@ function placeGap(
         id: d.douban,
         namespace: "douban" as const,
         episodeCount: d.episodeCount,
+        title: d.title ?? null,
         segments: [
           {
             season: d.season,
@@ -632,5 +645,227 @@ describe("a later season placed at the start of the season's longer last gap (#3
     expect(row.details).toMatchObject({
       lastAutoMergeBlockedReason: "episode_gap_air_dates_mismatch",
     });
+  });
+});
+
+// #395: Douban splits 京剧猫's first season in two; TMDB tv:89104 numbers both on in S1 (60 集):
+// E1 2015-12-18 … E20 2016-04-29 are 「京剧猫（上）」, E21 2016-05-06 … E60 2017-02-03
+// 「京剧猫（下）」. The parent b797396e already maps 「京剧猫（上）」 on S1 E1–20.
+const BEIJING_OPERA_CAT: Case = {
+  parent: {
+    title: "京剧猫",
+    year: 2015,
+    tmdb: "tv:89104",
+    seasons: [
+      { season: 1, episodeCount: 60, airYear: 2015 },
+      { season: 2, episodeCount: 52, airYear: 2018 },
+    ],
+    douban: [
+      {
+        douban: "26345138",
+        title: "京剧猫（上）",
+        episodeCount: 20,
+        season: 1,
+        episodeStart: 1,
+        episodeEnd: 20,
+      },
+    ],
+  },
+  orphan: { title: "京剧猫（下）", year: 2016, douban: "26870064", episodes: 40 },
+};
+/** TMDB S1 of tv:89104: weekly from 2015-12-18; E21 2016-05-06, E60 2017-02-03. */
+const operaCatEpisodes = (dates: Partial<Record<number, string | null>> = {}) => ({
+  season: 1,
+  episodes: Array.from({ length: 60 }, (_, i) => {
+    const episode = i + 1;
+    const day =
+      episode <= 20 ? Date.UTC(2015, 11, 18 + 7 * i) : Date.UTC(2016, 4, 6 + 7 * (episode - 21));
+    const airDate = episode === 60 ? "2017-02-03" : new Date(day).toISOString().slice(0, 10);
+    return { episode, airDate: episode in dates ? (dates[episode] ?? null) : airDate };
+  }),
+});
+
+describe("the second part of a season Douban splits in two, after the first (#395)", () => {
+  test("goes in the gap right after the first part, as TMDB's air dates confirm", () => {
+    const c = BEIJING_OPERA_CAT;
+    const dated = operaCatEpisodes();
+    expect(dated.episodes[20]).toEqual({ episode: 21, airDate: "2016-05-06" });
+    expect(placeGap(c, {}, undefined, dated)).toEqual({ ok: true, season: 1, firstEpisode: 21 });
+    // 上部/下部 and 上篇/下篇 name the parts too.
+    const firstAs = (title: string) => [{ ...c.parent.douban[0]!, title }];
+    expect(placeGap(c, { title: "京剧猫 下部" }, firstAs("京剧猫 上部"), dated)).toMatchObject({
+      ok: true,
+      firstEpisode: 21,
+    });
+    expect(placeGap(c, { title: "京剧猫下篇" }, firstAs("京剧猫上篇"), dated)).toMatchObject({
+      ok: true,
+      firstEpisode: 21,
+    });
+    // One episode more at the season's end (#291).
+    expect(placeGap(c, { episodes: 39 }, undefined, dated)).toMatchObject({
+      ok: true,
+      firstEpisode: 21,
+    });
+    // A season that began the year before waits on the dates; one of the entry's year doesn't.
+    expect(placeGap(c)).toMatchObject({
+      ok: false,
+      reason: "episode_gap_unverified",
+      details: { season: 1, gap: { start: 21, end: 60 } },
+    });
+    expect(placeGap(c, { year: 2015 })).toEqual({ ok: true, season: 1, firstEpisode: 21 });
+  });
+
+  test("stays apart without the first part, or when the gap or the dates disagree", () => {
+    const c = BEIJING_OPERA_CAT;
+    const dated = operaCatEpisodes();
+    // No first part in the library, a first part of another title, or one without a title.
+    expect(placeGap(c, {}, [], dated)).toBeNull();
+    const first = c.parent.douban[0]!;
+    expect(placeGap(c, {}, [{ ...first, title: "京剧猫外传（上）" }], dated)).toBeNull();
+    expect(placeGap(c, {}, [{ ...first, title: undefined }], dated)).toBeNull();
+    // A gap of another length: the entry's count, or the first part's end, disagrees.
+    const cases: Array<[Partial<Case["orphan"]>, ParentEntry[]]> = [
+      [{ episodes: 38 }, c.parent.douban],
+      [{ episodes: 41 }, c.parent.douban],
+      [{}, [{ ...first, episodeEnd: 22, episodeCount: 22 }]],
+    ];
+    for (const [orphan, douban] of cases)
+      expect(placeGap(c, orphan, douban, dated)).toMatchObject({
+        ok: false,
+        reason: "part_episode_gap_mismatch",
+      });
+    // Another entry already in the gap.
+    expect(
+      placeGap(
+        c,
+        {},
+        [
+          first,
+          {
+            ...first,
+            douban: "x",
+            title: "京剧猫 特别篇",
+            episodeStart: 41,
+            episodeEnd: 45,
+            episodeCount: 5,
+          },
+        ],
+        dated,
+      ),
+    ).toMatchObject({
+      ok: false,
+      reason: "part_episode_gap_mismatch",
+      details: { gap: { start: 21, end: 40 } },
+    });
+    // The gap's first episode aired in another year, or TMDB doesn't date it.
+    for (const dates of [{ 21: "2017-01-06" }, { 21: null }])
+      expect(placeGap(c, {}, undefined, operaCatEpisodes(dates))).toMatchObject({
+        ok: false,
+        reason: "episode_gap_air_dates_mismatch",
+      });
+    // An entry older than the season.
+    expect(placeGap(c, { year: 2014 }, undefined, dated)).toMatchObject({
+      ok: false,
+      reason: "part_air_year_mismatch",
+    });
+    // The first part's own entry isn't a second part's anchor: 「（上）」 places as before.
+    expect(placeGap(c, { title: "京剧猫（上）", episodes: 20, year: 2015 }, [])).toBeNull();
+  });
+
+  test("京剧猫（下） merges onto S1 E21–60 beside 京剧猫（上）", async () => {
+    const db = await freshDb();
+    const c = BEIJING_OPERA_CAT;
+    const { parentId, orphanId, orphanDouban, parentDouban } = await seed(db, c);
+    // Without TMDB's dates the check waits on them.
+    expect(await merge(db, c, orphanId, parentId)).toMatchObject({
+      merged: false,
+      blockReason: "episode_gap_unverified",
+    });
+    expect(await merge(db, c, orphanId, parentId, operaCatEpisodes())).toMatchObject({
+      merged: true,
+      sourceMediaId: orphanId,
+      targetMediaId: parentId,
+    });
+    expect(await mergedInto(db, orphanId)).toBe(parentId);
+    expect(await segmentsOf(db, orphanDouban)).toEqual([seg(1, 21, 60)]);
+    expect(await segmentsOf(db, parentDouban.get("26345138")!)).toEqual([seg(1, 1, 20)]);
+  });
+
+  test("京剧猫（下） stays apart when the parent holds no 京剧猫（上）", async () => {
+    const db = await freshDb();
+    const c: Case = {
+      ...BEIJING_OPERA_CAT,
+      parent: {
+        ...BEIJING_OPERA_CAT.parent,
+        douban: [{ ...BEIJING_OPERA_CAT.parent.douban[0]!, title: undefined }],
+      },
+    };
+    const { parentId, orphanId, orphanDouban } = await seed(db, c);
+    expect(await merge(db, c, orphanId, parentId, operaCatEpisodes())).toMatchObject({
+      merged: false,
+    });
+    expect(await mergedInto(db, orphanId)).toBeNull();
+    expect(await segmentsOf(db, orphanDouban)).toMatchObject([{ season: 1, baseline: "douban" }]);
+  });
+});
+
+// #394: per-season Douban entries listing 0 集 while their season airs; each parent holds the
+// series' TMDB ID, its own seasons TMDB's.
+const SYNTHESIZED_WORLD: Case = {
+  parent: {
+    title: "我合成了全世界",
+    year: 2025,
+    tmdb: "tv:337644",
+    seasons: [
+      { season: 1, episodeCount: 300, airYear: 2025 },
+      { season: 2, episodeCount: 320, airYear: 2026 },
+      { season: 3, episodeCount: 351, airYear: 2026 },
+    ],
+    douban: [
+      { douban: "38000001", episodeCount: 300, season: 1, episodeStart: 1, episodeEnd: null },
+    ],
+  },
+  orphan: { title: "我合成了全世界第3季", year: 2026, douban: "39034329", episodes: 0 },
+};
+const COMEDY_NIGHT: Case = {
+  parent: {
+    title: "喜人奇妙夜",
+    year: 2024,
+    tmdb: "tv:257161",
+    seasons: [
+      { season: 1, episodeCount: 12, airYear: 2024 },
+      { season: 2, episodeCount: 12, airYear: 2025 },
+      { season: 3, episodeCount: 10, airYear: 2026 },
+    ],
+    douban: [],
+  },
+  orphan: { title: "喜人奇妙夜3", year: 2026, douban: "38645712", episodes: 0 },
+};
+
+describe("an entry of unknown episode count merges onto the season its title names (#394)", () => {
+  test.each([
+    ["我合成了全世界第3季", SYNTHESIZED_WORLD],
+    ["喜人奇妙夜3", COMEDY_NIGHT],
+  ] as const)("%s merges onto S3", async (_, c) => {
+    const db = await freshDb();
+    const { parentId, orphanId, orphanDouban } = await seed(db, c);
+    expect(await merge(db, c, orphanId, parentId)).toMatchObject({
+      merged: true,
+      sourceMediaId: orphanId,
+      targetMediaId: parentId,
+    });
+    expect(await segmentsOf(db, orphanDouban)).toEqual([seg(3, 1, null)]);
+  });
+
+  test.each([
+    ["a title naming no season", { title: "我合成了全世界" }],
+    ["another year", { year: 2027 }],
+  ] as const)("stays apart with %s", async (_, orphan) => {
+    const db = await freshDb();
+    const c = { ...SYNTHESIZED_WORLD, orphan: { ...SYNTHESIZED_WORLD.orphan, ...orphan } };
+    const { parentId, orphanId, orphanDouban } = await seed(db, c);
+    expect(await merge(db, c, orphanId, parentId)).toMatchObject({ merged: false });
+    expect(await mergedInto(db, orphanId)).toBeNull();
+    expect(await segmentsOf(db, orphanDouban)).toMatchObject([{ season: 1, baseline: "douban" }]);
   });
 });
