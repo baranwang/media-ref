@@ -6,6 +6,7 @@ import { runQueryTool, type ToolContext } from "../src/exploration-tools.ts";
 import {
   lastAiredEpisode,
   seasonCoverageConflict,
+  subtitle,
   type SeasonEpisode,
 } from "../src/season-coverage.ts";
 import type { SegmentInput } from "@media-ref/client";
@@ -20,6 +21,7 @@ import splitPartTmdbSeasons from "./fixtures/variety/split-part-tmdb-seasons.jso
 import placeholderTailTmdbSeason from "./fixtures/variety/placeholder-tail-tmdb-season.json" with { type: "json" };
 import unevenPartsTmdbSeasons from "./fixtures/variety/uneven-parts-tmdb-seasons.json" with { type: "json" };
 import catalogExtrasTmdbSeasons from "./fixtures/variety/catalog-extras-tmdb-seasons.json" with { type: "json" };
+import finaleLabelCollections from "./fixtures/variety/finale-label-collections.json" with { type: "json" };
 
 const collection = (episodes: number): CollectionInfo => ({
   namespace: "bilibili",
@@ -2758,5 +2760,305 @@ describe("Douban vendor deep links (#197)", () => {
         url: "https://wetv.vip/zh-cn/play/qjw2nif9f1sfbwb",
       }),
     ).toMatchObject({ error: "UNSUPPORTED_LINK", hint: expect.stringContaining("title and year") });
+  });
+});
+
+/** Collections as the platforms list them, fetched when the tickets below were reviewed. */
+type FinaleLabelCollection = {
+  changeRequest: string;
+  title: string;
+  year: number;
+  aliases?: string[];
+  /** [title, durationSeconds, airDate], or [title, longTitle, durationSeconds, airDate]. */
+  episodes: (string | number | null)[][];
+};
+const finaleCollections = finaleLabelCollections as Record<string, FinaleLabelCollection>;
+
+function finaleCollection(
+  key: string,
+  {
+    title,
+    map = (row) => row,
+  }: {
+    title?: string;
+    map?: (row: (string | number | null)[]) => (string | number | null)[] | null;
+  } = {},
+): CollectionInfo {
+  const sample = finaleCollections[key]!;
+  const [namespace, canonicalId] = key.split(":") as [CollectionInfo["namespace"], string];
+  const rows = sample.episodes.flatMap((row) => {
+    const mapped = map(row);
+    return mapped ? [mapped] : [];
+  });
+  return {
+    namespace,
+    canonicalId,
+    title: title ?? sample.title,
+    year: sample.year,
+    mediaType: "tv",
+    ...(sample.aliases ? { aliases: sample.aliases } : {}),
+    featureEpisodeCount: rows.length,
+    featureEpisodes: rows.map((row, i) => {
+      const [label, longTitle, durationSeconds, airDate] =
+        row.length === 4 ? row : [row[0], null, row[1], row[2]];
+      return {
+        index: i + 1,
+        title: label as string,
+        ...(longTitle ? { longTitle: longTitle as string } : {}),
+        durationSeconds: durationSeconds as number,
+        airDate: airDate as string,
+      };
+    }),
+  };
+}
+
+function wholeSeasonCoverage(
+  tmdbId: string,
+  catalogTitle: string,
+  season: number,
+  airYear: number,
+  episodes: readonly SeasonEpisode[],
+  info: CollectionInfo,
+  baseline: "tmdb" | "douban" = "tmdb",
+) {
+  return (
+    seasonCoverageConflict(
+      {
+        namespace: "tmdb",
+        canonicalId: `tv:${tmdbId}`,
+        title: catalogTitle,
+        year: airYear,
+        mediaType: "tv",
+        externalIds: {},
+        seasons: [{ season, episodeCount: episodes.length, airYear }],
+        seasonEpisodes: { [season]: episodes },
+        reviewedSeasons: [season],
+        checkedAt: "2026-12-11T10:00:00Z",
+      },
+      info,
+      [
+        {
+          season,
+          episodeStart: 1,
+          episodeEnd: null,
+          targetEpisodeStart: 1,
+          baseline,
+          nonLinear: true,
+        },
+      ],
+    )?.code ?? null
+  );
+}
+
+// #413: TMDB names 怦然心动20岁 (tmdb:tv:206122) S2's episodes 「第1期 上：…」 … 「第10期 下：…」; Youku
+// dfad5d483c6f47dbb11a labels the same broadcasts 「上：…」「下：…」 without the installment, among
+// 会员版, 加料纯享版, 放课后 and other extras (e9dd2fa5). TMDB's titles are the platform's with
+// 「第N期 」 before them, as the review found.
+describe("season coverage of variety parts labelled without the installment (#413)", () => {
+  const key = "youku:dfad5d483c6f47dbb11a";
+  const parts = finaleCollections[key]!.episodes.filter(([label]) =>
+    /^[上下]：/u.test(label as string),
+  );
+  const catalog: SeasonEpisode[] = parts.map(([label, , airDate], i) => ({
+    episode: i + 1,
+    title: `第${Math.floor(i / 2) + 1}期 ${label as string}`,
+    airDate: airDate as string,
+  }));
+  const coverage = (info: CollectionInfo) =>
+    wholeSeasonCoverage("206122", "怦然心动20岁", 2, 2022, catalog, info);
+
+  test("「第10期 下：X」 and 「下：X」 name the same story; 「上：X」 is another part", () => {
+    expect(catalog).toHaveLength(20);
+    expect(catalog.at(-1)!.title).toBe("第10期 下：素人全员返场！结局还能这样极限反转？");
+    const name = subtitle("第10期 下：素人全员返场！结局还能这样极限反转？", "怦然心动20岁 第二季");
+    expect(name).not.toBeNull();
+    expect(subtitle("下：素人全员返场！结局还能这样极限反转？", "怦然心动20岁 第二季")).toBe(name);
+    expect(subtitle("第10期下：素人全员返场！结局还能这样极限反转？", "怦然心动20岁 第二季")).toBe(
+      name,
+    );
+  });
+
+  test("Youku's collection reaches the finale 「下：…」", () => {
+    expect(coverage(finaleCollection(key))).toBeNull();
+  });
+
+  test("a collection stopping at 第9期, or reaching it only by extras, does not", () => {
+    const toNinth = ([label]: (string | number | null)[]) =>
+      catalog.slice(0, 18).some((ep) => ep.title!.endsWith(label as string));
+    const ninth = finaleCollection(key, {
+      map: (row) => (toNinth(row) || !/^[上下]：/u.test(row[0] as string) ? row : null),
+    });
+    expect(ninth.featureEpisodes.some((ep) => ep.title?.startsWith("下：素人全员返场"))).toBe(
+      false,
+    );
+    expect(coverage(ninth)).toBe("season_finale_unverified");
+    // The finale's name only on extras: 纯享版 and 会员版 cuts are no broadcast.
+    for (const extra of [
+      "加料纯享版：素人全员返场！结局还能这样极限反转？",
+      "纯享版：下：素人全员返场！结局还能这样极限反转？",
+      "会员版：下：素人全员返场！结局还能这样极限反转？",
+    ]) {
+      const withExtra = finaleCollection(key, {
+        map: (row) =>
+          row[0] === "下：素人全员返场！结局还能这样极限反转？" ? [extra, 3618, "2022-08-17"] : row,
+      });
+      expect(coverage(withExtra)).toBe("season_finale_unverified");
+    }
+  });
+
+  test("the finale's name under the other part does not reach it", () => {
+    // 「上：X」 where TMDB lists 「第10期 下：X」: another broadcast that happens to share its name.
+    const swapped = finaleCollection(key, {
+      map: (row) =>
+        row[0] === "上：高甜表白日！我嗑的cp果然he了！"
+          ? null
+          : row[0] === "下：素人全员返场！结局还能这样极限反转？"
+            ? ["上：素人全员返场！结局还能这样极限反转？", row[1]!, row[2]!]
+            : row,
+    });
+    expect(coverage(swapped)).toBe("season_finale_unverified");
+  });
+});
+
+// #412: TMDB lists 托马斯和他的朋友们 (tmdb:tv:2304) S21 as 18 English-only episodes of 11 minutes,
+// 2017-09-18 to 2017-12-22, closing on Confused Coaches. Youku cdae6cc87ca5445bb3d9 lists 20 Chinese
+// entries of about 11 minutes dated 2024 (its upload), iQIYI 232139901 the same 20 split into 上 / 下
+// halves dated 2018 (55b5b579, 4b50bdc7, counted on Douban). E11–E13 and E16–E18 are TMDB's titles as
+// the review matched them; the other names are made up in the same shape.
+describe("season coverage of one story per entry named in another script (#412)", () => {
+  const titles = [
+    "The Christmas Coffeepot",
+    "Over the Hill",
+    "Diesel Turns Over a New Leaf",
+    "The Most Special Special",
+    "Dowager Hatt's Busy Day",
+    "Emily in the Middle",
+    "Ice Cold Crisis",
+    "Stuck in Gear",
+    "Runaway Engine",
+    "Radio Trouble",
+    "Phillip's Number",
+    "The Fastest Red Engine on Sodor",
+    "A Shed for Edward",
+    "Hasty Hannah",
+    "Unscheduled Stops",
+    "Terence Breaks the Ice",
+    "Daisy's Perfect Christmas",
+    "Confused Coaches",
+  ];
+  const day = (offset: number) =>
+    new Date(Date.parse("2017-09-18") + offset * 86_400_000).toISOString().slice(0, 10);
+  const s21: SeasonEpisode[] = titles.map((title, i) => ({
+    episode: i + 1,
+    title,
+    runtimeMinutes: 11,
+    airDate: day(Math.round((i * 95) / 17)),
+  }));
+  const youku = "youku:cdae6cc87ca5445bb3d9";
+  const iqiyi = "iqiyi:232139901";
+  const coverage = (
+    info: CollectionInfo,
+    {
+      baseline = "douban",
+      episodes = s21,
+    }: { baseline?: "tmdb" | "douban"; episodes?: SeasonEpisode[] } = {},
+  ) => wholeSeasonCoverage("2304", "托马斯和他的朋友们", 21, 2017, episodes, info, baseline);
+
+  test("the samples", () => {
+    expect(s21.at(-1)).toMatchObject({ title: "Confused Coaches", airDate: "2017-12-22" });
+    expect(finaleCollection(youku).featureEpisodes).toHaveLength(20);
+    expect(finaleCollection(iqiyi).featureEpisodes).toHaveLength(40);
+  });
+
+  test.each([youku, iqiyi])("%s reaches the finale by count and length", (key) => {
+    expect(coverage(finaleCollection(key))).toBeNull();
+    expect(coverage(finaleCollection(key), { baseline: "tmdb" })).toBeNull();
+  });
+
+  test.each([youku, iqiyi])("%s titled for another season does not", (key) => {
+    expect(coverage(finaleCollection(key, { title: "托马斯和他的朋友们 第二十二季" }))).toBe(
+      "season_finale_unverified",
+    );
+    expect(coverage(finaleCollection(key, { title: "托马斯和他的朋友们" }))).toBe(
+      "season_finale_unverified",
+    );
+    expect(coverage(finaleCollection(key, { title: "托马斯和他的朋友们 第21季 纯享版" }))).toBe(
+      "season_finale_unverified",
+    );
+  });
+
+  test("fewer entries than the catalog's episodes do not", () => {
+    let kept = 0;
+    const seventeen = finaleCollection(youku, { map: (row) => (++kept <= 17 ? row : null) });
+    expect(coverage(seventeen)).toBe("season_finale_unverified");
+    // Halves: 17 pairs.
+    let halves = 0;
+    const pairs = finaleCollection(iqiyi, { map: (row) => (++halves <= 34 ? row : null) });
+    expect(coverage(pairs)).toBe("season_finale_unverified");
+    // A missing half leaves the pairs unmatched.
+    const gap = finaleCollection(iqiyi, {
+      map: (row) => (String(row[1]).endsWith("混淆的车厢 下") ? null : row),
+    });
+    expect(coverage(gap)).toBe("season_finale_unverified");
+    // Far more entries than episodes: not the season alone.
+    const doubled = finaleCollection(youku);
+    const twice = {
+      ...doubled,
+      featureEpisodeCount: 40,
+      featureEpisodes: [...doubled.featureEpisodes, ...doubled.featureEpisodes].map((ep, i) => ({
+        ...ep,
+        index: i + 1,
+      })),
+    };
+    expect(coverage(twice)).toBe("season_finale_unverified");
+  });
+
+  test("entries of another length do not count one to one", () => {
+    // 22-minute entries against 11-minute episodes.
+    const long = finaleCollection(youku, {
+      map: ([label, seconds, date]) => [label!, (seconds as number) * 2, date!],
+    });
+    expect(coverage(long)).toBe("season_finale_unverified");
+    // Halves of 11 minutes each: a pair runs two episodes.
+    const longHalves = finaleCollection(iqiyi, {
+      map: ([label, longTitle, seconds, date]) => [
+        label!,
+        longTitle!,
+        (seconds as number) * 2,
+        date!,
+      ],
+    });
+    expect(coverage(longHalves)).toBe("season_finale_unverified");
+    // A catalog without runtimes says nothing about length.
+    const noRuntimes = s21.map((ep) => ({ ...ep, runtimeMinutes: null }));
+    expect(coverage(finaleCollection(youku), { episodes: noRuntimes })).toBe(
+      "season_finale_unverified",
+    );
+    // A finale not yet aired, or undated: the season may still be airing.
+    const unaired = s21.map((ep) => (ep.episode === 18 ? { ...ep, airDate: "2027-01-01" } : ep));
+    const undated = s21.map((ep) => (ep.episode === 18 ? { ...ep, airDate: null } : ep));
+    for (const episodes of [unaired, undated]) {
+      expect(coverage(finaleCollection(youku), { episodes, baseline: "tmdb" })).toBe(
+        "season_finale_unverified",
+      );
+    }
+  });
+
+  test("a catalog naming its stories in the platform's script leaves the titles to decide", () => {
+    const chinese = s21.map((ep, i) => ({ ...ep, title: `托马斯的第${i + 1}个故事` }));
+    expect(coverage(finaleCollection(youku), { episodes: chinese })).toBe(
+      "season_finale_unverified",
+    );
+  });
+
+  test("platform dates that may be the season's own broadcasts must still match it", () => {
+    // Dated in the season's run but not with its finale; or weeks after it, before any upload.
+    for (const date of ["2017-10-02", "2018-01-15"]) {
+      const dated = finaleCollection(youku, {
+        map: ([label, seconds]) => [label!, seconds!, date],
+      });
+      expect(coverage(dated)).toBe("season_finale_unverified");
+      expect(coverage(dated, { baseline: "tmdb" })).toBeNull();
+    }
   });
 });

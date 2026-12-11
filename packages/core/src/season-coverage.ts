@@ -10,6 +10,7 @@ import {
   numberedPart,
   type EpisodeInstallment,
 } from "./adapters/variety.ts";
+import { titleSeasonNumber } from "./duplicate-merge-policy.ts";
 import type { CatalogEvidence, EvidenceGateConflict } from "./evidence-gate.ts";
 import type { TmdbGateway } from "./tmdb.ts";
 
@@ -213,14 +214,34 @@ export async function withUnairedSeasons(
   return unairedSeasons.length > 0 ? { ...catalog, unairedSeasons } : catalog;
 }
 
-/** An episode label's distinctive name, without the collection title or 「第N集」; null when generic. */
+/** A label without the collection title it opens with, NFKC-normalized. */
+function withoutCollectionTitle(label: string, collectionTitle: string): string {
+  const text = label.normalize("NFKC").trim();
+  const title = collectionTitle.normalize("NFKC").trim();
+  return text.startsWith(title) ? text.slice(title.length).trim() : text;
+}
+
+/**
+ * The part (上 / 中 / 下) a label opens with: after 「第N期」 (TMDB's 「第10期 下：…」) or alone before a
+ * colon, as variety collections label it without the installment (Youku's 「下：…」; #413). "" when
+ * the label names none.
+ */
+function leadingPart(label: string, collectionTitle: string): string {
+  const match = withoutCollectionTitle(label, collectionTitle).match(
+    /^(?:第\s*\d+\s*[期集话話回]\s*(?:([上中下])|\(([上中下])\))|([上中下])\s*[:：])/u,
+  );
+  return match?.[1] ?? match?.[2] ?? match?.[3] ?? "";
+}
+
+/**
+ * An episode label's distinctive name, without the collection title, 「第N集」 or a leading part
+ * (「第10期 下：」 and a bare 「下：」 alike, #413; `leadingPart` keeps the part apart); null when generic.
+ */
 export function subtitle(label: string, collectionTitle: string): string | null {
-  let text = label.normalize("NFKC").trim();
-  collectionTitle = collectionTitle.normalize("NFKC").trim();
-  if (text.startsWith(collectionTitle)) text = text.slice(collectionTitle.length).trim();
+  let text = withoutCollectionTitle(label, collectionTitle);
   text = text
     .replace(
-      /^(?:第\s*\d+\s*[期集话話回]\s*(?:[上中下]|\([上中下]\))?|(?:s\d+\s*)?e(?:p(?:isode)?)?\s*\d+)\s*[:：\-\s]*/iu,
+      /^(?:第\s*\d+\s*[期集话話回]\s*(?:[上中下]|\([上中下]\))?|(?:s\d+\s*)?e(?:p(?:isode)?)?\s*\d+|[上中下](?=\s*[:：]))\s*[:：\-\s]*/iu,
       "",
     )
     .toLowerCase()
@@ -526,6 +547,90 @@ function closingRunsRemainingStories(
   return (remaining === 1 || remaining === 2) && runs(closing, remaining);
 }
 
+/** A platform entry one catalog episode long runs this many times its runtime. */
+const ONE_EPISODE_RUNTIME_RATIO = [0.8, 1.25] as const;
+
+/** The fewest of a split episode's halves' share of one catalog episode: no clip or trailer. */
+const MIN_HALF_RUNTIME_SHARE = 0.25;
+
+/** How many entries past the catalog's count a collection counted alone may hold (#412). */
+const countedExtraEntries = (count: number) => Math.max(2, Math.floor(count / 4));
+
+/**
+ * The broadcasts of a collection that splits every episode into halves, each 上 followed by its
+ * 下 (iQIYI's 「托马斯和他的朋友们 第21季 第11集 混淆的车厢 上」, 「… 第12集 混淆的车厢 下」; #412), as
+ * pairs of halves; null when any entry is no such half, or a pair's names differ once the 第N集
+ * numbering the halves is taken off.
+ */
+function halfPairs(
+  entries: readonly FeatureEpisode[],
+): (readonly [FeatureEpisode, FeatureEpisode])[] | null {
+  if (entries.length === 0 || entries.length % 2 !== 0) return null;
+  const pairs: (readonly [FeatureEpisode, FeatureEpisode])[] = [];
+  const story = (stem: string) => stem.replace(/^.*\d+[集期话話回]/u, "");
+  for (let i = 0; i < entries.length; i += 2) {
+    const first = episodeHalf(entries[i]!);
+    const second = episodeHalf(entries[i + 1]!);
+    if (first?.half !== "上" || second?.half !== "下") return null;
+    const name = story(first.stem);
+    if (!name || name !== story(second.stem)) return null;
+    pairs.push([entries[i]!, entries[i + 1]!]);
+  }
+  return pairs;
+}
+
+/**
+ * Whether a collection reaches the finale of a season, one story per catalog episode, whose
+ * stories the catalog names only in another script than the platform's labels (#412): TMDB lists
+ * 托马斯和他的朋友们 S21 in English only, Youku and iQIYI in Chinese, so no title can find the finale.
+ * Counts and lengths stand in only where the collection's title names this season (第21季,
+ * 第二十一季), every catalog episode is named and lists a runtime, all alike, and the collection
+ * holds at least as many entries as the catalog has episodes (and at most a few more), at least
+ * that many each about one episode long; or every entry is half of one, 上 then 下 of the same
+ * story, at least as many pairs as the catalog has episodes each running about one together. A
+ * collection one entry short, of another season, or of entries running two episodes is no proof.
+ */
+function countedFinale(
+  regular: readonly SeasonEpisode[],
+  entries: readonly FeatureEpisode[],
+  storyNames: (entry: FeatureEpisode) => readonly string[],
+  info: CollectionInfo,
+  season: number,
+): boolean {
+  const count = regular.length;
+  if (count < 2 || isVarietyExtraCollection(info.title) || titleSeasonNumber(info.title) !== season)
+    return false;
+  const catalogNames = regular.map((ep) => subtitle(ep.title ?? "", info.title));
+  if (catalogNames.some((name) => name === null)) return false;
+  if (!storiesUnnamedForPlatform(catalogNames as string[], entries.map(storyNames))) return false;
+  const story = median(regular.flatMap((ep) => (ep.runtimeMinutes ? [ep.runtimeMinutes] : [])));
+  if (
+    !story ||
+    regular.some(
+      (ep) => !ep.runtimeMinutes || Math.abs(ep.runtimeMinutes - story) > story * UNIFORM_STORY,
+    )
+  )
+    return false;
+  const oneEpisode = (seconds: number) =>
+    seconds / 60 / story >= ONE_EPISODE_RUNTIME_RATIO[0] &&
+    seconds / 60 / story <= ONE_EPISODE_RUNTIME_RATIO[1];
+  const enough = (n: number, long: number) =>
+    n >= count && n <= count + countedExtraEntries(count) && long >= count;
+  if (enough(entries.length, entries.filter((ep) => oneEpisode(ep.durationSeconds ?? 0)).length))
+    return true;
+  const pairs = halfPairs(entries);
+  return (
+    pairs !== null &&
+    pairs.every((pair) =>
+      pair.every((ep) => (ep.durationSeconds ?? 0) / 60 / story >= MIN_HALF_RUNTIME_SHARE),
+    ) &&
+    enough(
+      pairs.length,
+      pairs.filter(([a, b]) => oneEpisode(a.durationSeconds! + b.durationSeconds!)).length,
+    )
+  );
+}
+
 function matchesSeasonEpisodes(
   info: CollectionInfo,
   episodes: readonly SeasonEpisode[],
@@ -612,7 +717,15 @@ function matchesSeasonEpisodes(
       .flatMap((label) => (label ? [label.trim(), ...joinedStories(label.trim())] : []))
       .map((label) => subtitle(label, info.title))
       .filter((name): name is string => !!name && !workNames.has(name));
-  const titles = new Set(storyNames([...platformTitles]));
+  /** Each story name the platform gives, with the parts (上 / 下, "" for none) labelled with it. */
+  const titles = new Map<string, Set<string>>();
+  for (const label of platformTitles) {
+    const part = leadingPart(label, info.title);
+    for (const name of storyNames([label])) {
+      titles.set(name, (titles.get(name) ?? new Set()).add(part));
+    }
+  }
+  const catalogParts = new Map<string, string>();
   const platformLabelled = labeledEpisodes.size >= 2;
   const catalogTitles = new Map<string, number | null>();
   const prefixInstallments = new Set<string>();
@@ -621,7 +734,10 @@ function matchesSeasonEpisodes(
   let finalePeriod: number | null = null;
   for (const ep of regular) {
     const title = subtitle(ep.title ?? "", info.title);
-    if (title) catalogTitles.set(title, catalogTitles.has(title) ? null : ep.episode);
+    if (title) {
+      catalogTitles.set(title, catalogTitles.has(title) ? null : ep.episode);
+      catalogParts.set(title, leadingPart(ep.title ?? "", info.title));
+    }
     const installment = catalogInstallment(ep.title ?? "", platformLabelled);
     if (!installment) continue;
     const { number, part } = installment;
@@ -650,7 +766,11 @@ function matchesSeasonEpisodes(
   }
   let matchedTitleEpisode = 0;
   for (const [title, episode] of catalogTitles) {
-    if (episode && titles.has(title)) matchedTitleEpisode = Math.max(matchedTitleEpisode, episode);
+    // Where both name a part, it must be the same one: 「上：X」 is not 「第10期 下：X」 (#413).
+    const parts = titles.get(title);
+    const part = catalogParts.get(title) ?? "";
+    if (episode && parts && (part === "" || parts.has("") || parts.has(part)))
+      matchedTitleEpisode = Math.max(matchedTitleEpisode, episode);
   }
   // Season zero has specials rather than a broadcast finale; the list itself can verify every title.
   const allSpecials =
@@ -674,15 +794,38 @@ function matchesSeasonEpisodes(
       (ep) => storyNames([ep.title, ep.longTitle]),
       info.title,
     );
+  // One story per entry (or per pair of halves) the catalog names in another script: whole-season
+  // claims only, by counts and lengths (#412).
+  const byCount =
+    scope.prefixEnd === null &&
+    scope.season !== 0 &&
+    completeCatalog &&
+    regular.length === byEpisode.length &&
+    // A finale aired before the check: a season still airing may yet add episodes past the count.
+    !!finale?.airDate &&
+    !!catalog.checkedAt &&
+    finale.airDate.slice(0, 10) < catalog.checkedAt.slice(0, 10) &&
+    labeledEpisodes.size === 0 &&
+    countedFinale(
+      regular,
+      featureEpisodes
+        .filter((ep) => !isVarietyExtraEpisode(ep))
+        .toSorted((a, b) => a.index - b.index),
+      (ep) => storyNames([ep.title, ep.longTitle]),
+      info,
+      scope.season,
+    );
   return {
     finale,
     matchedEpisode: Math.max(matchedEpisode, matchedTitleEpisode),
     finalePeriod,
+    byCount,
     reachesFinale:
       allSpecials ||
       titleMatchesFinale ||
       (coversBroadcasts && finalePeriod !== null) ||
-      twoStories,
+      twoStories ||
+      byCount,
   };
 }
 
@@ -902,6 +1045,29 @@ function airsWithCollection(info: CollectionInfo, scope: CoverageScope, date: st
   return dates.some((d) => Math.abs(Date.parse(d) - at) <= SAME_BROADCAST_DAYS * 86_400_000);
 }
 
+/** Platform dates this long after a season's last broadcast are when it was put up, not aired. */
+const UPLOADED_LATER_DAYS = 90;
+
+/**
+ * Whether every dated broadcast of the collection came long after the season's last dated
+ * episode (#412): a platform listing an old season dates each entry by its upload (托马斯和他的朋友们
+ * S21 aired in 2017, Youku dates it 2024), so its dates say nothing about which season it is.
+ * False when either side is undated.
+ */
+function uploadedAfterSeason(
+  info: CollectionInfo,
+  scope: CoverageScope,
+  episodes: readonly SeasonEpisode[],
+): boolean {
+  const dates = broadcastDates(info, scope);
+  const last = latestRegularAirDate(episodes, scope.season);
+  return (
+    dates.length > 0 &&
+    last !== null &&
+    Date.parse(dates[0]!) - Date.parse(last) > UPLOADED_LATER_DAYS * 86_400_000
+  );
+}
+
 /** A season whose last dated broadcast is this old has finished: nothing more is coming. */
 const FINISHED_SEASON_DAYS = 365;
 
@@ -978,7 +1144,7 @@ export function seasonCoverageConflict(
       episodes = aired;
       scope = { ...scope, count: aired.length };
     }
-    const { finale, matchedEpisode, finalePeriod, reachesFinale } = matchesSeasonEpisodes(
+    const { finale, matchedEpisode, finalePeriod, reachesFinale, byCount } = matchesSeasonEpisodes(
       info,
       episodes,
       scope,
@@ -990,11 +1156,15 @@ export function seasonCoverageConflict(
       // season: its broadcast (not an extra cut such as 纯享版) premiering in the season's year,
       // and a finale found in the episode list airing within days of the collection's entry, so
       // another season with the same installments is not taken for it.
+      // A collection counted against the season (#412) names the season in its title; dates the
+      // platform gave it long after the season aired are uploads, so they need not match.
+      const uploaded = byCount && uploadedAfterSeason(info, scope, episodes);
       const sameSeason =
         sameBaseline ||
-        (!isVarietyExtraCollection(info.title) && premieresIn(info, scope, airYear));
+        (!isVarietyExtraCollection(info.title) && (premieresIn(info, scope, airYear) || uploaded));
       const byList =
-        reachesFinale && (sameBaseline || airsWithCollection(info, scope, finale?.airDate ?? null));
+        reachesFinale &&
+        (sameBaseline || airsWithCollection(info, scope, finale?.airDate ?? null) || uploaded);
       // Installments against the count, only where the review saw the season: listed without
       // episodes, or with a whole episode list that does not say which installment ends it
       // (第一回, 特辑). A list that names its finale's installment, or that the review saw only
