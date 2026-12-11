@@ -23,6 +23,8 @@ interface ParentEntry {
   episodeEnd: number | null;
   /** The entry's own Douban title, where a rule reads it (「京剧猫（上）」, #395). */
   title?: string;
+  /** Mapped non-linear: its episodes don't line up 1:1 with the season's (#409). */
+  nonLinear?: boolean;
 }
 interface Case {
   parent: { title: string; year: number; tmdb: string; seasons: Season[]; douban: ParentEntry[] };
@@ -132,6 +134,7 @@ async function seed(db: Db, c: Case) {
       episodeEnd: number | null;
       baseline: "tmdb" | "douban";
       title?: string;
+      nonLinear?: boolean;
     },
   ) => {
     const row = await db
@@ -155,6 +158,7 @@ async function seed(db: Db, c: Case) {
         episode_end: segment.episodeEnd,
         target_episode_start: 1,
         baseline: segment.baseline,
+        non_linear: segment.nonLinear ?? false,
       })
       .execute();
     return row.id;
@@ -244,7 +248,7 @@ function placeGap(
             episodeEnd: d.episodeEnd,
             targetEpisodeStart: 1,
             baseline: "tmdb" as const,
-            nonLinear: false,
+            nonLinear: d.nonLinear ?? false,
             needsReview: false,
           },
         ],
@@ -848,6 +852,96 @@ describe("the second part of a season Douban splits in two, after the first (#39
     });
     expect(await mergedInto(db, orphanId)).toBeNull();
     expect(await segmentsOf(db, orphanDouban)).toMatchObject([{ season: 1, baseline: "douban" }]);
+  });
+});
+
+// #409: production state of 京剧猫 (tv:89104): 「京剧猫（上）」 is mapped non-linear on S1 E1–20,
+// and the parent's other Douban entries map S2–S4 whole.
+const OPERA_CAT_NON_LINEAR: Case = {
+  ...BEIJING_OPERA_CAT,
+  parent: {
+    ...BEIJING_OPERA_CAT.parent,
+    seasons: [
+      { season: 0, episodeCount: 1, airYear: 2015 },
+      { season: 1, episodeCount: 60, airYear: 2015 },
+      { season: 2, episodeCount: 52, airYear: 2017 },
+      { season: 3, episodeCount: 52, airYear: 2018 },
+      { season: 4, episodeCount: 70, airYear: 2020 },
+    ],
+    douban: [
+      { ...BEIJING_OPERA_CAT.parent.douban[0]!, nonLinear: true },
+      { douban: "27080245", episodeCount: 52, season: 2, episodeStart: 1, episodeEnd: 52 },
+      { douban: "30227708", episodeCount: 52, season: 3, episodeStart: 1, episodeEnd: 52 },
+      { douban: "34894372", episodeCount: 70, season: 4, episodeStart: 1, episodeEnd: 70 },
+    ],
+  },
+};
+
+describe("a second part after a first part mapped non-linear (#409)", () => {
+  test("the first part's explicit end still bounds the gap; an open end doesn't", () => {
+    const c = OPERA_CAT_NON_LINEAR;
+    const dated = operaCatEpisodes();
+    expect(placeGap(c, {}, undefined, dated)).toEqual({ ok: true, season: 1, firstEpisode: 21 });
+    const [first, ...rest] = c.parent.douban;
+    expect(placeGap(c, {}, [{ ...first!, episodeEnd: null }, ...rest], dated)).toMatchObject({
+      ok: false,
+      reason: "unknown_catalog_entry_positions",
+    });
+  });
+
+  test("convergence retries the alert and merges 京剧猫（下） onto S1 E21–60", async () => {
+    const db = await freshDb();
+    const c = OPERA_CAT_NON_LINEAR;
+    const { parentId, orphanId, orphanDouban, parentDouban } = await seed(db, c);
+    const alert = await openConflictAlert(db, c, orphanId, parentId);
+    const result = await convergeDuplicateMedia(db, {
+      now: new Date("2026-12-11T14:10:33Z"),
+      tmdbGateway: tmdbGatewayFor(c, operaCatEpisodes()),
+    });
+    expect(result.mergedPairs).toEqual([
+      expect.objectContaining({ sourceMediaId: orphanId, targetMediaId: parentId }),
+    ]);
+    expect(await mergedInto(db, orphanId)).toBe(parentId);
+    expect(await segmentsOf(db, orphanDouban)).toEqual([seg(1, 21, 60)]);
+    // 京剧猫（上） keeps its range, still non-linear.
+    const first = parentDouban.get("26345138")!;
+    expect(await segmentsOf(db, first)).toEqual([seg(1, 1, 20)]);
+    const flags = await db
+      .selectFrom("segments")
+      .select("non_linear")
+      .where("association_id", "=", first)
+      .execute();
+    expect(flags).toEqual([{ non_linear: true }]);
+    for (const [douban, season, end] of [
+      ["27080245", 2, 52],
+      ["30227708", 3, 52],
+      ["34894372", 4, 70],
+    ] as const)
+      expect(await segmentsOf(db, parentDouban.get(douban)!)).toEqual([seg(season, 1, end)]);
+    const row = await db
+      .selectFrom("review_alerts")
+      .select("status")
+      .where("id", "=", alert.id)
+      .executeTakeFirstOrThrow();
+    expect(row.status).toBe("resolved");
+  });
+
+  test("京剧猫（下） stays apart when the non-linear 京剧猫（上） has an open end", async () => {
+    const db = await freshDb();
+    const [first, ...rest] = OPERA_CAT_NON_LINEAR.parent.douban;
+    const c: Case = {
+      ...OPERA_CAT_NON_LINEAR,
+      parent: {
+        ...OPERA_CAT_NON_LINEAR.parent,
+        douban: [{ ...first!, episodeEnd: null }, ...rest],
+      },
+    };
+    const { parentId, orphanId } = await seed(db, c);
+    expect(await merge(db, c, orphanId, parentId, operaCatEpisodes())).toMatchObject({
+      merged: false,
+      blockReason: "unknown_catalog_entry_positions",
+    });
+    expect(await mergedInto(db, orphanId)).toBeNull();
   });
 });
 

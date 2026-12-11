@@ -1308,7 +1308,9 @@ type CatalogEntryRun = { id: string; start: number; end: number };
 /**
  * Each of the target's entries in the source's namespace mapped on `season`, as runs in the
  * target's numbering sorted by start; or why their positions aren't known: an entry covering the
- * whole media, or a segment whose end isn't known or runs past the season.
+ * whole media, or a segment whose end isn't known or runs past the season. A non-linear segment
+ * with an explicit end still occupies its range (#409): 「京剧猫（上）」 mapped S1 E1–20 non-linear
+ * holds E1–20, though its own episodes don't line up 1:1 there. With an open end it doesn't.
  */
 function catalogEntryRuns(
   source: SeasonPlacementSide,
@@ -1322,7 +1324,11 @@ function catalogEntryRuns(
       return { reason: "whole_media_catalog_entry", associationId: a.id };
     for (const s of a.segments) {
       if (s.season !== season.season || s.baseline !== target.baseline) continue;
-      const end = s.needsReview ? null : catalogEntrySegmentEnd(s, a.episodeCount);
+      const end = s.needsReview
+        ? null
+        : s.nonLinear
+          ? s.episodeEnd
+          : catalogEntrySegmentEnd(s, a.episodeCount);
       if (end === null || end > season.episodeCount)
         return { reason: "unknown_catalog_entry_positions", associationId: a.id };
       runs.push({ id: a.id, start: s.episodeStart, end });
