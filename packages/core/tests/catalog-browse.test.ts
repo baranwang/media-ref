@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vite-plus/test";
 import {
   CATALOG_FETCH_TIMEOUT_MS,
+  CatalogUpstreamUnavailableError,
   createDefaultAdapterRegistry,
   createFakeOutboundClient,
   getCatalogDetail,
@@ -331,8 +332,52 @@ describe("getCatalogDetail", () => {
         throw new Error("The operation was aborted due to timeout");
       },
     });
-    expect(await getCatalogDetail("douban:35235320", { outbound })).toBeNull();
+    await expect(getCatalogDetail("douban:35235320", { outbound })).rejects.toBeInstanceOf(
+      CatalogUpstreamUnavailableError,
+    );
     expect(timeouts).toEqual([CATALOG_FETCH_TIMEOUT_MS]);
+  });
+
+  // #422: a TMDB 429 during a crawler burst used to read as "entry does not exist" (404).
+  test("an upstream 429 or 5xx is a temporary failure, never a missing entry, and is not cached", async () => {
+    const cache = memoryCache();
+    let status = 429;
+    const outbound = createFakeOutboundClient({
+      fetchExternal: (req: ExternalHttpRequest) => ({
+        ...json(req.url, { status_message: "Too Many Requests" }, status),
+        headers: { "content-type": "application/json", "Retry-After": "7" },
+      }),
+    });
+    const limited = await getCatalogDetail("tmdb:tv:1429", { outbound, cache }).catch(
+      (error: unknown) => error,
+    );
+    expect(limited).toBeInstanceOf(CatalogUpstreamUnavailableError);
+    expect((limited as CatalogUpstreamUnavailableError).retryAfterSeconds).toBe(7);
+
+    status = 503;
+    await expect(getCatalogDetail("bangumi:400602", { outbound, cache })).rejects.toBeInstanceOf(
+      CatalogUpstreamUnavailableError,
+    );
+    await expect(getCatalogDetail("douban:35235320", { outbound, cache })).rejects.toBeInstanceOf(
+      CatalogUpstreamUnavailableError,
+    );
+    expect(cache.store.size).toBe(0);
+  });
+
+  test("only an upstream 404 means the entry does not exist", async () => {
+    const outbound = createFakeOutboundClient({
+      fetchExternal: (req: ExternalHttpRequest) => json(req.url, { status_code: 34 }, 404),
+    });
+    expect(await getCatalogDetail("tmdb:tv:42", { outbound })).toBeNull();
+  });
+
+  test("a gateway-resolved key reports a temporary failure of the resolution too", async () => {
+    const outbound = createFakeOutboundClient({
+      fetchExternal: (req: ExternalHttpRequest) => json(req.url, {}, 503),
+    });
+    await expect(getCatalogDetail("imdb:tt0944947", { outbound })).rejects.toBeInstanceOf(
+      CatalogUpstreamUnavailableError,
+    );
   });
 
   test("unknown keys return null without any request", async () => {

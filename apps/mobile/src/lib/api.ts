@@ -70,7 +70,10 @@ export async function loadMediaItem(id: string): Promise<MediaItem | null> {
     try {
       detail = (await browse.getCatalogDetail({ key: detailKey })).detail ?? null;
     } catch (error) {
-      if (!isNotFound(error)) throw error;
+      // A catalog site rate limiting or failing (Unavailable) costs a library title only its
+      // artwork; a title known only by catalog key has nothing to show, so that error surfaces.
+      const unavailable = error instanceof ConnectError && error.code === Code.Unavailable;
+      if (!isNotFound(error) && !(document && unavailable)) throw error;
     }
   }
   return mediaItemFrom(id, document, detail);

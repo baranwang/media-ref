@@ -192,7 +192,8 @@ service BrowseService {
   }
   // A catalog entry's details: overview, genres, regions, credits and the episode count of each
   // season. Works for titles MediaRef does not have yet. Needs read permission. Errors:
-  // CATALOG_ENTRY_NOT_FOUND.
+  // CATALOG_ENTRY_NOT_FOUND; CATALOG_UPSTREAM_UNAVAILABLE (503, with Retry-After when known) when
+  // the catalog site is rate limiting or failing and whether the entry exists is unknown.
   rpc GetCatalogDetail(GetCatalogDetailRequest) returns (GetCatalogDetailResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }

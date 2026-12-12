@@ -132,12 +132,50 @@ async function cached<T>(
   return value;
 }
 
+/**
+ * A catalog site answered a detail read with a temporary failure (429, 5xx, timeout, network
+ * error), so whether the entry exists is unknown. Distinct from "not found" (`null`): callers must
+ * not present it as a missing entry, and nothing about it is cached.
+ */
+export class CatalogUpstreamUnavailableError extends Error {
+  readonly namespace: string;
+  readonly retryAfterSeconds: number | undefined;
+
+  constructor(namespace: string, reason: string, retryAfterSeconds?: number) {
+    super(`Catalog ${namespace} temporarily unavailable: ${reason}`);
+    this.name = "CatalogUpstreamUnavailableError";
+    this.namespace = namespace;
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
+/** Upstream HTTP statuses that say "try again later", not "this entry does not exist". */
+function isTransientStatus(status: number): boolean {
+  return status === 429 || status >= 500;
+}
+
+/** Delta-seconds or HTTP-date Retry-After, as whole seconds (at least 1); undefined when absent. */
+function parseRetryAfter(headers: Record<string, string>): number | undefined {
+  const raw = Object.entries(headers).find(([name]) => name.toLowerCase() === "retry-after")?.[1];
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (/^\d+$/.test(trimmed)) return Math.max(1, Number(trimmed));
+  const date = Date.parse(trimmed);
+  if (Number.isNaN(date)) return undefined;
+  return Math.max(1, Math.ceil((date - Date.now()) / 1000));
+}
+
+/**
+ * GET a catalog JSON resource. Any failure yields `null`, except that with `throwTransient` a
+ * temporary failure (network error, timeout, 429, 5xx) throws `CatalogUpstreamUnavailableError`
+ * so a detail read can tell "unavailable now" from "does not exist".
+ */
 async function fetchJson(
   outbound: OutboundClient,
   namespace: string,
   url: string,
   headers: Record<string, string>,
-  timeoutMs = CATALOG_FETCH_TIMEOUT_MS,
+  { timeoutMs = CATALOG_FETCH_TIMEOUT_MS, throwTransient = false } = {},
 ): Promise<unknown> {
   let response: ExternalHttpResponse;
   try {
@@ -156,6 +194,9 @@ async function fetchJson(
       namespace,
       error: error instanceof Error ? error.message : String(error),
     });
+    if (throwTransient) {
+      throw new CatalogUpstreamUnavailableError(namespace, "request_failed");
+    }
     return null;
   }
   if (response.status < 200 || response.status >= 300) {
@@ -166,6 +207,13 @@ async function fetchJson(
         namespace,
         status: response.status,
       });
+    }
+    if (throwTransient && isTransientStatus(response.status)) {
+      throw new CatalogUpstreamUnavailableError(
+        namespace,
+        `http_${response.status}`,
+        parseRetryAfter(response.headers),
+      );
     }
     return null;
   }
@@ -248,7 +296,9 @@ async function tmdbDetail(
   id: string,
 ): Promise<CatalogDetail | null> {
   const req = tmdbRequest(opts.config, `/${type}/${id}`, { append_to_response: "credits" });
-  const raw = asRecord(await fetchJson(opts.outbound, "tmdb", req.url, req.headers));
+  const raw = asRecord(
+    await fetchJson(opts.outbound, "tmdb", req.url, req.headers, { throwTransient: true }),
+  );
   const card = raw ? tmdbCard(raw, type) : null;
   if (!raw || !card) {
     return null;
@@ -385,6 +435,7 @@ async function doubanDetail(opts: CatalogBrowseOptions, id: string): Promise<Cat
       "douban",
       `${DOUBAN_REXXAR_BASE}/movie/${encodeURIComponent(id)}`,
       doubanHeaders(`https://m.douban.com/movie/subject/${encodeURIComponent(id)}/`),
+      { throwTransient: true },
     ),
   );
   const title = raw ? str(raw.title) : null;
@@ -473,9 +524,13 @@ async function bangumiDetail(
 ): Promise<CatalogDetail | null> {
   const base = (opts.config?.bangumiApiBaseUrl ?? DEFAULT_BANGUMI_API_BASE_URL).replace(/\/+$/, "");
   const raw = asRecord(
-    await fetchJson(opts.outbound, "bangumi", `${base}/subjects/${encodeURIComponent(id)}`, {
-      "user-agent": MEDIA_REF_UA,
-    }),
+    await fetchJson(
+      opts.outbound,
+      "bangumi",
+      `${base}/subjects/${encodeURIComponent(id)}`,
+      { "user-agent": MEDIA_REF_UA },
+      { throwTransient: true },
+    ),
   );
   const name = raw ? (str(raw.name_cn) ?? str(raw.name)) : null;
   if (!raw || !name) {
@@ -549,7 +604,13 @@ async function traktTrending(opts: CatalogBrowseOptions, type: BrowseType): Prom
         return null;
       }
       const mediaType: MediaType = kind === "movie" ? "movie" : "tv";
-      const detail = await getCatalogDetail(`tmdb:${mediaType}:${tmdbId}`, opts);
+      // A shelf never fails on one title's artwork: a temporary TMDB failure drops the poster.
+      const detail = await getCatalogDetail(`tmdb:${mediaType}:${tmdbId}`, opts).catch(
+        (error: unknown) => {
+          if (error instanceof CatalogUpstreamUnavailableError) return null;
+          throw error;
+        },
+      );
       // Keyed by TMDB: MediaRef stores Trakt ids numerically, never by slug, and TMDB keys
       // resolve everywhere (detail page, change-request target).
       return {
@@ -642,6 +703,8 @@ export async function listTrending(
 /**
  * Presentation metadata for a catalog key (`tmdb:tv:1429`, `douban:123`, `bangumi:456`, or any
  * key the catalog gateway can resolve to a TMDB id, e.g. `imdb:tt...`, `trakt:show:slug`).
+ * `null` means the catalog says the entry does not exist; a temporary upstream failure throws
+ * `CatalogUpstreamUnavailableError` instead and is not cached.
  */
 export async function getCatalogDetail(
   key: string,
@@ -665,6 +728,15 @@ export async function getCatalogDetail(
           opts.outbound,
           opts.config ?? {},
         );
+        if (resolved.status === "transient_error") {
+          throw new CatalogUpstreamUnavailableError(
+            parsed.namespace,
+            resolved.reason,
+            resolved.retryAfterMs !== undefined
+              ? Math.max(1, Math.ceil(resolved.retryAfterMs / 1000))
+              : undefined,
+          );
+        }
         const tmdbKey = resolved.status === "found" ? resolved.target.externalIds.tmdb : undefined;
         const tmdb = tmdbKey ? parseCatalogTargetKey(`tmdb:${tmdbKey}`) : null;
         return tmdb?.namespace === "tmdb" ? tmdbDetail(opts, tmdb.tmdbType, tmdb.tmdbId) : null;

@@ -7,6 +7,7 @@ import {
   type MediaDocument,
 } from "@media-ref/client";
 import {
+  CatalogUpstreamUnavailableError,
   getCatalogDetail,
   isBrowseNamespace,
   listDemands,
@@ -47,6 +48,19 @@ function browseOptions(runtime: ApiRequestRuntime): CatalogBrowseOptions {
     cache: runtime.browseCache,
     scheduleBackground: (work) => scheduleBackgroundTask(runtime, work),
   };
+}
+
+/**
+ * Catalog detail for a card or list entry, where artwork is optional: a temporary upstream
+ * failure yields no detail (the card is drawn without a poster) instead of failing the list.
+ */
+async function optionalCatalogDetail(runtime: ApiRequestRuntime, key: string) {
+  try {
+    return await getCatalogDetail(key, browseOptions(runtime));
+  } catch (error) {
+    if (error instanceof CatalogUpstreamUnavailableError) return null;
+    throw error;
+  }
 }
 
 function clampLimit(value: number | undefined, fallback: number): number {
@@ -131,7 +145,7 @@ async function cardForDocument(
       : `media:${document.media.id}`;
   const loading = key.startsWith("media:")
     ? Promise.resolve(null)
-    : getCatalogDetail(key, browseOptions(runtime));
+    : optionalCatalogDetail(runtime, key);
   let detail: Awaited<typeof loading>;
   if (detailWaitMs === undefined) {
     detail = await loading;
@@ -192,7 +206,21 @@ export const browseServiceImpl: ServiceImpl<typeof proto.BrowseService> = {
   async getCatalogDetail(req, ctx) {
     await authorizePublicRead(ctx);
     const runtime = getRuntime(ctx);
-    const detail = await getCatalogDetail(req.key, browseOptions(runtime));
+    let detail: Awaited<ReturnType<typeof getCatalogDetail>>;
+    try {
+      detail = await getCatalogDetail(req.key, browseOptions(runtime));
+    } catch (error) {
+      if (!(error instanceof CatalogUpstreamUnavailableError)) throw error;
+      // Whether the entry exists is unknown right now: never answer NotFound for it.
+      throw createDomainConnectError({
+        status: 503,
+        code: "CATALOG_UPSTREAM_UNAVAILABLE",
+        message: "Catalog site temporarily unavailable; retry later",
+        ...(error.retryAfterSeconds !== undefined
+          ? { retryAfterSeconds: error.retryAfterSeconds }
+          : {}),
+      });
+    }
     if (!detail) {
       throw createDomainConnectError({
         status: 404,
@@ -247,7 +275,7 @@ export const browseServiceImpl: ServiceImpl<typeof proto.BrowseService> = {
             return cardForDocument(runtime, hit.document);
           }
           // Not in MediaRef yet: catalog links can still open a detail page; platform links cannot.
-          const detail = await getCatalogDetail(key, browseOptions(runtime));
+          const detail = await optionalCatalogDetail(runtime, key);
           return detail ? toProtoCard(detail) : null;
         }),
       );
@@ -350,7 +378,7 @@ export const browseServiceImpl: ServiceImpl<typeof proto.BrowseService> = {
         if (hit) {
           card = await cardForDocument(runtime, hit.document);
         } else {
-          const detail = await getCatalogDetail(key, browseOptions(runtime));
+          const detail = await optionalCatalogDetail(runtime, key);
           card = detail ? toProtoCard(detail) : null;
         }
         if (!card) return null;
