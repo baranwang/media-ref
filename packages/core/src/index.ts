@@ -582,6 +582,7 @@ export {
 } from "./outbound.ts";
 export {
   CATALOG_FETCH_TIMEOUT_MS,
+  CatalogUpstreamUnavailableError,
   TRENDING_CACHE_TTL_SECONDS,
   TRENDING_FAILURE_TTL_SECONDS,
   getCatalogDetail,

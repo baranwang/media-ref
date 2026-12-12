@@ -34,6 +34,11 @@ function isNotFound(error: unknown): boolean {
   return error instanceof ConnectError && error.code === Code.NotFound;
 }
 
+/** The catalog site behind GetCatalogDetail is failing for now; the entry may well exist. */
+function isCatalogUnavailable(error: unknown): boolean {
+  return error instanceof ConnectError && error.code === Code.Unavailable;
+}
+
 export const fetchTrending = createServerFn({ method: "GET" })
   .validator((input: { namespace: BrowseSlug; type?: BrowseFilter; limit?: number }) => input)
   .handler(async ({ data }): Promise<CardItem[]> => {
@@ -157,7 +162,9 @@ export const fetchMediaDetail = createServerFn({ method: "GET" })
       try {
         detail = (await browse.getCatalogDetail({ key: detailKey })).detail ?? null;
       } catch (error) {
-        if (!isNotFound(error)) throw error;
+        // A library title still renders without artwork. A catalog-key-only page cannot, so the
+        // error stays a 5xx: the edge keeps its stale copy and crawlers don't see a 404.
+        if (!isNotFound(error) && !(document && isCatalogUnavailable(error))) throw error;
       }
     }
     const item = mediaItemFrom(id, document, detail);
@@ -203,7 +210,7 @@ export const fetchCardsByKey = createServerFn({ method: "GET" })
             ];
           }
         } catch (error) {
-          if (!isNotFound(error)) throw error;
+          if (!isNotFound(error) && !isCatalogUnavailable(error)) throw error;
         }
         return library
           ? [

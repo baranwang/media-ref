@@ -6,6 +6,7 @@ import {
   type FakeOutboundHandlers,
 } from "@media-ref/core";
 import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
+import { Code } from "@connectrpc/connect";
 import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import { INTERNAL_VISITOR_IP_HEADER } from "../src/app.ts";
 import {
@@ -151,6 +152,29 @@ describe("BrowseService", () => {
     expect(found.detail?.card?.mediaId).toBe(mediaId);
     const missing = await expectRpcError(rpc.browse.getCatalogDetail({ key: "tmdb:tv:42" }));
     expect(missing.code).toBe("CATALOG_ENTRY_NOT_FOUND");
+  });
+
+  // #422: TMDB rate limiting must not turn a real catalog entry into a 404.
+  test("GetCatalogDetail answers a temporary catalog failure as 503 with Retry-After, not 404", async () => {
+    const { rpc, mediaId } = await setup((req) =>
+      req.url.includes("/tv/1399") || req.url.includes("/tv/95479")
+        ? {
+            status: 429,
+            headers: { "content-type": "application/json", "retry-after": "12" },
+            url: req.url,
+            body: "{}",
+          }
+        : tmdbStub(req),
+    );
+    const err = await expectRpcError(rpc.browse.getCatalogDetail({ key: "tmdb:tv:1399" }));
+    expect(err.code).toBe("CATALOG_UPSTREAM_UNAVAILABLE");
+    expect(err.connectError.code).toBe(Code.Unavailable);
+    expect(err.retryAfterSeconds).toBe(12);
+    // A library card still answers, only without the catalog poster.
+    const res = await rpc.browse.search({ query: "https://www.bilibili.com/bangumi/play/ss38221" });
+    expect(res.items.map((c) => [c.key, c.mediaId, c.posterUrl])).toEqual([
+      ["tmdb:tv:95479", mediaId, undefined],
+    ]);
   });
 
   test("Search by platform URL finds the library title", async () => {
