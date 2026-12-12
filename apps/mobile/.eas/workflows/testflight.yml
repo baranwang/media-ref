@@ -17,6 +17,26 @@ on:
   workflow_dispatch: {}
 
 jobs:
+  changelog:
+    name: Read merged PR title
+    outputs:
+      title: ${{ steps.pull_request.outputs.title }}
+    steps:
+      - id: pull_request
+        env:
+          REPOSITORY: ${{ github.event.repository.full_name || github.repository || '' }}
+          COMMIT_SHA: ${{ github.sha || '' }}
+          COMMIT_MESSAGE: ${{ github.commit_message || '' }}
+        run: |
+          title=''
+          if [[ -n "$REPOSITORY" && -n "$COMMIT_SHA" ]]; then
+            title=$(curl -fsS --max-time 10 --retry 1 "https://api.github.com/repos/$REPOSITORY/commits/$COMMIT_SHA/pulls" |
+              jq -r 'first(.[] | select(.merged_at and .base.ref == "main") | .title) // empty') || title=''
+          fi
+          if [[ -z "$title" ]]; then
+            title=$(printf '%s\n' "$COMMIT_MESSAGE" | sed -nE '1s/ \(#[0-9]+\)$//;1p')
+          fi
+          set-output title "${title:-手动构建}"
   build_ios:
     name: Build iOS
     type: build
@@ -24,8 +44,11 @@ jobs:
       platform: ios
       profile: production
   submit_ios:
-    name: Submit to App Store Connect
-    needs: [build_ios]
-    type: submit
+    name: Distribute to TestFlight
+    needs: [build_ios, changelog]
+    type: testflight
     params:
       build_id: ${{ needs.build_ios.outputs.build_id }}
+      external_groups: ["公开测试"]
+      submit_beta_review: true
+      changelog: ${{ needs.changelog.outputs.title }}
