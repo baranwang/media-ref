@@ -3,7 +3,7 @@
     "name": "MediaRef",
     "slug": "media-ref",
     "scheme": "mediaref",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "runtimeVersion": {
       "policy": "fingerprint"
     },
