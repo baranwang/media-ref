@@ -535,7 +535,71 @@ describe("catalog-group exploration", () => {
     },
   );
 
-  test("a TMDB ID held by an incompatible media is not written; a retry reuses the open alert", async () => {
+  test.each([
+    { basis: "imdb", id: "tt0137523", matchedBy: { imdb: "tt0137523" } },
+    { basis: "title", id: "", matchedBy: { identityChain: "搏击俱乐部" } },
+    { basis: "tvdb", id: "movie:42", matchedBy: { tvdb: "42" } },
+    { basis: "trakt", id: "movie:42", matchedBy: { trakt: "movie:42" } },
+  ])(
+    "an exploration conflict matched by $basis is rechecked after the holder is corrected",
+    async ({ basis, id, matchedBy }) => {
+      const { testDb, mediaId, outbound, runJobs } = await setup({
+        baseline: "douban",
+        externalIds: id ? [[basis, id]] : [],
+        doubanAssociation: "1292000",
+        tmdbExternalIds: { tvdb_id: "42", trakt_id: "42" },
+        extraHttpStub(request) {
+          const path = new URL(request.url).pathname;
+          if (path.endsWith("/find/42")) return json(request.url, { movie_results: [{ id: 550 }] });
+          if (path.endsWith("/search/movie"))
+            return json(request.url, { results: [{ id: 550, title: "Fight Club" }] });
+          return null;
+        },
+      });
+      const db = testDb.writeDb;
+      const holder = await addMovieIdHolder(testDb, "The Matrix", "tmdb", "movie:550");
+      await runJobs();
+      const alerts = () =>
+        db.selectFrom("review_alerts").selectAll().where("media_id", "=", mediaId).execute();
+      expect(await alerts()).toMatchObject([
+        {
+          status: "open",
+          details: {
+            namespace: "tmdb",
+            nativeId: "movie:550",
+            otherMediaId: holder.id,
+            matchedBy,
+            autoMergeBlockedReason: "title_mismatch",
+          },
+        },
+      ]);
+      const recheck = (hours: number) =>
+        convergeDuplicateMedia(db, { outbound, now: new Date(T0.getTime() + hours * 3_600_000) });
+      expect(await recheck(1)).toMatchObject({ inspectedPairs: 1, mergedCount: 0 });
+      expect(await alerts()).toMatchObject([
+        {
+          status: "open",
+          details: {
+            matchedBy,
+            autoMergeAttempts: 2,
+            lastAutoMergeBlockedReason: "title_mismatch",
+          },
+        },
+      ]);
+      await db
+        .updateTable("media")
+        .set({ title: "Fight Club" })
+        .where("id", "=", holder.id)
+        .execute();
+      const result = await recheck(7);
+      expect(result.mergedPairs).toEqual([
+        expect.objectContaining({ sourceMediaId: mediaId, targetMediaId: holder.id }),
+      ]);
+      expect(await alerts()).toMatchObject([{ status: "resolved", details: { matchedBy } }]);
+    },
+  );
+
+  test("a TMDB ID held by an incompatible media is not written or repeatedly reported", async () => {
     const { testDb, mediaId, runJobs } = await setup({
       baseline: "douban",
       externalIds: [["imdb", "tt0137523"]],
@@ -583,9 +647,10 @@ describe("catalog-group exploration", () => {
     const alerts = await testDb.readDb.selectFrom("review_alerts").selectAll().execute();
     expect(alerts).toHaveLength(1);
     expect(alerts[0]).toMatchObject({
-      status: "open",
+      status: "resolved",
       alert_type: "agent_external_id_conflict",
       media_id: mediaId,
+      details: { lastAutoMergeBlockedReason: "conflicting_external_id:imdb" },
     });
     expect(alerts[0]?.details).toMatchObject({ namespace: "tmdb", otherMediaId: other.id });
     expect((await listDemands(testDb.readDb, { mediaId }))[0]?.status).not.toBe("fulfilled");
@@ -819,9 +884,10 @@ describe("catalog-group exploration", () => {
       const alerts = await testDb.readDb.selectFrom("review_alerts").selectAll().execute();
       expect(alerts).toHaveLength(1);
       expect(alerts[0]).toMatchObject({
-        status: "open",
+        status: "resolved",
         alert_type: "agent_external_id_conflict",
         media_id: mediaId,
+        details: { lastAutoMergeBlockedReason: "conflicting_catalog_evidence" },
       });
       expect(alerts[0]?.details).toMatchObject({ namespace, otherMediaId: other.id });
       expect((await listDemands(testDb.readDb, { mediaId }))[0]?.status).not.toBe("fulfilled");
@@ -931,78 +997,135 @@ describe("catalog-group exploration", () => {
     expect(await testDb.readDb.selectFrom("review_alerts").select("id").execute()).toEqual([]);
   });
 
-  test("a TVDB lookup respects a different TMDB ID claimed while the lookup was in flight", async () => {
-    const { testDb, mediaId, runJobs } = await setup({
-      baseline: "douban",
-      externalIds: [["tvdb", "77550"]],
-      doubanAssociation: "1292000",
-      extraHttpStub(request) {
-        const url = new URL(request.url);
-        if (
-          url.pathname.endsWith("/find/77550") &&
-          url.searchParams.get("external_source") === "tvdb_id"
-        ) {
-          return testDb.writeDb
-            .insertInto("associations")
-            .values({
-              media_id: mediaId,
-              namespace: "tmdb",
-              native_id: "movie:123",
-              is_external_id: true,
-              status: "confirmed",
-              locked: true,
-              source: "sync",
-            })
-            .execute()
-            .then(() => json(request.url, { movie_results: [{ id: 550 }] }));
-        }
-        if (url.pathname.endsWith("/movie/550")) {
-          return json(request.url, {
-            title: "Fight Club",
-            external_ids: { tvdb_id: 77550, trakt_id: 550 },
+  test.each(["removed", "flagged", "holder flagged"])(
+    "exploration discards stale evidence during lookup (%s)",
+    async (change) => {
+      const { testDb, mediaId, runJobs } = await setup({
+        baseline: "douban",
+        externalIds: [["tvdb", "movie:42"]],
+        doubanAssociation: "1292000",
+        tmdbExternalIds: { tvdb_id: "42" },
+        extraHttpStub(request) {
+          if (!new URL(request.url).pathname.endsWith("/find/42")) return null;
+          const db = testDb.writeDb;
+          const mutation =
+            change === "removed"
+              ? db.deleteFrom("associations").where("namespace", "=", "tvdb")
+              : db
+                  .updateTable("associations")
+                  .set({ needs_review: true })
+                  .where("namespace", "=", change === "holder flagged" ? "tmdb" : "tvdb");
+          return mutation.execute().then(() => json(request.url, { movie_results: [{ id: 550 }] }));
+        },
+      });
+      const holder = await addMovieIdHolder(testDb, "搏击俱乐部", "tmdb", "movie:550");
+      await runJobs();
+      const active = await testDb.readDb
+        .selectFrom("media")
+        .select("id")
+        .where("merged_into_media_id", "is", null)
+        .execute();
+      expect(active).toHaveLength(2);
+      expect(await externalIds(testDb, holder.id)).toMatchObject([
+        { namespace: "tmdb", native_id: "movie:550" },
+      ]);
+      expect((await externalIds(testDb, mediaId)).map(({ namespace }) => namespace)).toEqual(
+        change === "removed" ? [] : ["tvdb"],
+      );
+    },
+  );
+
+  test.each([false, true])(
+    "TVDB lookup keeps a concurrent TMDB claim (flagged %s)",
+    async (flagged) => {
+      const { testDb, mediaId, runJobs } = await setup({
+        baseline: "douban",
+        externalIds: [["tvdb", "77550"]],
+        doubanAssociation: "1292000",
+        extraHttpStub(request) {
+          const url = new URL(request.url);
+          if (
+            url.pathname.endsWith("/find/77550") &&
+            url.searchParams.get("external_source") === "tvdb_id"
+          ) {
+            return testDb.writeDb
+              .insertInto("associations")
+              .values({
+                media_id: mediaId,
+                namespace: "tmdb",
+                native_id: "movie:123",
+                is_external_id: true,
+                status: "confirmed",
+                needs_review: flagged,
+                locked: true,
+                source: "sync",
+              })
+              .execute()
+              .then(() => json(request.url, { movie_results: [{ id: 550 }] }));
+          }
+          if (url.pathname.endsWith("/movie/550")) {
+            return json(request.url, {
+              title: "Fight Club",
+              external_ids: { tvdb_id: 77550, trakt_id: 550 },
+            });
+          }
+          return null;
+        },
+      });
+
+      expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+      expect((await externalIds(testDb, mediaId)).map((id) => id.native_id)).toEqual([
+        "movie:123",
+        "77550",
+      ]);
+      expect(await platformOutcomes(testDb)).toMatchObject([
+        flagged
+          ? { namespace: "tmdb", status: "not_found", reason: "external_id_conflict" }
+          : { namespace: "tmdb", status: "submitted", nativeId: "movie:123" },
+      ]);
+    },
+  );
+
+  test.each([false, true])(
+    "TMDB lookup follows a redirect (target ID flagged %s)",
+    async (flagged) => {
+      const { testDb, mediaId, runJobs } = await setup({
+        baseline: "douban",
+        doubanAssociation: "1292000",
+        externalIds: [],
+        tmdbSearchEmpty: true,
+        tmdbExternalIds: { tvdb_id: "42" },
+        async invokeModel() {
+          await mergeMedia(testDb.writeDb, {
+            sourceMediaId: mediaId,
+            targetMediaId: target.id,
+            actorUserId: null,
+            now: T0,
           });
-        }
-        return null;
-      },
-    });
-
-    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
-    expect((await externalIds(testDb, mediaId)).map((id) => id.native_id)).toEqual([
-      "movie:123",
-      "77550",
-    ]);
-    expect(await platformOutcomes(testDb)).toMatchObject([
-      { namespace: "tmdb", status: "submitted", nativeId: "movie:123" },
-    ]);
-  });
-
-  test("a redirect during lookup reports the target's TMDB ID and discards the candidate's other IDs", async () => {
-    const { testDb, mediaId, runJobs } = await setup({
-      baseline: "douban",
-      doubanAssociation: "1292000",
-      externalIds: [],
-      tmdbSearchEmpty: true,
-      tmdbExternalIds: { tvdb_id: "42" },
-      async invokeModel() {
-        await mergeMedia(testDb.writeDb, {
-          sourceMediaId: mediaId,
-          targetMediaId: target.id,
-          actorUserId: null,
-          now: T0,
-        });
-        return callTool("submit_tmdb_id", { nativeId: "movie:550" });
-      },
-    });
-    const target = await addMovieIdHolder(testDb, "Fight Club", "tmdb", "movie:123");
-    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
-    expect(await externalIds(testDb, mediaId)).toEqual([]);
-    expect(await externalIds(testDb, target.id)).toEqual([
-      { namespace: "tmdb", native_id: "movie:123", source: "sync" },
-    ]);
-    expect(await platformOutcomes(testDb)).toMatchObject([
-      { namespace: "tmdb", status: "submitted", nativeId: "movie:123" },
-    ]);
-  });
+          if (flagged) {
+            await testDb.writeDb
+              .updateTable("associations")
+              .set({ needs_review: true })
+              .where("media_id", "=", target.id)
+              .where("namespace", "=", "tmdb")
+              .execute();
+          }
+          return callTool("submit_tmdb_id", { nativeId: "movie:550" });
+        },
+      });
+      const target = await addMovieIdHolder(testDb, "Fight Club", "tmdb", "movie:123");
+      expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+      expect(await externalIds(testDb, mediaId)).toEqual([]);
+      expect(await externalIds(testDb, target.id)).toEqual([
+        { namespace: "tmdb", native_id: "movie:123", source: "sync" },
+      ]);
+      expect(await platformOutcomes(testDb)).toMatchObject([
+        flagged
+          ? { namespace: "tmdb", status: "not_found", reason: "external_id_conflict" }
+          : { namespace: "tmdb", status: "submitted", nativeId: "movie:123" },
+      ]);
+    },
+  );
 
   test("an agent match uses the fetched original title and stops exploration on the redirected media", async () => {
     const { testDb, mediaId, outbound, runJobs } = await setup({

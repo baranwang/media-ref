@@ -3,6 +3,7 @@ import {
   CATALOG_SEASON_RECHECK_JOB_TYPE,
   CATALOG_SEASON_RECHECK_REASON,
   DOUBAN_API,
+  enqueueCatalogSeasonRechecks,
   verifyAndAutoMergeDuplicateMedia,
   type ExternalHttpRequest,
   type ExternalHttpResponse,
@@ -43,6 +44,7 @@ const DOUBAN: Record<string, { title: string; year: string; episodes: number }> 
   // #386: 魔鬼的计谋：死亡重启 (데블스 플랜: 데드 어게인), TMDB S3; the first season's entry.
   "37662385": { title: "魔鬼的计谋：死亡重启", year: "2026", episodes: 14 },
   "36151602": { title: "魔鬼的计谋", year: "2023", episodes: 12 },
+  "90000006": { title: "魔鬼的计谋 第二季", year: "2025", episodes: 12 },
   // A namesake on a series of other years and counts, and a 「第九季」 two episodes off.
   "90000004": { title: "同名综艺：新篇", year: "2019", episodes: 10 },
   "90000005": { title: "同名综艺 第二季", year: "2025", episodes: 14 },
@@ -682,6 +684,14 @@ describe("re-check of catalog entries recorded on the wrong season (#309)", () =
       .where("job_type", "=", CATALOG_SEASON_RECHECK_JOB_TYPE)
       .executeTakeFirstOrThrow();
     expect(job).toMatchObject({ status: "failed", error_message: "association_locked" });
+    await db
+      .updateTable("associations")
+      .set({ locked: false })
+      .where("id", "=", strangerFive)
+      .execute();
+    const retryAt = now.getTime() + 7 * 24 * 60 * 60_000;
+    expect(await enqueueCatalogSeasonRechecks(db, { now: new Date(retryAt - 1) })).toBe(0);
+    expect(await enqueueCatalogSeasonRechecks(db, { now: new Date(retryAt) })).toBe(1);
   });
 
   test("a TMDB sync that changes the seasons while the entry is read keeps it for a check of its own", async () => {
@@ -779,10 +789,261 @@ const DEVILS_PLAN_SEASONS: Season[] = [
   { season: 3, episodeCount: 14, airYear: 2026 },
 ];
 
+function seasonSweeps(db: Db, onFetch?: (request: ExternalHttpRequest) => Promise<void>) {
+  let clock = new Date("2026-12-12T00:11:00Z");
+  const emitted: JobQueueMessage[] = [];
+  const worker = createBackgroundWorker({
+    db,
+    outbound: createFakeOutboundClient({
+      async fetchExternal(request) {
+        await onFetch?.(request);
+        return httpStub(request);
+      },
+    }),
+    queue: {
+      async send(message) {
+        emitted.push(message);
+      },
+    },
+    config: { jobTypes: [CATALOG_SEASON_RECHECK_JOB_TYPE] },
+    now: () => clock,
+  });
+  return async () => {
+    await worker.scheduled(scheduledAt(clock));
+    const checks = emitted.splice(0);
+    if (checks.length) await worker.queue(queueBatch(checks, clock));
+    clock = new Date(clock.getTime() + 15 * 60_000);
+    return checks.map((message) => message.payload.associationId as string).sort();
+  };
+}
+
 describe("a later season's entry on its own series' season 1 (#386)", () => {
   const handles: TestDbHandle[] = [];
   afterEach(async () => {
     for (const handle of handles.splice(0)) await handle.cleanup();
+  });
+
+  async function setupSeries() {
+    const testDb = await createTestDb();
+    handles.push(testDb);
+    doubanDown = false;
+    const db = testDb.writeDb;
+    const mediaId = await addMedia(db, {
+      title: "魔鬼的计谋",
+      year: 2023,
+      baseline: "douban",
+      seasons: DEVILS_PLAN_SEASONS,
+    });
+    const entry = await addDouban(db, mediaId, "37662385", {
+      season: 1,
+      episodeEnd: 14,
+      baseline: "douban",
+    });
+    return { db, mediaId, entry };
+  }
+
+  test("checks every season again when the confirmed series ID appears, changes, disappears or returns", async () => {
+    const { db, mediaId, entry } = await setupSeries();
+    const second = await addDouban(db, mediaId, "90000006", {
+      season: 2,
+      episodeEnd: 12,
+      baseline: "douban",
+    });
+    const both = [entry, second].sort();
+    const sweep = seasonSweeps(db);
+    const updateId = db
+      .updateTable("associations")
+      .where("media_id", "=", mediaId)
+      .where("namespace", "=", "tmdb")
+      .where("is_external_id", "=", true);
+    expect(await sweep()).toEqual(both);
+    expect(await segmentsOf(db, entry)).toMatchObject([{ season: 1 }]);
+    await addTmdbId(db, mediaId, "movie:214582");
+    expect(await sweep()).toEqual([]);
+    await updateId.set({ native_id: "tv:214582", status: "delisted" }).execute();
+    expect(await sweep()).toEqual([]);
+    await updateId.set({ status: "confirmed", needs_review: true }).execute();
+    expect(await sweep()).toEqual([]);
+    await updateId.set({ needs_review: false }).execute();
+    expect(await sweep()).toEqual(both);
+    expect(await segmentsOf(db, entry)).toMatchObject([{ season: 3, baseline: "douban" }]);
+    expect(await sweep()).toEqual([entry]);
+    expect(await sweep()).toEqual([]);
+    await updateId.set({ native_id: "tv:999001" }).execute();
+    expect(await sweep()).toEqual(both);
+    await updateId.set({ status: "delisted" }).execute();
+    expect(await sweep()).toEqual(both);
+    await updateId.set({ native_id: "tv:214582", status: "confirmed" }).execute();
+    expect(await sweep()).toEqual(both);
+    await updateId.set({ locked: true, updated_at: new Date() }).execute();
+    expect(await sweep()).toEqual([]);
+    const revisions = await db
+      .selectFrom("association_revisions")
+      .select(["revision_number", "reason", "actor_user_id"])
+      .where("association_id", "=", entry)
+      .orderBy("revision_number")
+      .execute();
+    expect(revisions).toMatchObject([
+      { revision_number: 1 },
+      {
+        revision_number: 2,
+        reason: expect.stringContaining(CATALOG_SEASON_RECHECK_REASON),
+        actor_user_id: null,
+      },
+    ]);
+  });
+
+  test.each([
+    ["a different series ID", { native_id: "tv:999001" }],
+    ["a withdrawn series ID", { status: "delisted" }],
+    ["a disputed series ID", { needs_review: true }],
+  ] as const)("discards the placement after %s during the TMDB fetch", async (_case, change) => {
+    const { db, mediaId, entry } = await setupSeries();
+    await addTmdbId(db, mediaId, "tv:214582");
+    const sweep = seasonSweeps(db, async (request) => {
+      if (request.url.includes("/tv/214582")) {
+        await db
+          .updateTable("associations")
+          .set(change)
+          .where("media_id", "=", mediaId)
+          .where("is_external_id", "=", true)
+          .execute();
+      }
+    });
+    expect(await sweep()).toEqual([entry]);
+    expect(await segmentsOf(db, entry)).toMatchObject([{ season: 1 }]);
+    expect(
+      await db
+        .selectFrom("association_revisions")
+        .select("id")
+        .where("association_id", "=", entry)
+        .execute(),
+    ).toHaveLength(1);
+    const job = await db
+      .selectFrom("background_jobs")
+      .select(["status", "result"])
+      .where("job_type", "=", CATALOG_SEASON_RECHECK_JOB_TYPE)
+      .executeTakeFirstOrThrow();
+    expect(job).toMatchObject({
+      status: "completed",
+      result: { outcome: "kept", reason: "MEDIA_CHANGED", mediaTmdbId: "tv:214582" },
+    });
+    const now = new Date("2026-12-12T00:26:00Z");
+    expect(await enqueueCatalogSeasonRechecks(db, { now })).toBe(1);
+  });
+
+  test("locking the entry during the series fetch prevents both the move and the revision", async () => {
+    const { db, mediaId, entry } = await setupSeries();
+    await addTmdbId(db, mediaId, "tv:214582");
+    const sweep = seasonSweeps(db, async (request) => {
+      if (request.url.includes("/tv/214582")) {
+        await db
+          .updateTable("associations")
+          .set({ locked: true })
+          .where("id", "=", entry)
+          .execute();
+      }
+    });
+    expect(await sweep()).toEqual([entry]);
+    expect(await segmentsOf(db, entry)).toMatchObject([{ season: 1 }]);
+    const revisions = await db
+      .selectFrom("association_revisions")
+      .select("revision_number")
+      .where("association_id", "=", entry)
+      .execute();
+    expect(revisions).toEqual([{ revision_number: 1 }]);
+    expect(await sweep()).toEqual([]);
+  });
+
+  test("an ID removed after enqueueing invalidates the job even if restored before the next sweep", async () => {
+    const { db, mediaId, entry } = await setupSeries();
+    await addTmdbId(db, mediaId, "tv:214582");
+    const now = new Date("2026-12-12T00:11:00Z");
+    expect(await enqueueCatalogSeasonRechecks(db, { now })).toBe(1);
+    await db
+      .deleteFrom("associations")
+      .where("media_id", "=", mediaId)
+      .where("is_external_id", "=", true)
+      .execute();
+    const requests: string[] = [];
+    const sweep = seasonSweeps(db, async (request) => {
+      requests.push(request.url);
+    });
+    expect(await sweep()).toEqual([entry]);
+    expect(requests).toEqual([]);
+    await addTmdbId(db, mediaId, "tv:214582");
+    expect(await sweep()).toEqual([entry]);
+    expect(await segmentsOf(db, entry)).toMatchObject([{ season: 3 }]);
+  });
+
+  test("a change to the recorded segment without a new revision invalidates a placement in flight", async () => {
+    const { db, mediaId, entry } = await setupSeries();
+    await addTmdbId(db, mediaId, "tv:214582");
+    const sweep = seasonSweeps(db, async (request) => {
+      if (request.url.includes("/tv/214582")) {
+        await db
+          .updateTable("segments")
+          .set({ episode_end: 12 })
+          .where("association_id", "=", entry)
+          .execute();
+      }
+    });
+    expect(await sweep()).toEqual([entry]);
+    expect(await segmentsOf(db, entry)).toMatchObject([{ season: 1, episode_end: 12 }]);
+    expect(await sweep()).toEqual([entry]);
+    expect(await segmentsOf(db, entry)).toMatchObject([{ season: 3, episode_end: 12 }]);
+  });
+
+  test("adding a series ID while reading the catalog waits for the next check", async () => {
+    const { db, mediaId, entry } = await setupSeries();
+    let added = false;
+    const sweep = seasonSweeps(db, async (request) => {
+      if (!added && request.url.includes("/subject/37662385")) {
+        added = true;
+        await addTmdbId(db, mediaId, "tv:214582");
+      }
+    });
+    expect(await sweep()).toEqual([entry]);
+    expect(await segmentsOf(db, entry)).toMatchObject([{ season: 1 }]);
+    expect(await sweep()).toEqual([entry]);
+    expect(await segmentsOf(db, entry)).toMatchObject([{ season: 3 }]);
+  });
+
+  test("backfills old same-baseline multi-season checks once in bounded batches", async () => {
+    const { db, mediaId, entry } = await setupSeries();
+    const second = await addDouban(db, mediaId, "90000006", {
+      season: 2,
+      episodeEnd: 12,
+      baseline: "douban",
+    });
+    const other = await addMedia(db, {
+      title: "同名剧",
+      year: 2017,
+      baseline: "tmdb",
+      seasons: NAMESAKE_SEASONS,
+    });
+    const crossBaseline = await addDouban(db, other, "90000001", {
+      season: 1,
+      episodeEnd: 10,
+      baseline: "douban",
+    });
+    const sweep = seasonSweeps(db);
+    expect(await sweep()).toEqual([entry, second, crossBaseline].sort());
+    const oldJobs = await db.selectFrom("background_jobs").select(["id", "payload"]).execute();
+    for (const job of oldJobs) {
+      await db
+        .updateTable("background_jobs")
+        .set({ payload: { associationId: job.payload.associationId, rulesVersion: 2 } })
+        .where("id", "=", job.id)
+        .execute();
+    }
+    const now = new Date("2026-12-12T00:26:00Z");
+    expect(await enqueueCatalogSeasonRechecks(db, { now, batchSize: 1 })).toBe(1);
+    expect(await enqueueCatalogSeasonRechecks(db, { now, batchSize: 1 })).toBe(1);
+    expect(await enqueueCatalogSeasonRechecks(db, { now, batchSize: 1 })).toBe(0);
+    expect(await sweep()).toEqual([entry, second].sort());
+    await addTmdbId(db, other, "tv:999001");
+    expect(await sweep()).toEqual([]);
   });
 
   test("moves to the season it is, and the series' first season then merges in; namesakes stay", async () => {

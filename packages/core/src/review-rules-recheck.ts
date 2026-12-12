@@ -23,15 +23,14 @@ import {
   type AdapterRegistry,
   type CollectionEvidenceResult,
 } from "./adapters/index.ts";
-import { hasSplitInstallments } from "./adapters/variety.ts";
 import { catalogRuntimeSeconds, derivativeWorkSignal, mappedPositions } from "./derivative-work.ts";
 import { reopenDemandsAfterSegmentMoveInTx } from "./demands.ts";
-import { splitInstallmentConflict, type CatalogEvidence } from "./evidence-gate.ts";
+import { createEpisodeEvidence, EpisodeFetchError } from "./episode-evidence.ts";
+import { splitInstallmentConflicts } from "./evidence-gate.ts";
 import { loadCatalogEvidenceForMedia, writeDelistedRevisionInTx } from "./invalidation.ts";
 import { enqueueJob, type JobExecutionOutcome, type JobHandler } from "./jobs.ts";
 import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
 import { isUuid } from "./media-service.ts";
-import { withSegmentSeasonEpisodes } from "./season-coverage.ts";
 import { createTmdbGateway, type TmdbGateway, type TmdbGatewayConfig } from "./tmdb.ts";
 
 export const REVIEW_RULES_RECHECK_JOB_TYPE = "review_rules_recheck";
@@ -289,33 +288,27 @@ export function createReviewRulesRecheckJobHandler(
     // completed check is not repeated for this revision. Episodes TMDB lists without a runtime leave
     // the duration rule silent; so do segments in another catalog's numbering, whose seasons TMDB's
     // need not match.
-    let withEpisodes = catalog;
-    if (
-      catalog.mediaType === "tv" &&
-      segments.length > 0 &&
-      segments.every((s) => s.baseline === "tmdb")
-    ) {
-      try {
-        withEpisodes = await withSegmentSeasonEpisodes(
-          options.tmdbGateway ?? createTmdbGateway(ctx.outbound, options.tmdbConfig),
-          catalog,
-          segments,
-          { throwOnFetchError: true },
-        );
-      } catch (error) {
-        return {
-          status: "retry",
-          errorMessage:
-            error instanceof Error ? error.message : "review_rules_recheck_tmdb_fetch_failed",
-        };
-      }
+    const episodes = createEpisodeEvidence(
+      options.tmdbGateway ?? createTmdbGateway(ctx.outbound, options.tmdbConfig),
+      catalog,
+      ctx.now,
+    );
+    let withEpisodes;
+    try {
+      withEpisodes = await episodes.forCollection(collection.info, segments, "recheck");
+    } catch (error) {
+      if (error instanceof EpisodeFetchError)
+        return { status: "retry", errorMessage: error.message };
+      throw error;
     }
     const mappedSeasons = new Set(segments.map((s) => s.season));
-    const runtime = catalogRuntimeSeconds(
-      Object.entries(withEpisodes.seasonEpisodes ?? {})
-        .filter(([season]) => mappedSeasons.has(Number(season)))
-        .flatMap(([, episodes]) => episodes),
-    );
+    const runtime = segments.every((segment) => segment.baseline === "tmdb")
+      ? catalogRuntimeSeconds(
+          Object.entries(withEpisodes.seasonEpisodes ?? {})
+            .filter(([season]) => mappedSeasons.has(Number(season)))
+            .flatMap(([, episodes]) => episodes),
+        )
+      : null;
     const positions = mappedPositions(
       segments,
       collection.info.featureEpisodes.length,
@@ -333,32 +326,11 @@ export function createReviewRulesRecheckJobHandler(
     // the TMDB episodes of the linear segments' seasons as the evidence job does, so the catalog's
     // own titles and air dates can show it lists the parts; a catalog with no episode list (豆瓣)
     // falls back to the season's count. A failed fetch is retried, not read as "no episodes".
-    const linearSegments = segments.filter((s) => !s.nonLinear);
-    if (
-      !signal &&
-      linearSegments.length > 0 &&
-      hasSplitInstallments(collection.info.featureEpisodes) &&
-      !approvedOverConflict(evidence, "segment_split_installment_entries")
-    ) {
-      let splitCatalog: CatalogEvidence = withEpisodes;
-      if (catalog.mediaType === "tv") {
-        try {
-          splitCatalog = await withSegmentSeasonEpisodes(
-            options.tmdbGateway ?? createTmdbGateway(ctx.outbound, options.tmdbConfig),
-            withEpisodes,
-            linearSegments,
-            { throwOnFetchError: true },
-          );
-        } catch (error) {
-          return {
-            status: "retry",
-            errorMessage:
-              error instanceof Error ? error.message : "review_rules_recheck_tmdb_fetch_failed",
-          };
-        }
-      }
-      const split = splitInstallmentConflict(splitCatalog, collection.info, segments);
+    if (!signal && !approvedOverConflict(evidence, "segment_split_installment_entries")) {
+      const conflicts = splitInstallmentConflicts(withEpisodes, collection.info, segments);
+      const split = conflicts.find(({ code }) => code === "segment_split_installment_entries");
       if (split) signal = { code: split.code, detail: split.message };
+      else if (conflicts.length) return skip("segment_split_installment_unverified");
     }
 
     if (!signal) {

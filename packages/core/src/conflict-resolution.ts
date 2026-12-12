@@ -86,6 +86,10 @@ export interface EvaluateEvidenceCheckConflictInput {
   replacesAssociationId: string | null;
   conflictingAssociations: readonly ConflictingAssociationSnapshot[];
   catalogEvidence: CatalogEvidence;
+  forExistingCollection?: (
+    info: CollectionInfo,
+    segments: readonly NormalizedSegment[],
+  ) => Promise<CatalogEvidence>;
   newCollectionResult: Exclude<CollectionEvidenceResult, { status: "transient_error" }>;
   adapterRegistry: AdapterRegistry;
   outbound: OutboundClient;
@@ -931,7 +935,14 @@ function summarizeCatalogEvidence(catalog: CatalogEvidence): JsonObject {
     year: catalog.year,
     seasons: catalog.seasons,
     externalIds: catalog.externalIds,
+    ...(catalog.unairedSeasons ? { unairedSeasons: catalog.unairedSeasons } : {}),
   };
+}
+
+function existingGatePassed(gate: EvidenceGateResult): boolean | null {
+  if (gate.conflicts.some(({ code }) => code === "segment_split_installment_unverified"))
+    return null;
+  return gate.decision === "pass";
 }
 
 function summarizeCollectionInfo(info: CollectionInfo): JsonObject {
@@ -1171,7 +1182,9 @@ export async function evaluateEvidenceCheckConflict(
 
       if (lockedFetch.status === "found") {
         const oldGate = evaluateEvidenceGate({
-          catalog: catalogEvidence,
+          catalog:
+            (await input.forExistingCollection?.(lockedFetch.info, primaryLocked.segments)) ??
+            catalogEvidence,
           collection: lockedFetch.info,
           segments: primaryLocked.segments,
           setDefaultVariant: false,
@@ -1184,7 +1197,7 @@ export async function evaluateEvidenceCheckConflict(
           nativeId: primaryLocked.nativeId,
           locked: true,
           collectionStatus: "found",
-          passed: oldGate.decision === "pass",
+          passed: existingGatePassed(oldGate),
           collection: summarizeCollectionInfo(lockedFetch.info),
           gate: summarizeGateResult(oldGate),
         };
@@ -1243,7 +1256,7 @@ export async function evaluateEvidenceCheckConflict(
   // 3. Re-fetch & evaluate fresh evidence for every conflicting unlocked association
   const existingEvidences: Array<{
     association: ConflictingAssociationSnapshot;
-    passed: boolean;
+    passed: boolean | null;
     evidence: JsonObject;
   }> = [];
 
@@ -1316,14 +1329,16 @@ export async function evaluateEvidenceCheckConflict(
       });
     } else {
       const oldGate = evaluateEvidenceGate({
-        catalog: catalogEvidence,
+        catalog:
+          (await input.forExistingCollection?.(existingCollectionResult.info, existing.segments)) ??
+          catalogEvidence,
         collection: existingCollectionResult.info,
         segments: existing.segments,
         setDefaultVariant: false,
         variantDescription: existing.variantDescription,
         evaluateStep2,
       });
-      const oldPassed = oldGate.decision === "pass";
+      const oldPassed = existingGatePassed(oldGate);
       existingEvidences.push({
         association: existing,
         passed: oldPassed,
@@ -1344,21 +1359,31 @@ export async function evaluateEvidenceCheckConflict(
   // 4. Evaluate 4-way conflict matrix: ONLY (newPassed=true, oldPassed=false) auto-replaces,
   // unless an unlocked same-collection submission idempotently matches or cleanly extends seasons.
   const anyOldPassed = existingEvidences.some((entry) => entry.passed);
+  const missingEpisodes = existingEvidences.some((entry) => entry.passed === null);
   const primary = conflictingAssociations[0]!;
   const sameCollectionAutoMerge =
     newPassed &&
     anyOldPassed &&
     canAutoMergeSameUnlockedCollection(input, primary, effectiveVariantDescription);
-  const matrix = sameCollectionAutoMerge
+  const matrix = missingEpisodes
     ? {
-        action: "auto_replace" as const,
-        newPassed: true,
-        oldPassed: true,
-        conflictReason: null,
+        action: "needs_review" as const,
+        newPassed,
+        oldPassed: null,
+        conflictReason: "evidence_unavailable",
         decisionReason:
-          "Approved automatically: matches or cleanly extends existing unlocked collection",
+          "Catalog episodes could not verify the existing collection's split installments",
       }
-    : evaluateConflictMatrix(newPassed, anyOldPassed);
+    : sameCollectionAutoMerge
+      ? {
+          action: "auto_replace" as const,
+          newPassed: true,
+          oldPassed: true,
+          conflictReason: null,
+          decisionReason:
+            "Approved automatically: matches or cleanly extends existing unlocked collection",
+        }
+      : evaluateConflictMatrix(newPassed, anyOldPassed);
 
   const evidenceRecord: JsonObject = {
     checkedAt,
@@ -1416,6 +1441,7 @@ export async function evaluateEvidenceCheckConflict(
     sameBaselineSegments(primary.segments, changeRequest.segments).map((s) => s.season),
   );
   if (
+    !missingEpisodes &&
     !newPassed &&
     newGateConflict &&
     changeRequest.segments.every((s) => !existingSeasons.has(s.season)) &&

@@ -6,7 +6,6 @@ import {
   isTier2Adapter,
   type AdapterRegistry,
 } from "./adapters/index.ts";
-import { hasSplitInstallments } from "./adapters/variety.ts";
 import {
   CATALOG_EVIDENCE_PRIORITY,
   parseCatalogTargetKey,
@@ -26,12 +25,8 @@ import {
   type EvidenceGateStep2Evaluator,
 } from "./evidence-gate.ts";
 import { reopenDemandAfterRejectionInTx } from "./demands.ts";
+import { createEpisodeEvidence, EpisodeFetchError } from "./episode-evidence.ts";
 import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
-import {
-  fetchSegmentEpisodeEvidence,
-  withSegmentSeasonEpisodes,
-  withUnairedSeasons,
-} from "./season-coverage.ts";
 import {
   enqueueJob,
   inJobPhase,
@@ -343,7 +338,14 @@ export function createEvidenceCheckJobHandler(options: EvidenceCheckJobOptions =
       typeof id === "string" && isUuid(id)
         ? await inJobPhase("read_change_request", () => getChangeRequestById(ctx.db, id))
         : null;
-    const outcome = await check(ctx);
+    let outcome: JobExecutionOutcome;
+    try {
+      outcome = await check(ctx);
+    } catch (error) {
+      if (error instanceof EpisodeFetchError)
+        return { status: "retry", errorMessage: error.message };
+      throw error;
+    }
     if (outcome.status !== "completed" || !outcome.onCommit || !read) return outcome;
     const decide = outcome.onCommit;
     const mediaId = read.mediaId;
@@ -593,56 +595,11 @@ function createUnguardedEvidenceCheck(options: EvidenceCheckJobOptions): JobHand
       inJobPhase("fetch_tmdb_seasons", () =>
         fetchApprovalTargetTmdbSeasons(ctx.db, changeRequest, tmdbGateway),
       );
-    catalogEvidence = await fetchSegmentEpisodeEvidence(
-      tmdbGateway,
-      catalogResult.target.evidence,
+    const episodes = createEpisodeEvidence(tmdbGateway, catalogResult.target.evidence, ctx.now);
+    catalogEvidence =
       collectionResult.status === "found"
-        ? [changeRequest, ...conflictingAssociations]
-        : conflictingAssociations,
-      ctx.now,
-    );
-    // A movie mapped into a tv catalog may be one episode the platform files as a film: the gate
-    // compares it with that episode's runtime (#270).
-    if (
-      collectionResult.status === "found" &&
-      collectionResult.info.mediaType === "movie" &&
-      catalogEvidence.mediaType === "tv" &&
-      changeRequest.segments.length > 0
-    ) {
-      catalogEvidence = await withSegmentSeasonEpisodes(
-        tmdbGateway,
-        catalogEvidence,
-        changeRequest.segments,
-      );
-    }
-    // Parts of one installment (第1期(一)(二)) mapped linearly hold only where the catalog lists
-    // the parts as episodes too: the gate compares them with the mapped episodes (#354).
-    const linearSegments = changeRequest.segments.filter((s) => !s.nonLinear);
-    if (
-      collectionResult.status === "found" &&
-      catalogEvidence.mediaType === "tv" &&
-      linearSegments.length > 0 &&
-      hasSplitInstallments(collectionResult.info.featureEpisodes)
-    ) {
-      catalogEvidence = await withSegmentSeasonEpisodes(
-        tmdbGateway,
-        catalogEvidence,
-        linearSegments,
-      );
-    }
-    // An empty collection fits only a season that has not premiered yet; existing associations
-    // re-gated below may be such empty collections too.
-    if (
-      conflictingAssociations.length > 0 ||
-      (collectionResult.status === "found" && collectionResult.info.featureEpisodeCount === 0)
-    ) {
-      catalogEvidence = await withUnairedSeasons(
-        tmdbGateway,
-        catalogEvidence,
-        [changeRequest, ...conflictingAssociations].flatMap((m) => m.segments),
-        ctx.now,
-      );
-    }
+        ? await episodes.forCollection(collectionResult.info, changeRequest.segments)
+        : catalogResult.target.evidence;
 
     if (conflictingAssociations.length > 0) {
       const conflictInput = {
@@ -651,6 +608,7 @@ function createUnguardedEvidenceCheck(options: EvidenceCheckJobOptions): JobHand
         replacesAssociationId,
         conflictingAssociations,
         catalogEvidence,
+        forExistingCollection: episodes.forCollection,
         newCollectionResult: collectionResult,
         adapterRegistry,
         outbound: ctx.outbound,

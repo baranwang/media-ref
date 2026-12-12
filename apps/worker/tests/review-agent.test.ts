@@ -954,6 +954,63 @@ describe("review agent (#75)", () => {
       return reply(turn, [["approve", { reasons: reasonsFor(request).slice(dropReason ? 1 : 0) }]]);
     };
 
+  test.each([1, 3])(
+    "approval needs evidence for every split installment, starting at E%i",
+    async (fromEpisode) => {
+      const registry = createAdapterRegistry([
+        {
+          ...bilibiliAdapter,
+          async fetchCollection(id) {
+            const titles = ["第1期(一)", "第1期(二)", "第2期(一)", "第2期(二)"];
+            return {
+              status: "found",
+              info: {
+                namespace: "bilibili",
+                canonicalId: id,
+                mediaType: "tv",
+                title: "灵笼",
+                year: 2019,
+                featureEpisodeCount: titles.length,
+                featureEpisodes: titles.map((title, index) => ({ index: index + 1, title })),
+              },
+            };
+          },
+        },
+      ]);
+      const model = approveAfter([
+        ["get_collection", { namespace: "bilibili", id: "ss28888" }],
+        ["get_catalog_season", { season: 1, fromEpisode }],
+      ]);
+      const context = track(
+        await setup(model, {}, registry, {}, (request) => {
+          if (!request.url.includes("/tv/91234/season/1")) return httpStub(request);
+          return jsonResponse(request.url, {
+            episodes: Array.from({ length: 12 }, (_, index) => ({
+              episode_number: index + 1,
+              name: `第${index + 1}集`,
+              air_date: `2019-07-${13 + index}`,
+            })),
+          });
+        }),
+      );
+      const id = await context.submit("ss28888", {
+        segments: [{ season: 1, baseline: "tmdb", episodeStart: 1, targetEpisodeStart: 1 }],
+      });
+      await context.drain();
+      expect(conflictCodes(context.outbound.modelRequests[0]!)).toContain(
+        "segment_split_installment_entries",
+      );
+      expect(await context.changeRequest(id)).toMatchObject({
+        status: fromEpisode === 1 ? "approved" : "rejected",
+        evidence: {
+          reviewAgent: {
+            fallback: fromEpisode === 1 ? null : "segment_split_installment_unverified",
+          },
+        },
+      });
+    },
+  );
+
   test.each([
     {
       name: "approve after an empty collection window",

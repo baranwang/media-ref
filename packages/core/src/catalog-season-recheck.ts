@@ -9,7 +9,7 @@
  * the entry itself still sits on no season of the media, or on the wrong one, and a same-baseline
  * one still blocks the series' real season-1 entry from merging in.
  *
- * This job re-reads each such entry once per `CATALOG_SEASON_RULES_VERSION` and places it by the
+ * This job re-reads each such entry once per set of placement inputs and rules and places it by the
  * rules merges already use: the season its title names, with the entry's air year and its episode
  * count (or that count in parts, or one episode fewer); or, for an entry in another baseline whose
  * title names no season, the media's only season of its year and count. On media holding its
@@ -26,6 +26,7 @@
 import type { BaselineSource, SeasonSnapshot } from "@media-ref/client";
 import type { Db } from "@media-ref/db";
 import { sql } from "kysely";
+import { jsonArrayFrom } from "kysely/helpers/postgres";
 import {
   resolveCatalogTargetSnapshot,
   type CatalogGatewayConfig,
@@ -42,12 +43,7 @@ import {
 } from "./duplicate-merge-policy.ts";
 import { enqueueJob, type JobExecutionOutcome, type JobHandler } from "./jobs.ts";
 import { isUuid } from "./media-service.ts";
-import {
-  createTmdbGateway,
-  parseTmdbNativeId,
-  type TmdbGateway,
-  type TmdbGatewayConfig,
-} from "./tmdb.ts";
+import { createTmdbGateway, type TmdbGateway, type TmdbGatewayConfig } from "./tmdb.ts";
 import {
   moveAssociationSegments,
   SegmentCorrectionError,
@@ -77,15 +73,43 @@ export const CATALOG_SEASON_RECHECK_REASON = "moved_by_catalog_season_recheck";
 const ENTRY_NAMESPACES = ["douban", "bangumi"] as const;
 type EntryNamespace = (typeof ENTRY_NAMESPACES)[number];
 
+function catalogSeasonInputs(db: Db, lockSeries = false) {
+  const keyPrefix = `${CATALOG_SEASON_RECHECK_JOB_TYPE}:v${CATALOG_SEASON_RULES_VERSION}:`;
+  const coordinates = sql<{ positions: string | null; other_baseline: boolean | null }>`(
+    select string_agg(
+      concat_ws(':', s.season, s.episode_start, s.episode_end, s.target_episode_start, s.baseline),
+      ',' order by s.season, s.episode_start, s.target_episode_start
+    ) as positions, bool_or(s.baseline <> m.baseline) as other_baseline
+    from segments s where s.association_id = a.id
+  )`.as("coordinates");
+  const checkKey = sql<string>`${keyPrefix} || a.id::text
+    || ':' || coalesce(a.current_revision_id::text, 'none')
+    || ':' || a.media_id::text
+    || ':' || md5(coalesce(coordinates.positions, '') || '|' || m.baseline::text || '|' || m.seasons::text)`;
+  const seriesId = sql<`tv:${string}` | null>`case when not coordinates.other_baseline then (
+    select case when t.status = 'confirmed' and not t.needs_review
+      and t.native_id ~ '^tv:[1-9][0-9]*$' then t.native_id end
+    from associations t where t.media_id = m.id and t.is_external_id and t.namespace = 'tmdb'
+    ${lockSeries ? sql`for share` : sql``}
+  ) end`;
+  return db
+    .selectFrom("associations as a")
+    .innerJoin("media as m", "m.id", "a.media_id")
+    .innerJoinLateral(coordinates, (join) => join.onTrue())
+    .select(["a.id", checkKey.as("check_key"), seriesId.as("media_tmdb_id")])
+    .where("a.is_external_id", "=", false);
+}
+
 /**
  * Queues a check for confirmed, unlocked Douban/Bangumi entries on TV media with a baseline whose
  * segments may name the wrong season: any segment in another baseline than the media's, or, on
  * Douban/Bangumi-baseline media that lists more than one regular season, segments in its baseline
- * (only the entry's title tells those apart, so the job reads it). The job rows are the record, as
- * in the review-rules re-check: the key covers the association's revision, media and segments and
- * the media's baseline and season list, so a change to any of them (a correction, a merge, TMDB
- * sync adding the season the entry is) gets a check of its own; a failed check is retried a week
- * later. Locked associations are left out (ADR 0004 §3).
+ * (the job reads the entry's title, year and episode count). The job rows are the record, as in
+ * the review-rules re-check: the key covers the association's revision, media and segments and
+ * the media's baseline and season list. For entries in that baseline the latest job also records
+ * the confirmed TMDB series ID, including an explicit null. Older jobs without this field get one
+ * more check. Compare only the latest job so removing or restoring a previous ID counts too. A
+ * failed check is retried a week later. Locked associations are left out (ADR 0004 §3).
  */
 export async function enqueueCatalogSeasonRechecks(
   db: Db,
@@ -98,23 +122,9 @@ export async function enqueueCatalogSeasonRechecks(
   },
 ): Promise<number> {
   const retryBefore = new Date(now.getTime() - CATALOG_SEASON_RECHECK_RETRY_MS);
-  const keyPrefix = `${CATALOG_SEASON_RECHECK_JOB_TYPE}:v${CATALOG_SEASON_RULES_VERSION}:`;
-  const checkKey = sql<string>`${keyPrefix} || a.id::text
-    || ':' || coalesce(a.current_revision_id::text, 'none')
-    || ':' || a.media_id::text
-    || ':' || md5(coalesce((
-      select string_agg(
-        concat_ws(':', s.season, s.episode_start, s.episode_end, s.target_episode_start, s.baseline),
-        ',' order by s.season, s.episode_start, s.target_episode_start
-      )
-      from segments s where s.association_id = a.id
-    ), '') || '|' || m.baseline::text || '|' || m.seasons::text)`;
-  const rows = await db
-    .selectFrom("associations as a")
-    .innerJoin("media as m", "m.id", "a.media_id")
-    .select(["a.id", checkKey.as("check_key")])
+  const candidates = catalogSeasonInputs(db)
+    .select(["a.created_at", "coordinates.other_baseline"])
     .where("a.status", "=", "confirmed")
-    .where("a.is_external_id", "=", false)
     .where("a.locked", "=", false)
     .where("a.namespace", "in", [...ENTRY_NAMESPACES])
     .where("m.merged_into_media_id", "is", null)
@@ -122,45 +132,44 @@ export async function enqueueCatalogSeasonRechecks(
     .where("m.baseline", "is not", null)
     .where((eb) =>
       eb.or([
-        eb.exists(
-          eb
-            .selectFrom("segments as s")
-            .select("s.id")
-            .whereRef("s.association_id", "=", "a.id")
-            .whereRef("s.baseline", "!=", "m.baseline"),
-        ),
+        eb("coordinates.other_baseline", "=", true),
         eb.and([
           eb("m.baseline", "in", [...ENTRY_NAMESPACES]),
-          eb.exists(
-            eb.selectFrom("segments as s").select("s.id").whereRef("s.association_id", "=", "a.id"),
-          ),
+          eb("coordinates.positions", "is not", null),
           sql<boolean>`(select count(*) from jsonb_array_elements(m.seasons) as e
             where (e->>'season')::int > 0) > 1`,
         ]),
       ]),
     )
-    .where((eb) =>
-      eb.not(
-        eb.exists(
-          eb
-            .selectFrom("background_jobs")
-            .select("id")
-            .where("dedupe_key", "=", checkKey)
-            .where((job) =>
-              job.or([job("status", "!=", "failed"), job("updated_at", ">", retryBefore)]),
-            ),
-        ),
-      ),
-    )
-    .orderBy("a.created_at", "asc")
-    .orderBy("a.id")
+    .as("candidate");
+  const rows = await db
+    .selectFrom(candidates)
+    .select(["id", "check_key", "media_tmdb_id"])
+    .where(sql<boolean>`coalesce((
+      select case
+        when j.status in ('pending', 'leased') then false
+        when j.status = 'failed' and j.updated_at <= ${retryBefore} then true
+        when not (j.payload ? 'mediaTmdbId') then not candidate.other_baseline and j.status = 'completed'
+        when j.result->>'reason' in ('MEDIA_CHANGED', 'ASSOCIATION_CHANGED') then true
+        else (j.payload->>'mediaTmdbId') is distinct from candidate.media_tmdb_id
+      end
+      from background_jobs j where j.dedupe_key = candidate.check_key
+      order by j.created_at desc, j.id desc limit 1
+    ), true)`)
+    .orderBy("created_at", "asc")
+    .orderBy("id")
     .limit(batchSize)
     .execute();
 
   for (const row of rows) {
     await enqueueJob(db, {
       jobType: CATALOG_SEASON_RECHECK_JOB_TYPE,
-      payload: { associationId: row.id, rulesVersion: CATALOG_SEASON_RULES_VERSION },
+      payload: {
+        associationId: row.id,
+        rulesVersion: CATALOG_SEASON_RULES_VERSION,
+        checkKey: row.check_key,
+        mediaTmdbId: row.media_tmdb_id,
+      },
       dedupeKey: row.check_key,
       runAfter: now,
       maxAttempts: 3,
@@ -313,12 +322,8 @@ export function createCatalogSeasonRecheckJobHandler(
     });
     const skip = (reason: string) => done({ skipped: true, reason });
 
-    const row = await ctx.db
-      .selectFrom("associations as a")
-      .innerJoin("media as m", "m.id", "a.media_id")
+    const row = await catalogSeasonInputs(ctx.db)
       .select([
-        "a.id",
-        "a.media_id",
         "a.namespace",
         "a.native_id",
         "a.status",
@@ -329,8 +334,23 @@ export function createCatalogSeasonRecheckJobHandler(
         "m.seasons",
         "m.merged_into_media_id",
       ])
+      .select((eb) =>
+        jsonArrayFrom(
+          eb
+            .selectFrom("segments as s")
+            .select([
+              "s.season",
+              "s.episode_start",
+              "s.episode_end",
+              "s.target_episode_start",
+              "s.baseline",
+            ])
+            .whereRef("s.association_id", "=", "a.id")
+            .orderBy("s.season")
+            .orderBy("s.episode_start"),
+        ).as("segments"),
+      )
       .where("a.id", "=", associationId)
-      .where("a.is_external_id", "=", false)
       .executeTakeFirst();
     if (!row) return skip("association_not_found");
     if (row.status !== "confirmed") return skip(`association_status_${row.status}`);
@@ -340,15 +360,15 @@ export function createCatalogSeasonRecheckJobHandler(
     if (namespace !== "douban" && namespace !== "bangumi") return skip("not_a_catalog_entry");
     if (row.merged_into_media_id !== null) return skip("media_merged");
     if (row.type !== "tv" || row.baseline === null) return skip("media_without_seasons");
+    if (
+      ctx.job.payload.checkKey !== undefined &&
+      (row.check_key !== ctx.job.payload.checkKey ||
+        row.media_tmdb_id !== ctx.job.payload.mediaTmdbId)
+    )
+      return done({ outcome: "kept", reason: "MEDIA_CHANGED" });
     const mediaBaseline: BaselineSource = row.baseline;
 
-    const segments = await ctx.db
-      .selectFrom("segments")
-      .select(["season", "episode_start", "episode_end", "target_episode_start", "baseline"])
-      .where("association_id", "=", row.id)
-      .orderBy("season", "asc")
-      .orderBy("episode_start", "asc")
-      .execute();
+    const segments = row.segments;
     if (segments.length === 0) return skip("whole_media_entry");
     // An entry is one season of its own: segments over several seasons are a placement already.
     const first = segments[0]!;
@@ -389,24 +409,19 @@ export function createCatalogSeasonRecheckJobHandler(
     const mediaSeasons = parseMediaSeasonsJson(row.seasons);
     // Media holding its series' TMDB ID lists TMDB's seasons (#386). An entry naming no season in
     // the media's own baseline may be one season's TMDB name (#347): read those names.
-    const tmdbId = await ctx.db
-      .selectFrom("associations")
-      .select("native_id")
-      .where("media_id", "=", row.media_id)
-      .where("is_external_id", "=", true)
-      .where("namespace", "=", "tmdb")
-      .where("status", "=", "confirmed")
-      .executeTakeFirst();
-    const parsedTmdb = tmdbId ? parseTmdbNativeId(tmdbId.native_id) : null;
+    const tmdbId = row.media_tmdb_id;
     let tmdb: RecordedEntryMediaTmdb | null = null;
-    if (parsedTmdb?.type === "tv") {
+    if (tmdbId) {
       tmdb = { names: null };
-      if (titleSeasonNumber(entry.title) === null && current.baseline === mediaBaseline) {
+      if (titleSeasonNumber(entry.title) === null) {
         try {
           const gateway =
             options.tmdbGateway ?? createTmdbGateway(ctx.outbound, options.tmdbConfig);
-          const fetched = await gateway.fetchMediaSnapshotAndExternalIds("tv", parsedTmdb.id);
-          if (fetched?.seasonNames && fetched.externalIds.tmdb === tmdbId!.native_id)
+          const fetched = await gateway.fetchMediaSnapshotAndExternalIds(
+            "tv",
+            tmdbId.slice("tv:".length),
+          );
+          if (fetched?.seasonNames && fetched.externalIds.tmdb === tmdbId)
             tmdb.names = {
               names: fetched.seasonNames,
               seriesTitles: [fetched.snapshot.title, fetched.snapshot.originalTitle],
@@ -429,7 +444,7 @@ export function createCatalogSeasonRecheckJobHandler(
       },
       was: current,
       mediaBaseline,
-      ...(tmdbId && tmdb ? { mediaTmdbId: tmdbId.native_id } : {}),
+      ...(tmdbId ? { mediaTmdbId: tmdbId } : {}),
     };
     const placement = placeRecordedCatalogEntry(
       entry,
@@ -471,7 +486,19 @@ export function createCatalogSeasonRecheckJobHandler(
         // One episode fewer on the season (#386): which of the entry's episodes it lacks is
         // unknown, so no moved segment is verified, as exploration's placement flags them.
         keepNeedsReview: placement.rule === "one_episode_fewer",
-        expectedMedia: { baseline: row.baseline, seasons: row.seasons },
+        expectedMedia: {
+          baseline: row.baseline,
+          seasons: row.seasons,
+          async verifyPlacement(trx) {
+            const current = await catalogSeasonInputs(trx, true)
+              .where("a.id", "=", associationId)
+              .where("a.namespace", "=", namespace)
+              .where("a.native_id", "=", row.native_id)
+              .where("a.status", "=", "confirmed")
+              .executeTakeFirst();
+            return current?.check_key === row.check_key && current.media_tmdb_id === tmdbId;
+          },
+        },
         now: ctx.now,
       });
       return done({

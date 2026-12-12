@@ -152,7 +152,13 @@ function createCatalogAndPlatformStub() {
             show: {
               title: "Jujutsu Kaisen",
               year: 2020,
-              ids: { trakt: 159384, slug: "jujutsu-kaisen", imdb: "tt12343534", tvdb: 377543 },
+              ids: {
+                trakt: 159384,
+                tmdb: 95479,
+                slug: "jujutsu-kaisen",
+                imdb: "tt12343534",
+                tvdb: 377543,
+              },
             },
           },
         ]);

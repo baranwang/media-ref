@@ -33,8 +33,13 @@ import {
   type CatalogTargetSnapshot,
 } from "./catalog-gateway.ts";
 import { fulfillCoveredDemandsForAssociationInTx } from "./demands.ts";
-import { fetchSegmentEpisodeEvidence } from "./season-coverage.ts";
-import { evaluateEvidenceGate, type EvidenceGateStep2Evaluator } from "./evidence-gate.ts";
+import {
+  checkWholeSeasonAlternative,
+  createEpisodeEvidence,
+  EpisodeFetchError,
+} from "./episode-evidence.ts";
+import type { EvidenceGateStep2Evaluator } from "./evidence-gate.ts";
+import { writeDelistedRevisionInTx } from "./invalidation.ts";
 import {
   enqueueJob,
   SEED_EVIDENCE_CHECK_JOB_TYPE,
@@ -2004,7 +2009,16 @@ export function createSeedEvidenceCheckJobHandler(
     const assoc = await ctx.db
       .selectFrom("associations")
       .where("is_external_id", "=", false)
-      .select(["id", "media_id", "namespace", "native_id", "variant_id", "status", "locked"])
+      .select([
+        "id",
+        "media_id",
+        "namespace",
+        "native_id",
+        "variant_id",
+        "status",
+        "locked",
+        "current_revision_id",
+      ])
       .where("id", "=", rawAssociationId)
       .executeTakeFirst();
 
@@ -2215,32 +2229,33 @@ export function createSeedEvidenceCheckJobHandler(
       };
     }
 
-    const [segmentRows, variantRow] = await Promise.all([
-      ctx.db
-        .selectFrom("segments")
-        .select([
-          "season",
-          "episode_start",
-          "episode_end",
-          "target_episode_start",
-          "baseline",
-          "non_linear",
-          "needs_review",
-        ])
-        .where("association_id", "=", assoc.id)
-        .orderBy("season", "asc")
-        .orderBy("episode_start", "asc")
-        .orderBy("id", "asc")
-        .execute(),
-      assoc.variant_id !== null
-        ? ctx.db
-            .selectFrom("variants")
-            .select(["description", "is_default"])
-            .where("id", "=", assoc.variant_id)
-            .executeTakeFirst()
-        : Promise.resolve(undefined),
-    ]);
-
+    const readMapping = (db: Db) =>
+      Promise.all([
+        db
+          .selectFrom("segments")
+          .select([
+            "season",
+            "episode_start",
+            "episode_end",
+            "target_episode_start",
+            "baseline",
+            "non_linear",
+            "needs_review",
+          ])
+          .where("association_id", "=", assoc.id)
+          .orderBy("season", "asc")
+          .orderBy("episode_start", "asc")
+          .orderBy("id", "asc")
+          .execute(),
+        assoc.variant_id !== null
+          ? db
+              .selectFrom("variants")
+              .select(["description", "is_default"])
+              .where("id", "=", assoc.variant_id)
+              .executeTakeFirst()
+          : Promise.resolve(undefined),
+      ]);
+    const [segmentRows, variantRow] = await readMapping(ctx.db);
     const segments: NormalizedSegment[] = segmentRows.map((seg) => ({
       season: seg.season,
       episodeStart: seg.episode_start,
@@ -2251,15 +2266,139 @@ export function createSeedEvidenceCheckJobHandler(
       needsReview: Boolean(seg.needs_review),
     }));
 
-    const gate = evaluateEvidenceGate({
-      catalog: await fetchSegmentEpisodeEvidence(
-        options.catalogConfig?.tmdbGateway ??
-          options.tmdbGateway ??
-          createTmdbGateway(ctx.outbound, options.catalogConfig?.tmdb ?? options.tmdbConfig),
-        catalogEvidence,
-        [{ namespace: assoc.namespace, segments }],
-        ctx.now,
-      ),
+    const lockFirst = async (trx: Transaction<Database>) => {
+      await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.MEDIA_MERGE, media.id);
+      await acquireAdvisoryLock(
+        trx,
+        ADVISORY_LOCK_CLASSES.MEDIA_NAMESPACE,
+        `${media.id}:${assoc.namespace}`,
+      );
+      if (assoc.variant_id !== null) {
+        await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.VARIANT, assoc.variant_id);
+      }
+      await acquireAdvisoryLock(
+        trx,
+        ADVISORY_LOCK_CLASSES.COLLECTION,
+        `${assoc.namespace}:${assoc.native_id}`,
+      );
+    };
+    const checkedSeed = async (trx: Transaction<Database>) => {
+      const currentMedia = await trx
+        .selectFrom("media")
+        .select(["baseline", "merged_into_media_id"])
+        .where("id", "=", media.id)
+        .forUpdate()
+        .executeTakeFirst();
+      const current = await trx
+        .selectFrom("associations")
+        .where("is_external_id", "=", false)
+        .select([
+          "id",
+          "media_id",
+          "namespace",
+          "native_id",
+          "variant_id",
+          "status",
+          "locked",
+          "current_revision_id",
+        ])
+        .where("id", "=", assoc.id)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!current || current.status !== "seed_unconfirmed" || current.locked) {
+        await trx
+          .updateTable("background_jobs")
+          .set({
+            result: JSON.stringify({
+              associationId: assoc.id,
+              skipped: true,
+              reason: !current
+                ? "association_not_found"
+                : current.locked
+                  ? "association_locked"
+                  : `association_already_${current.status}`,
+            }),
+          })
+          .where("id", "=", ctx.job.id)
+          .execute();
+        return null;
+      }
+      if (
+        !currentMedia ||
+        currentMedia.merged_into_media_id !== null ||
+        currentMedia.baseline !== media.baseline ||
+        current.media_id !== media.id ||
+        current.namespace !== assoc.namespace ||
+        current.native_id !== assoc.native_id ||
+        current.variant_id !== assoc.variant_id ||
+        current.current_revision_id !== assoc.current_revision_id ||
+        JSON.stringify(await readMapping(trx)) !== JSON.stringify([segmentRows, variantRow]) ||
+        (await resolveAuthoritativeCatalogKeyForMedia(trx, media.id)) !== catalogKey
+      )
+        throw new Error("seed_changed_during_evidence_check");
+      return current;
+    };
+    const rejectSeed = (
+      conflictReason: string,
+      reason: string,
+      evidence: JsonObject,
+    ): JobExecutionOutcome => ({
+      status: "completed",
+      result: {
+        associationId: assoc.id,
+        mediaId: media.id,
+        decision: "rejected",
+        conflictReason,
+        evidence,
+      },
+      lockFirst,
+      async onCommit(trx) {
+        const current = await checkedSeed(trx);
+        if (!current) return;
+        await writeDelistedRevisionInTx(trx, {
+          association: current,
+          reason: `seed_evidence_rejected: ${conflictReason}: ${reason}`,
+          now: ctx.now,
+        });
+      },
+    });
+    const episodes = createEpisodeEvidence(
+      options.catalogConfig?.tmdbGateway ??
+        options.tmdbGateway ??
+        createTmdbGateway(ctx.outbound, options.catalogConfig?.tmdb ?? options.tmdbConfig),
+      catalogEvidence,
+      ctx.now,
+    );
+    let checkedCatalog;
+    try {
+      checkedCatalog = await episodes.forCollection(collectionResult.info, segments);
+    } catch (error) {
+      if (!(error instanceof EpisodeFetchError)) throw error;
+      const job = await ctx.db
+        .selectFrom("background_jobs")
+        .select(["attempts", "max_attempts"])
+        .where("id", "=", ctx.job.id)
+        .executeTakeFirst();
+      if (!job || job.attempts < job.max_attempts)
+        return { status: "retry", errorMessage: error.message };
+      return rejectSeed(
+        "evidence_unavailable",
+        `Could not fetch ${catalogKey} season ${error.season}`,
+        {
+          checkedAt,
+          catalogKey,
+          season: error.season,
+          reason: error.message,
+        },
+      );
+    }
+    const {
+      gate,
+      segments: checkedSegments,
+      split,
+      rechecked,
+    } = checkWholeSeasonAlternative({
+      catalog: checkedCatalog,
       collection: collectionResult.info,
       segments,
       setDefaultVariant: Boolean(variantRow?.is_default),
@@ -2269,6 +2408,7 @@ export function createSeedEvidenceCheckJobHandler(
 
     const evidenceRecord: JsonObject = {
       checkedAt,
+      ...(split ? { split, wholeSeason: rechecked ?? null } : {}),
       catalog: {
         namespace: catalogEvidence.namespace,
         canonicalId: catalogEvidence.canonicalId,
@@ -2278,6 +2418,7 @@ export function createSeedEvidenceCheckJobHandler(
         year: catalogEvidence.year,
         seasons: catalogEvidence.seasons,
         externalIds: catalogEvidence.externalIds,
+        ...(checkedCatalog.unairedSeasons ? { unairedSeasons: checkedCatalog.unairedSeasons } : {}),
       },
       collection: {
         namespace: collectionResult.info.namespace,
@@ -2311,65 +2452,14 @@ export function createSeedEvidenceCheckJobHandler(
           mediaId: media.id,
           decision: "confirmed",
           matchedBy: gate.step1.matchedBy,
+          ...(split
+            ? { split, wholeSeason: true, checkedAt, catalogKey, segments: checkedSegments }
+            : {}),
         },
-        async onCommit(trx) {
-          // Approval takes these advisory locks and then locks this association FOR UPDATE; the
-          // row lock first makes each wait on the other (#251).
-          await acquireAdvisoryLock(
-            trx,
-            ADVISORY_LOCK_CLASSES.MEDIA_NAMESPACE,
-            `${media.id}:${assoc.namespace}`,
-          );
-          if (assoc.variant_id !== null) {
-            await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.VARIANT, assoc.variant_id);
-          }
-          await acquireAdvisoryLock(
-            trx,
-            ADVISORY_LOCK_CLASSES.COLLECTION,
-            `${assoc.namespace}:${assoc.native_id}`,
-          );
-          const current = await trx
-            .selectFrom("associations")
-            .where("is_external_id", "=", false)
-            .select(["id", "media_id", "namespace", "native_id", "variant_id", "status", "locked"])
-            .where("id", "=", assoc.id)
-            .forUpdate()
-            .executeTakeFirst();
-
-          if (!current || current.status !== "seed_unconfirmed" || current.locked) {
-            return;
-          }
-          if (current.variant_id !== null && current.variant_id !== assoc.variant_id) {
-            // A merge moved the seed to another variant since the check read it.
-            await acquireAdvisoryLock(trx, ADVISORY_LOCK_CLASSES.VARIANT, current.variant_id);
-          }
-
-          const currentSegRows = await trx
-            .selectFrom("segments")
-            .select([
-              "season",
-              "episode_start",
-              "episode_end",
-              "target_episode_start",
-              "baseline",
-              "non_linear",
-              "needs_review",
-            ])
-            .where("association_id", "=", current.id)
-            .orderBy("season", "asc")
-            .orderBy("episode_start", "asc")
-            .orderBy("id", "asc")
-            .execute();
-
-          const currentSegments: NormalizedSegment[] = currentSegRows.map((seg) => ({
-            season: seg.season,
-            episodeStart: seg.episode_start,
-            episodeEnd: seg.episode_end,
-            targetEpisodeStart: seg.target_episode_start,
-            baseline: seg.baseline,
-            nonLinear: Boolean(seg.non_linear),
-            needsReview: Boolean(seg.needs_review),
-          }));
+        lockFirst,
+        async onCommit(trx, job) {
+          const current = await checkedSeed(trx);
+          if (!current) return;
 
           const siblings = isPlatformNamespace(current.namespace)
             ? await loadActiveAssociationsWithSegmentsInTx(trx, {
@@ -2385,7 +2475,7 @@ export function createSeedEvidenceCheckJobHandler(
           const variantValidation = validateVariantSegments(
             [
               ...siblings.map((s) => ({ associationId: s.id, segments: s.segments })),
-              { associationId: current.id, segments: currentSegments },
+              { associationId: current.id, segments: checkedSegments },
             ],
             { baseline: media.baseline },
           );
@@ -2403,7 +2493,7 @@ export function createSeedEvidenceCheckJobHandler(
             {
               mediaId: media.id,
               associationId: current.id,
-              segments: currentSegments,
+              segments: checkedSegments,
             },
           ]);
 
@@ -2413,6 +2503,28 @@ export function createSeedEvidenceCheckJobHandler(
               : !sharedValidation.valid
                 ? sharedValidation.errors[0]
                 : undefined;
+            if (split) {
+              const conflictReason = firstErr?.code.toLowerCase() ?? "segment_conflict";
+              await writeDelistedRevisionInTx(trx, {
+                association: current,
+                reason: `seed_evidence_rejected: ${split.code}: ${conflictReason}`,
+                now: ctx.now,
+              });
+              await trx
+                .updateTable("background_jobs")
+                .set({
+                  result: JSON.stringify({
+                    associationId: current.id,
+                    mediaId: media.id,
+                    decision: "rejected",
+                    conflictReason,
+                    evidence: evidenceRecord,
+                  }),
+                })
+                .where("id", "=", job.id)
+                .execute();
+              return;
+            }
             await markSeedEvidenceFailedInTx(trx, {
               associationId: current.id,
               mediaId: media.id,
@@ -2428,6 +2540,13 @@ export function createSeedEvidenceCheckJobHandler(
           }
 
           await refreshSeedMediaFromCatalogInTx(trx, media, catalogTarget, ctx.now);
+          if (split) {
+            await trx
+              .updateTable("segments")
+              .set({ non_linear: true, updated_at: ctx.now })
+              .where("association_id", "=", current.id)
+              .execute();
+          }
 
           const maxRevRow = await trx
             .selectFrom("association_revisions")
@@ -2444,9 +2563,11 @@ export function createSeedEvidenceCheckJobHandler(
               change_request_id: null,
               variant_id: current.variant_id,
               status: "confirmed",
-              segments: JSON.stringify(currentSegments),
+              segments: JSON.stringify(checkedSegments),
               actor_user_id: null,
-              reason: "seed_evidence_gate_passed",
+              reason: split
+                ? `seed_evidence_gate_passed: ${split.code}: collection_only`
+                : "seed_evidence_gate_passed",
               created_at: ctx.now,
             })
             .returning("id")
@@ -2478,7 +2599,7 @@ export function createSeedEvidenceCheckJobHandler(
           await fulfillCoveredDemandsForAssociationInTx(trx, {
             mediaId: media.id,
             namespace: current.namespace,
-            segments: currentSegments,
+            segments: checkedSegments,
             now: ctx.now,
           });
         },
@@ -2488,6 +2609,14 @@ export function createSeedEvidenceCheckJobHandler(
     const primaryConflictCode = gate.conflicts[0]?.code ?? "evidence_gate_conflict";
     const summaryReason =
       gate.reasons.length > 0 ? gate.reasons.join("; ") : "seed_evidence_gate_failed";
+
+    if (split) {
+      return rejectSeed(
+        split.code,
+        [summaryReason, ...(rechecked?.reasons ?? [])].join("; "),
+        evidenceRecord,
+      );
+    }
 
     return {
       status: "completed",

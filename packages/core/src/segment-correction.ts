@@ -91,7 +91,11 @@ export interface MoveAssociationSegmentsInput {
    * them: move only if they are still the same, otherwise `MEDIA_CHANGED`. A TMDB sync rewrites
    * `media.seasons` without touching the association's revision.
    */
-  expectedMedia?: { baseline: unknown; seasons: unknown };
+  expectedMedia?: {
+    baseline: unknown;
+    seasons: unknown;
+    verifyPlacement?: (trx: Transaction<Database>) => Promise<boolean>;
+  };
   now?: Date;
 }
 
@@ -323,12 +327,13 @@ export async function moveAssociationSegmentsInTx(
   );
 
   // Media before association, as mergeMedia does, so a concurrent merge waits instead of deadlocking.
-  const media = await trx
+  const mediaQuery = trx
     .selectFrom("media")
     .select(["id", "baseline", "seasons", "merged_into_media_id"])
-    .where("id", "=", peek.media_id)
-    .forShare()
-    .executeTakeFirstOrThrow();
+    .where("id", "=", peek.media_id);
+  const media = await (
+    input.expectedMedia?.verifyPlacement ? mediaQuery.forUpdate() : mediaQuery.forShare()
+  ).executeTakeFirstOrThrow();
   const association = await loadAssociation(trx, associationId, true);
   if (!association || association.is_external_id) {
     throw new SegmentCorrectionError(
@@ -364,12 +369,13 @@ export async function moveAssociationSegmentsInTx(
   if (
     input.expectedMedia !== undefined &&
     (media.baseline !== input.expectedMedia.baseline ||
-      JSON.stringify(media.seasons) !== JSON.stringify(input.expectedMedia.seasons))
+      JSON.stringify(media.seasons) !== JSON.stringify(input.expectedMedia.seasons) ||
+      (input.expectedMedia.verifyPlacement && !(await input.expectedMedia.verifyPlacement(trx))))
   ) {
     throw new SegmentCorrectionError(
       "MEDIA_CHANGED",
       409,
-      "The media's baseline or seasons changed since they were read; read them again",
+      "The placement evidence changed since it was read; read it again",
     );
   }
   if (association.status === "delisted") {

@@ -20,7 +20,7 @@ import { fetchDoubanFrodo } from "./adapters/douban-api.ts";
 import { PLATFORM_KEYS, idHints, kan360PlaylinkUrl } from "./discovery/candidates.ts";
 import type { ModelToolDefinition, OutboundClient, WebToolName } from "./outbound.ts";
 import { parseTmdbNativeId, type TmdbGateway } from "./tmdb.ts";
-import { lastAiredEpisode } from "./season-coverage.ts";
+import { lastAiredEpisode, type SeasonEpisode } from "./season-coverage.ts";
 
 const MAX_EPISODES_IN_TOOL_RESULT = 80;
 const KAN360_INDEX_API = "https://api.so.360kan.com/index";
@@ -46,8 +46,16 @@ export interface ToolContext {
   tmdb: TmdbGateway;
   /** Namespaces whose collections `get_collection` can fetch (platforms, Douban). */
   collectionNamespaces: readonly Namespace[];
-  /** Records a fetched collection as a candidate; returns whether the default mapping passes. */
-  register(info: CollectionInfo, source: string): boolean;
+  register(
+    info: CollectionInfo,
+    source: string,
+  ):
+    | boolean
+    | Promise<{
+        passesAutomaticCheckWithDefaultMapping: boolean;
+        suggestedMapping?: object;
+      }>;
+  loadSeason?(season: number): Promise<readonly SeasonEpisode[] | null>;
   /** An upstream outage on a namespace: its "not found" is then inconclusive. */
   noteTransient(namespace: Namespace, reason: string): void;
   /** A collection looked up that the platform definitively does not have: a real check (#346). */
@@ -382,7 +390,11 @@ async function getCatalogSeason(
     };
   }
   // The episode list is extra context: without it the count and year still answer.
-  const all = await ctx.tmdb.fetchSeasonEpisodes(ctx.tmdbTvId, known.season).catch(() => null);
+  const all = await (
+    ctx.loadSeason
+      ? ctx.loadSeason(known.season)
+      : ctx.tmdb.fetchSeasonEpisodes(ctx.tmdbTvId, known.season)
+  ).catch(() => null);
   if (!all) {
     return ctx.reportLiveFetch ? { ...known, live: false } : known;
   }
@@ -505,7 +517,7 @@ async function getCollection(
     return { error: "UPSTREAM_UNAVAILABLE", message: evidence.reason };
   }
   const { info } = evidence;
-  const passes = ctx.register(info, "agent_fetch");
+  const checks = await ctx.register(info, "agent_fetch");
   const from = typeof fromPosition === "number" ? fromPosition : 1;
   const listed = info.featureEpisodes.filter((ep) => ep.index >= from);
   const episodes = listed.slice(0, MAX_EPISODES_IN_TOOL_RESULT);
@@ -524,7 +536,7 @@ async function getCollection(
     ...(info.cast ? { cast: info.cast } : {}),
     ...(info.directors ? { directors: info.directors } : {}),
     ...(info.synopsis ? { synopsis: info.synopsis } : {}),
-    passesAutomaticCheckWithDefaultMapping: passes,
+    ...(typeof checks === "boolean" ? { passesAutomaticCheckWithDefaultMapping: checks } : checks),
     episodes: episodes.map((ep) => ({
       index: ep.index,
       title: ep.title ?? null,

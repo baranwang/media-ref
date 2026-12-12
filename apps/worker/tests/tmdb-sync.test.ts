@@ -651,6 +651,7 @@ describe("Daily TMDB sync, media merge, and baseline switch (#21)", () => {
     const syncRowsAfter503 = await testDb.readDb
       .selectFrom("sync_state")
       .select(["sync_key", "last_synced_date"])
+      .where("sync_key", "in", [TMDB_SYNC_KEY_MOVIE, TMDB_SYNC_KEY_TV])
       .orderBy("sync_key", "asc")
       .execute();
     expect(syncRowsAfter503).toEqual([
@@ -702,6 +703,7 @@ describe("Daily TMDB sync, media merge, and baseline switch (#21)", () => {
     const syncRowsAfterFull = await testDb.readDb
       .selectFrom("sync_state")
       .select(["sync_key", "last_synced_date"])
+      .where("sync_key", "in", [TMDB_SYNC_KEY_MOVIE, TMDB_SYNC_KEY_TV])
       .orderBy("sync_key", "asc")
       .execute();
     expect(syncRowsAfterFull).toEqual([
@@ -2143,7 +2145,10 @@ describe("Daily TMDB sync, media merge, and baseline switch (#21)", () => {
       return { currentId: current!.id, staleId: stale!.id };
     }
 
-    function createTmdbOutbound(onDetail?: () => void) {
+    function createTmdbOutbound(
+      onDetail?: () => void | Promise<void>,
+      traktMatches: { trakt: number; tmdb?: number }[] = [{ trakt: 2, tmdb: 200 }],
+    ) {
       const json = (request: ExternalHttpRequest, body: unknown): ExternalHttpResponse => ({
         status: 200,
         headers: { "content-type": "application/json" },
@@ -2151,7 +2156,7 @@ describe("Daily TMDB sync, media merge, and baseline switch (#21)", () => {
         body: JSON.stringify(body),
       });
       return createFakeOutboundClient({
-        fetchExternal(request) {
+        async fetchExternal(request) {
           const url = new URL(request.url);
           if (url.pathname.endsWith("/movie/changes")) {
             return json(request, {
@@ -2165,7 +2170,7 @@ describe("Daily TMDB sync, media merge, and baseline switch (#21)", () => {
             return json(request, { page: 1, total_pages: 1, total_results: 0, results: [] });
           }
           if (url.pathname.endsWith("/movie/100")) {
-            onDetail?.();
+            await onDetail?.();
             return json(request, {
               id: 100,
               title: "现行片",
@@ -2175,7 +2180,7 @@ describe("Daily TMDB sync, media merge, and baseline switch (#21)", () => {
             });
           }
           if (url.pathname.endsWith("/movie/200")) {
-            onDetail?.();
+            await onDetail?.();
             return json(request, {
               id: 200,
               title: "新标题",
@@ -2188,7 +2193,10 @@ describe("Daily TMDB sync, media merge, and baseline switch (#21)", () => {
             return json(request, [{ type: "movie", movie: { ids: { trakt: 1, tmdb: 100 } } }]);
           }
           if (request.namespace === "trakt" && url.pathname.endsWith("/search/tmdb/200")) {
-            return json(request, [{ type: "movie", movie: { ids: { trakt: 2, tmdb: 200 } } }]);
+            return json(
+              request,
+              traktMatches.map((ids) => ({ type: "movie", movie: { ids } })),
+            );
           }
           throw new Error(`Unexpected outbound request: ${request.url}`);
         },
@@ -2202,6 +2210,101 @@ describe("Daily TMDB sync, media merge, and baseline switch (#21)", () => {
         .where("id", "=", id)
         .executeTakeFirstOrThrow();
     }
+
+    test.each([
+      { evidence: "missing TMDB", matches: [{ trakt: 2 }], merge: false },
+      {
+        evidence: "conflicting TMDB",
+        matches: [
+          { trakt: 2, tmdb: 200 },
+          { trakt: 2, tmdb: 201 },
+        ],
+        merge: false,
+      },
+      { evidence: "one explicit TMDB", matches: [{ trakt: 2, tmdb: 200 }], merge: true },
+      {
+        evidence: "flagged Trakt",
+        matches: [{ trakt: 2, tmdb: 200 }],
+        merge: false,
+        flagged: true,
+      },
+    ])(
+      "sync checks Trakt identity independently of title updates ($evidence)",
+      async ({ matches, merge, flagged }) => {
+        const testDb = await createTestDb();
+        handles.push(testDb);
+        const { staleId } = await seedTwoChangedMovies(testDb);
+        const db = testDb.writeDb;
+        const holder = await db
+          .insertInto("media")
+          .values({ type: "movie", title: "新标题", year: 2002, baseline: "douban", seasons: "[]" })
+          .returning("id")
+          .executeTakeFirstOrThrow();
+        await db
+          .insertInto("associations")
+          .values({
+            media_id: holder.id,
+            namespace: "trakt",
+            native_id: "movie:2",
+            is_external_id: true,
+            status: "confirmed",
+            needs_review: flagged ?? false,
+            source: "sync",
+          })
+          .execute();
+
+        const now = new Date("2026-11-28T00:01:00Z");
+        const result = await runTmdbDailySync(db, createTmdbOutbound(undefined, matches), {
+          now,
+          tmdbConfig,
+        });
+        expect(result.transientErrors).toEqual([]);
+        expect(await readMovie(testDb, staleId)).toEqual({ title: "新标题", updated_at: now });
+        const current = await db
+          .selectFrom("media")
+          .select("merged_into_media_id")
+          .where("id", "=", holder.id)
+          .executeTakeFirstOrThrow();
+        expect(current.merged_into_media_id).toBe(merge ? staleId : null);
+        const owner = await db
+          .selectFrom("associations")
+          .select("media_id")
+          .where("namespace", "=", "trakt")
+          .where("native_id", "=", "movie:2")
+          .executeTakeFirstOrThrow();
+        expect(owner.media_id).toBe(merge ? staleId : holder.id);
+      },
+    );
+
+    test("sync discards a snapshot if the media changed its TMDB ID during the lookup", async () => {
+      const testDb = await createTestDb();
+      handles.push(testDb);
+      const { staleId } = await seedTwoChangedMovies(testDb);
+      const db = testDb.writeDb;
+      const outbound = createTmdbOutbound(async () => {
+        await db
+          .updateTable("associations")
+          .set({ native_id: "movie:201" })
+          .where("media_id", "=", staleId)
+          .where("namespace", "=", "tmdb")
+          .where("native_id", "=", "movie:200")
+          .execute();
+      });
+      const now = new Date("2026-11-28T00:01:00Z");
+      const result = await runTmdbDailySync(db, outbound, { now, tmdbConfig });
+      expect(result.transientErrors).toEqual([]);
+      expect(await readMovie(testDb, staleId)).toEqual({
+        title: "旧标题",
+        updated_at: staleUpdatedAt,
+      });
+      expect(
+        await db
+          .selectFrom("associations")
+          .select("native_id")
+          .where("media_id", "=", staleId)
+          .execute(),
+      ).toEqual([{ native_id: "movie:201" }]);
+    });
 
     test("an item already matching TMDB and Trakt skips its write", async () => {
       const testDb = await createTestDb();

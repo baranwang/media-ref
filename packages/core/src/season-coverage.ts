@@ -120,100 +120,6 @@ export function seasonCoverageScopes(
   return scopes;
 }
 
-/**
- * Fetch a season once for all submitted and competing mappings; outages must not turn into proof.
- * `now` dates the episodes, so a season finished by then may leave out TMDB's placeholders (#345).
- */
-export async function fetchSegmentEpisodeEvidence(
-  gateway: TmdbGateway,
-  catalog: CatalogEvidence,
-  mappings: readonly { namespace: Namespace; segments: readonly SegmentInput[] }[],
-  now: Date,
-): Promise<CatalogEvidence> {
-  const tmdbId = catalog.namespace === "tmdb" && catalog.canonicalId.match(/^tv:(\d+)$/)?.[1];
-  if (!tmdbId) return catalog;
-  const required = new Set(
-    mappings.flatMap(({ namespace, segments }) =>
-      seasonCoverageScopes(catalog, namespace, segments).map((s) => s.season),
-    ),
-  );
-  const seasons = new Set([
-    ...required,
-    ...mappings.flatMap(({ segments }) =>
-      segments.filter((s) => (s.episodeStart ?? 1) > 1).map((s) => s.season),
-    ),
-  ]);
-  const seasonEpisodes: Record<number, readonly SeasonEpisode[]> = {};
-  for (const season of seasons) {
-    try {
-      seasonEpisodes[season] = (await gateway.fetchSeasonEpisodes(tmdbId, season)) ?? [];
-    } catch (error) {
-      if (required.has(season)) throw error;
-      // Without an episode-specific air year, use the season premiere year.
-    }
-  }
-  return { ...catalog, seasonEpisodes, checkedAt: now.toISOString() };
-}
-
-/**
- * Fetches the seasons a movie collection's segments map into a tv catalog, so the gate can compare
- * the platform entry with the episode's runtime (#270). A failed fetch adds nothing: the gate then
- * falls back to the season's episode count.
- */
-export async function withSegmentSeasonEpisodes(
-  gateway: TmdbGateway,
-  catalog: CatalogEvidence,
-  segments: readonly SegmentInput[],
-  { throwOnFetchError = false }: { throwOnFetchError?: boolean } = {},
-): Promise<CatalogEvidence> {
-  const tmdbId = catalog.namespace === "tmdb" && catalog.canonicalId.match(/^tv:(\d+)$/)?.[1];
-  if (!tmdbId) return catalog;
-  const seasonEpisodes: Record<number, readonly SeasonEpisode[]> = { ...catalog.seasonEpisodes };
-  let added = false;
-  for (const season of new Set(segments.map((s) => s.season))) {
-    if (seasonEpisodes[season]) continue;
-    try {
-      const episodes = await gateway.fetchSeasonEpisodes(tmdbId, season);
-      if (episodes) {
-        seasonEpisodes[season] = episodes;
-        added = true;
-      }
-    } catch (error) {
-      // A caller that must tell an outage from "no runtime listed" (the review-rules re-check)
-      // asks for the error; the gate falls back to the season's episode count.
-      if (throwOnFetchError) throw error;
-    }
-  }
-  return added ? { ...catalog, seasonEpisodes } : catalog;
-}
-
-/**
- * Notes which seasons of open-ended linear segments have not premiered at `now`, so the gate lets a
- * collection with no episodes yet cover them. A failed fetch notes nothing: an outage is not proof.
- */
-export async function withUnairedSeasons(
-  gateway: TmdbGateway,
-  catalog: CatalogEvidence,
-  segments: readonly SegmentInput[],
-  now: Date,
-): Promise<CatalogEvidence> {
-  const tmdbId = catalog.namespace === "tmdb" && catalog.canonicalId.match(/^tv:(\d+)$/)?.[1];
-  if (!tmdbId) return catalog;
-  const unairedSeasons: number[] = [];
-  for (const season of new Set(
-    segments.filter((s) => !s.nonLinear && s.episodeEnd == null).map((s) => s.season),
-  )) {
-    try {
-      const episodes =
-        catalog.seasonEpisodes?.[season] ?? (await gateway.fetchSeasonEpisodes(tmdbId, season));
-      if (episodes && lastAiredEpisode(episodes, now) === 0) unairedSeasons.push(season);
-    } catch {
-      // Unknown airing state: the gate keeps asking for episodes.
-    }
-  }
-  return unairedSeasons.length > 0 ? { ...catalog, unairedSeasons } : catalog;
-}
-
 /** A label without the collection title it opens with, NFKC-normalized. */
 function withoutCollectionTitle(label: string, collectionTitle: string): string {
   const text = label.normalize("NFKC").trim();
@@ -663,7 +569,8 @@ function matchesSeasonEpisodes(
   const platformTitles = new Set<string>();
   const periods = new Map<number, Set<string>>();
   const periodDates = new Map<number, (string | null | undefined)[]>();
-  const labeledEpisodes = new Set<number>();
+  const labeledEpisodes = new Map<number, string>();
+  let conflictingPartLabels = false;
   const featureEpisodes = info.featureEpisodes.filter(
     (ep) => ep.index >= scope.targetStart && ep.index <= scope.targetEnd,
   );
@@ -676,7 +583,10 @@ function matchesSeasonEpisodes(
       platformTitles.add(label.trim());
       const installment = broadcastInstallment(label);
       if (installment) {
-        labeledEpisodes.add(ep.index);
+        const part = `${installment.number}:${installment.part}`;
+        const previous = labeledEpisodes.get(ep.index);
+        if (previous !== undefined && previous !== part) conflictingPartLabels = true;
+        labeledEpisodes.set(ep.index, part);
         const parts = periods.get(installment.number) ?? new Set<string>();
         parts.add(installment.part);
         periods.set(installment.number, parts);
@@ -804,6 +714,29 @@ function matchesSeasonEpisodes(
     matchedTitleEpisode === finale?.episode &&
     (labeledEpisodes.size < featureEpisodes.length || coversBroadcasts) &&
     (regular.length === 1 || featureEpisodes.length > 1);
+  const datedParts =
+    scope.prefixEnd === null &&
+    scope.season > 0 &&
+    completeCatalog &&
+    regular.length === scope.count &&
+    periods.size === scope.count &&
+    !conflictingPartLabels &&
+    labeledEpisodes.size === featureEpisodes.length &&
+    new Set(labeledEpisodes.values()).size === featureEpisodes.length &&
+    new Set(regular.map((episode) => episode.airDate)).size === scope.count &&
+    !isVarietyExtraCollection(info.title) &&
+    partsSettled(periodDates.get(scope.count) ?? [], catalog, catalogLatest) &&
+    regular.every(({ episode, title, airDate }) => {
+      const parts = periods.get(episode);
+      return (
+        airDate &&
+        !catalogInstallment(title ?? "", true) &&
+        parts &&
+        !parts.has("") &&
+        coversCatalogPart(parts, "", 0) &&
+        periodDates.get(episode)?.every((date) => date === airDate)
+      );
+    });
   // Two stories per entry: whole-season claims only, on a collection not labelled 第N期.
   const twoStories =
     scope.prefixEnd === null &&
@@ -848,6 +781,7 @@ function matchesSeasonEpisodes(
     matchedEpisode: Math.max(matchedEpisode, matchedTitleEpisode),
     finalePeriod,
     byCount,
+    datedParts,
     reachesFinale:
       allSpecials ||
       titleMatchesFinale ||
@@ -1172,12 +1106,8 @@ export function seasonCoverageConflict(
       episodes = aired;
       scope = { ...scope, count: aired.length };
     }
-    const { finale, matchedEpisode, finalePeriod, reachesFinale, byCount } = matchesSeasonEpisodes(
-      info,
-      episodes,
-      scope,
-      catalog,
-    );
+    const { finale, matchedEpisode, finalePeriod, reachesFinale, byCount, datedParts } =
+      matchesSeasonEpisodes(info, episodes, scope, catalog);
     if (scope.prefixEnd === null) {
       const airYear = catalog.seasons.find((s) => s.season === scope.season)?.airYear ?? null;
       // The season number came from another numbering, so the collection must show it is this
@@ -1191,8 +1121,9 @@ export function seasonCoverageConflict(
         sameBaseline ||
         (!isVarietyExtraCollection(info.title) && (premieresIn(info, scope, airYear) || uploaded));
       const byList =
-        reachesFinale &&
-        (sameBaseline || airsWithCollection(info, scope, finale?.airDate ?? null) || uploaded);
+        (sameBaseline && datedParts) ||
+        (reachesFinale &&
+          (sameBaseline || airsWithCollection(info, scope, finale?.airDate ?? null) || uploaded));
       // Installments against the count, only where the review saw the season: listed without
       // episodes, or with a whole episode list that does not say which installment ends it
       // (第一回, 特辑). A list that names its finale's installment, or that the review saw only
