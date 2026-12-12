@@ -664,24 +664,30 @@ interface MemoryKvStore extends BrowseKvStore {
   putCount: number;
   putOptions: Array<unknown>;
   deleteCount: number;
+  /** Last-known-good detail copies (`detail-stale:*`), tallied apart from the counters above. */
+  stale: { getCount: number; putCount: number; putOptions: Array<unknown> };
   delete(key: string): Promise<void>;
 }
 
 function createMemoryKvStore(): MemoryKvStore {
   const values = new Map<string, string>();
+  const isStale = (key: string) => key.startsWith("detail-stale:");
   const store: MemoryKvStore = {
     values,
     getCount: 0,
     putCount: 0,
     putOptions: [],
     deleteCount: 0,
+    stale: { getCount: 0, putCount: 0, putOptions: [] },
     async get(key: string) {
-      store.getCount += 1;
+      if (isStale(key)) store.stale.getCount += 1;
+      else store.getCount += 1;
       return values.get(key) ?? null;
     },
     async put(key: string, value: string, ...extraArgs: unknown[]) {
-      store.putCount += 1;
-      store.putOptions.push(extraArgs[0]);
+      const counters = isStale(key) ? store.stale : store;
+      counters.putCount += 1;
+      counters.putOptions.push(extraArgs[0]);
       values.set(key, value);
     },
     async delete(key: string) {
@@ -1362,7 +1368,7 @@ describe("BrowseService layered trending cache (L1 + KV SWR)", () => {
     expect(kv.putOptions).toEqual([undefined]);
   });
 
-  test("keeps detail and search strictly on L1 with zero KV reads and zero KV writes", async () => {
+  test("keeps fresh detail and search on L1; detail adds only a last-known-good KV copy", async () => {
     const { testDb } = await seedLibraryDb();
     const clock = createFakeClock();
     const kv = createMemoryKvStore();
@@ -1396,6 +1402,122 @@ describe("BrowseService layered trending cache (L1 + KV SWR)", () => {
 
     expect(kv.getCount).toBe(0);
     expect(kv.putCount).toBe(0);
+    // Detail reads (the page and the library card's artwork) leave a last-known-good copy with a
+    // hard KV expiry; search results do not.
+    expect(kv.stale.putOptions).toEqual([
+      { expirationTtl: 7 * 24 * 3600 },
+      { expirationTtl: 7 * 24 * 3600 },
+    ]);
+    expect([...kv.values.keys()].sort()).toEqual([
+      "detail-stale:tmdb:tv:1399",
+      "detail-stale:tmdb:tv:95479",
+    ]);
+  });
+
+  // #425: a title seen before keeps answering while TMDB rate-limits or times out.
+  test("GetCatalogDetail serves the last-known-good copy on 429 or timeout, in any colo, and 503 for a cold key", async () => {
+    const { testDb } = await seedLibraryDb();
+    const clock = createFakeClock();
+    const kv = createMemoryKvStore();
+    let mode: "ok" | "429" | "timeout" = "ok";
+    let detailCalls = 0;
+    const fetchExternal: FakeOutboundHandlers["fetchExternal"] = (req) => {
+      if (req.url.includes("/tv/")) {
+        detailCalls += 1;
+        if (mode === "timeout") throw new Error("The operation was aborted due to timeout");
+        if (mode === "429") {
+          return {
+            status: 429,
+            headers: { "content-type": "application/json", "retry-after": "30" },
+            url: req.url,
+            body: "{}",
+          };
+        }
+      }
+      return tmdbStub(req);
+    };
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const l1A = createMemoryL1Cache(clock);
+      const coloA = createColoClient({ testDb, fetchExternal, l1: l1A, kv, clock });
+      const fresh = await coloA.rpc.browse.getCatalogDetail({ key: "tmdb:tv:1399" });
+      expect(fresh.detail?.card?.title).toBe("权力的游戏");
+      expect(kv.stale.putCount).toBe(1);
+
+      // Fresh entry expired (6h); TMDB is rate-limiting with a long Retry-After: no retry, stale copy.
+      clock.advanceSeconds(6 * 3600 + 1);
+      mode = "429";
+      detailCalls = 0;
+      const staleA = await coloA.rpc.browse.getCatalogDetail({ key: "tmdb:tv:1399" });
+      expect(staleA.detail?.card?.title).toBe("权力的游戏");
+      expect(detailCalls).toBe(1);
+
+      // Another colo has nothing in L1 but reads the stale copy from KV, on a timeout too.
+      mode = "timeout";
+      const coloB = createColoClient({
+        testDb,
+        fetchExternal,
+        l1: createMemoryL1Cache(clock),
+        kv,
+        clock,
+      });
+      const staleB = await coloB.rpc.browse.getCatalogDetail({ key: "tmdb:tv:1399" });
+      expect(staleB.detail?.card?.title).toBe("权力的游戏");
+      expect(warnSpy).toHaveBeenCalledWith("catalog_browse", {
+        event: "served_stale_detail",
+        source: "stale",
+        namespace: "tmdb",
+      });
+
+      // A key never seen before still answers 503, not 404, and caches no miss.
+      const cold = await expectRpcError(
+        coloB.rpc.browse.getCatalogDetail({ key: "tmdb:tv:95479" }),
+      );
+      expect(cold.code).toBe("CATALOG_UPSTREAM_UNAVAILABLE");
+      expect(cold.connectError.code).toBe(Code.Unavailable);
+      mode = "ok";
+      const recovered = await coloB.rpc.browse.getCatalogDetail({ key: "tmdb:tv:95479" });
+      expect(recovered.detail?.card?.title).toBe("咒术回战");
+
+      // Past the 7-day stale lifetime the copy is gone and a failure is a 503 again.
+      clock.advanceSeconds(7 * 24 * 3600);
+      kv.values.delete("detail-stale:tmdb:tv:1399"); // KV honours expirationTtl itself.
+      mode = "429";
+      const expired = await expectRpcError(
+        coloA.rpc.browse.getCatalogDetail({ key: "tmdb:tv:1399" }),
+      );
+      expect(expired.code).toBe("CATALOG_UPSTREAM_UNAVAILABLE");
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  test("a last-known-good copy is written to KV at most once a day across colos", async () => {
+    const { testDb } = await seedLibraryDb();
+    const clock = createFakeClock();
+    const kv = createMemoryKvStore();
+    const colo = () =>
+      createColoClient({
+        testDb,
+        fetchExternal: tmdbStub,
+        l1: createMemoryL1Cache(clock),
+        kv,
+        clock,
+      });
+    await colo().rpc.browse.getCatalogDetail({ key: "tmdb:tv:1399" });
+    const coloB = colo();
+    await coloB.rpc.browse.getCatalogDetail({ key: "tmdb:tv:1399" });
+    expect(kv.stale.putCount).toBe(1);
+    // A fresh-entry refresh 6h later in the same colo: its L1 stale copy is recent, no KV traffic.
+    clock.advanceSeconds(6 * 3600 + 1);
+    const staleReads = kv.stale.getCount;
+    await coloB.rpc.browse.getCatalogDetail({ key: "tmdb:tv:1399" });
+    expect(kv.stale.getCount).toBe(staleReads);
+    expect(kv.stale.putCount).toBe(1);
+    // A day later the copy is rewritten.
+    clock.advanceSeconds(24 * 3600);
+    await colo().rpc.browse.getCatalogDetail({ key: "tmdb:tv:1399" });
+    expect(kv.stale.putCount).toBe(2);
   });
 
   test("degrades smoothly when L1 throws, KV throws, or KV holds a corrupt envelope without deleting the KV key", async () => {

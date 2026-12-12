@@ -1,7 +1,9 @@
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test, vi } from "vite-plus/test";
 import {
   CATALOG_FETCH_TIMEOUT_MS,
   CatalogUpstreamUnavailableError,
+  DETAIL_CACHE_TTL_SECONDS,
+  DETAIL_STALE_TTL_SECONDS,
   createDefaultAdapterRegistry,
   createFakeOutboundClient,
   getCatalogDetail,
@@ -362,6 +364,163 @@ describe("getCatalogDetail", () => {
       CatalogUpstreamUnavailableError,
     );
     expect(cache.store.size).toBe(0);
+  });
+
+  test("a 429 or 5xx detail read is retried once after a short wait, then succeeds", async () => {
+    const sleeps: number[] = [];
+    const statuses = [429, 200];
+    const outbound = createFakeOutboundClient({
+      fetchExternal: (req: ExternalHttpRequest) =>
+        json(req.url, { id: 1429, name: "进击的巨人" }, statuses.shift() ?? 500),
+    });
+    const sleep = async (ms: number) => {
+      sleeps.push(ms);
+    };
+    const detail = await getCatalogDetail("tmdb:tv:1429", { outbound, sleep });
+    expect(detail?.title).toBe("进击的巨人");
+    expect(statuses).toEqual([]);
+    expect(sleeps).toHaveLength(1);
+    expect(sleeps[0]).toBeGreaterThanOrEqual(250);
+    expect(sleeps[0]).toBeLessThan(750);
+  });
+
+  test("a short Retry-After is honoured; a second failure still throws, with one retry only", async () => {
+    const sleeps: number[] = [];
+    let calls = 0;
+    const outbound = createFakeOutboundClient({
+      fetchExternal: (req: ExternalHttpRequest) => {
+        calls += 1;
+        return {
+          ...json(req.url, {}, 503),
+          headers: { "content-type": "application/json", "Retry-After": "2" },
+        };
+      },
+    });
+    const sleep = async (ms: number) => {
+      sleeps.push(ms);
+    };
+    await expect(getCatalogDetail("bangumi:400602", { outbound, sleep })).rejects.toBeInstanceOf(
+      CatalogUpstreamUnavailableError,
+    );
+    expect(calls).toBe(2);
+    expect(sleeps).toEqual([2000]);
+  });
+
+  test("a long Retry-After or a timeout is not retried", async () => {
+    const sleep = async () => {
+      throw new Error("must not wait");
+    };
+    let calls = 0;
+    const limited = createFakeOutboundClient({
+      fetchExternal: (req: ExternalHttpRequest) => {
+        calls += 1;
+        return {
+          ...json(req.url, {}, 429),
+          headers: { "content-type": "application/json", "Retry-After": "3" },
+        };
+      },
+    });
+    const error = await getCatalogDetail("tmdb:tv:1429", { outbound: limited, sleep }).catch(
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(CatalogUpstreamUnavailableError);
+    expect((error as CatalogUpstreamUnavailableError).retryAfterSeconds).toBe(3);
+    expect(calls).toBe(1);
+
+    calls = 0;
+    const hung = createFakeOutboundClient({
+      fetchExternal: () => {
+        calls += 1;
+        throw new Error("The operation was aborted due to timeout");
+      },
+    });
+    await expect(
+      getCatalogDetail("douban:35235320", { outbound: hung, sleep }),
+    ).rejects.toBeInstanceOf(CatalogUpstreamUnavailableError);
+    expect(calls).toBe(1);
+  });
+
+  // #425: a title seen before keeps answering while its catalog site rate-limits or times out.
+  test("a temporary failure serves the last-known-good copy, kept longer than the fresh entry", async () => {
+    const cache = memoryCache();
+    let mode: "ok" | "429" | "timeout" = "ok";
+    const outbound = createFakeOutboundClient({
+      fetchExternal: (req: ExternalHttpRequest) => {
+        if (mode === "timeout") throw new Error("The operation was aborted due to timeout");
+        if (mode === "429") {
+          return {
+            ...json(req.url, {}, 429),
+            headers: { "content-type": "application/json", "Retry-After": "30" },
+          };
+        }
+        return json(req.url, { id: 1429, name: "进击的巨人" });
+      },
+    });
+    const first = await getCatalogDetail("tmdb:tv:1429", { outbound, cache });
+    expect(cache.ttls.get("detail:tmdb:tv:1429")).toBe(DETAIL_CACHE_TTL_SECONDS);
+    expect(cache.ttls.get("detail-stale:tmdb:tv:1429")).toBe(DETAIL_STALE_TTL_SECONDS);
+
+    // The fresh entry expired; only the stale copy is left.
+    cache.store.delete("detail:tmdb:tv:1429");
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      mode = "429";
+      expect(await getCatalogDetail("tmdb:tv:1429", { outbound, cache })).toEqual(first);
+      mode = "timeout";
+      expect(await getCatalogDetail("tmdb:tv:1429", { outbound, cache })).toEqual(first);
+      expect(warnSpy).toHaveBeenCalledWith("catalog_browse", {
+        event: "served_stale_detail",
+        source: "stale",
+        namespace: "tmdb",
+      });
+    } finally {
+      warnSpy.mockRestore();
+    }
+    // Serving stale writes nothing: no miss, no refreshed fresh entry.
+    expect([...cache.store.keys()]).toEqual(["detail-stale:tmdb:tv:1429"]);
+  });
+
+  test("without a stale copy a temporary failure still throws and caches nothing", async () => {
+    const cache = memoryCache();
+    const outbound = createFakeOutboundClient({
+      fetchExternal: () => {
+        throw new Error("The operation was aborted due to timeout");
+      },
+    });
+    await expect(getCatalogDetail("douban:35235320", { outbound, cache })).rejects.toBeInstanceOf(
+      CatalogUpstreamUnavailableError,
+    );
+    expect(cache.store.size).toBe(0);
+  });
+
+  test("a cache with its own stale store is used for the last-known-good copy", async () => {
+    const cache = memoryCache();
+    const stale = new Map<string, { value: unknown; ttl: number }>();
+    cache.getStale = async (key) => stale.get(key)?.value ?? null;
+    cache.putStale = async (key, value, ttl) => {
+      stale.set(key, { value, ttl });
+    };
+    let fail = false;
+    const outbound = createFakeOutboundClient({
+      fetchExternal: (req: ExternalHttpRequest) =>
+        fail
+          ? {
+              ...json(req.url, {}, 503),
+              headers: { "content-type": "application/json", "Retry-After": "60" },
+            }
+          : json(req.url, { id: 9, name: "Bangumi 9", type: 2 }),
+    });
+    const first = await getCatalogDetail("bangumi:9", { outbound, cache });
+    expect(stale.get("detail-stale:bangumi:9")?.ttl).toBe(DETAIL_STALE_TTL_SECONDS);
+    expect(cache.store.has("detail-stale:bangumi:9")).toBe(false);
+    cache.store.clear();
+    fail = true;
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      expect(await getCatalogDetail("bangumi:9", { outbound, cache })).toEqual(first);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   test("only an upstream 404 means the entry does not exist", async () => {

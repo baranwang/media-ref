@@ -52,6 +52,14 @@ export interface BrowseCache {
   get(key: string): Promise<unknown>;
   put(key: string, value: unknown, ttlSeconds: number): Promise<void>;
   /**
+   * Last-known-good copies (`detail-stale:<canonicalKey>`), read only when the upstream is
+   * temporarily unavailable. Implementations may keep them somewhere longer-lived than `get`/`put`
+   * (the API also writes them to KV); without these methods the stale copy goes through
+   * `get`/`put`. Entries must expire after `ttlSeconds`.
+   */
+  getStale?(key: string): Promise<unknown>;
+  putStale?(key: string, value: unknown, ttlSeconds: number): Promise<void>;
+  /**
    * Read-through loader for trending shelves (`trending:<namespace>:<type>`).
    * Implementations own layered storage, soft expiration, and background refresh;
    * `load` must return the full unsliced shelf.
@@ -68,12 +76,23 @@ export interface CatalogBrowseOptions {
   config?: CatalogGatewayConfig;
   cache?: BrowseCache;
   scheduleBackground?: (work: () => Promise<unknown>) => void;
+  /** Waits before retrying a rate-limited or 5xx detail read; tests inject a fake. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 export const TRENDING_CACHE_TTL_SECONDS = 3600;
 /** An empty or failed shelf is remembered briefly in simple caches so a blocked upstream is not retried per page view. */
 export const TRENDING_FAILURE_TTL_SECONDS = 60;
 export const DETAIL_CACHE_TTL_SECONDS = 6 * 3600;
+/**
+ * The last-known-good detail outlives the fresh entry so a title already seen still answers while
+ * its catalog site rate-limits or times out; past this a temporary failure answers 503 again.
+ */
+export const DETAIL_STALE_TTL_SECONDS = 7 * 24 * 3600;
+/** A 429/5xx detail read is retried once, and only when the site asks to wait at most this long. */
+export const CATALOG_RETRY_MAX_WAIT_SECONDS = 2;
+const CATALOG_RETRY_MIN_DELAY_MS = 250;
+const CATALOG_RETRY_JITTER_MS = 500;
 /** A hung catalog upstream must not hold a browse RPC open until the edge cuts it off. */
 export const CATALOG_FETCH_TIMEOUT_MS = 8_000;
 export const TMDB_POSTER_BASE = "https://image.tmdb.org/t/p/w500";
@@ -165,18 +184,62 @@ function parseRetryAfter(headers: Record<string, string>): number | undefined {
   return Math.max(1, Math.ceil((date - Date.now()) / 1000));
 }
 
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+interface FetchJsonOptions {
+  timeoutMs?: number;
+  throwTransient?: boolean;
+  sleep?: (ms: number) => Promise<void>;
+}
+
 /**
  * GET a catalog JSON resource. Any failure yields `null`, except that with `throwTransient` a
  * temporary failure (network error, timeout, 429, 5xx) throws `CatalogUpstreamUnavailableError`
- * so a detail read can tell "unavailable now" from "does not exist".
+ * so a detail read can tell "unavailable now" from "does not exist". With `throwTransient`, a 429
+ * or 5xx is retried once after a short wait (Retry-After when it is at most
+ * `CATALOG_RETRY_MAX_WAIT_SECONDS`, otherwise no retry); timeouts and network errors are not
+ * retried, so one read never waits on the upstream timeout twice.
  */
 async function fetchJson(
   outbound: OutboundClient,
   namespace: string,
   url: string,
   headers: Record<string, string>,
-  { timeoutMs = CATALOG_FETCH_TIMEOUT_MS, throwTransient = false } = {},
+  options: FetchJsonOptions = {},
 ): Promise<unknown> {
+  const result = await fetchJsonOnce(outbound, namespace, url, headers, options);
+  if (result.kind !== "retryable") {
+    return result.value;
+  }
+  const { retryAfterSeconds } = result.error;
+  if (retryAfterSeconds !== undefined && retryAfterSeconds > CATALOG_RETRY_MAX_WAIT_SECONDS) {
+    throw result.error;
+  }
+  const delayMs =
+    retryAfterSeconds !== undefined
+      ? retryAfterSeconds * 1000
+      : CATALOG_RETRY_MIN_DELAY_MS + Math.floor(Math.random() * CATALOG_RETRY_JITTER_MS);
+  await (options.sleep ?? defaultSleep)(delayMs);
+  const retried = await fetchJsonOnce(outbound, namespace, url, headers, options);
+  if (retried.kind === "retryable") {
+    throw retried.error;
+  }
+  return retried.value;
+}
+
+type FetchJsonResult =
+  | { kind: "done"; value: unknown }
+  | { kind: "retryable"; error: CatalogUpstreamUnavailableError };
+
+async function fetchJsonOnce(
+  outbound: OutboundClient,
+  namespace: string,
+  url: string,
+  headers: Record<string, string>,
+  { timeoutMs = CATALOG_FETCH_TIMEOUT_MS, throwTransient = false }: FetchJsonOptions,
+): Promise<FetchJsonResult> {
   let response: ExternalHttpResponse;
   try {
     response = await outbound.fetchExternal({
@@ -197,7 +260,7 @@ async function fetchJson(
     if (throwTransient) {
       throw new CatalogUpstreamUnavailableError(namespace, "request_failed");
     }
-    return null;
+    return { kind: "done", value: null };
   }
   if (response.status < 200 || response.status >= 300) {
     if (response.status !== 404) {
@@ -209,18 +272,21 @@ async function fetchJson(
       });
     }
     if (throwTransient && isTransientStatus(response.status)) {
-      throw new CatalogUpstreamUnavailableError(
-        namespace,
-        `http_${response.status}`,
-        parseRetryAfter(response.headers),
-      );
+      return {
+        kind: "retryable",
+        error: new CatalogUpstreamUnavailableError(
+          namespace,
+          `http_${response.status}`,
+          parseRetryAfter(response.headers),
+        ),
+      };
     }
-    return null;
+    return { kind: "done", value: null };
   }
   try {
-    return JSON.parse(response.body) as unknown;
+    return { kind: "done", value: JSON.parse(response.body) as unknown };
   } catch {
-    return null;
+    return { kind: "done", value: null };
   }
 }
 
@@ -297,7 +363,10 @@ async function tmdbDetail(
 ): Promise<CatalogDetail | null> {
   const req = tmdbRequest(opts.config, `/${type}/${id}`, { append_to_response: "credits" });
   const raw = asRecord(
-    await fetchJson(opts.outbound, "tmdb", req.url, req.headers, { throwTransient: true }),
+    await fetchJson(opts.outbound, "tmdb", req.url, req.headers, {
+      throwTransient: true,
+      sleep: opts.sleep,
+    }),
   );
   const card = raw ? tmdbCard(raw, type) : null;
   if (!raw || !card) {
@@ -435,7 +504,7 @@ async function doubanDetail(opts: CatalogBrowseOptions, id: string): Promise<Cat
       "douban",
       `${DOUBAN_REXXAR_BASE}/movie/${encodeURIComponent(id)}`,
       doubanHeaders(`https://m.douban.com/movie/subject/${encodeURIComponent(id)}/`),
-      { throwTransient: true },
+      { throwTransient: true, sleep: opts.sleep },
     ),
   );
   const title = raw ? str(raw.title) : null;
@@ -529,7 +598,7 @@ async function bangumiDetail(
       "bangumi",
       `${base}/subjects/${encodeURIComponent(id)}`,
       { "user-agent": MEDIA_REF_UA },
-      { throwTransient: true },
+      { throwTransient: true, sleep: opts.sleep },
     ),
   );
   const name = raw ? (str(raw.name_cn) ?? str(raw.name)) : null;
@@ -700,11 +769,29 @@ export async function listTrending(
   return cards.slice(0, Math.min(Math.max(limit, 1), MAX_TRENDING_LIMIT));
 }
 
+async function readStaleDetail(cache: BrowseCache, key: string): Promise<CatalogDetail | null> {
+  const hit = await (cache.getStale ? cache.getStale(key) : cache.get(key)).catch(() => null);
+  return isValidCatalogCard(hit) ? (hit as CatalogDetail) : null;
+}
+
+async function writeStaleDetail(
+  cache: BrowseCache,
+  key: string,
+  detail: CatalogDetail,
+): Promise<void> {
+  await (
+    cache.putStale
+      ? cache.putStale(key, detail, DETAIL_STALE_TTL_SECONDS)
+      : cache.put(key, detail, DETAIL_STALE_TTL_SECONDS)
+  ).catch(() => undefined);
+}
+
 /**
  * Presentation metadata for a catalog key (`tmdb:tv:1429`, `douban:123`, `bangumi:456`, or any
  * key the catalog gateway can resolve to a TMDB id, e.g. `imdb:tt...`, `trakt:show:slug`).
- * `null` means the catalog says the entry does not exist; a temporary upstream failure throws
- * `CatalogUpstreamUnavailableError` instead and is not cached.
+ * `null` means the catalog says the entry does not exist. A temporary upstream failure answers
+ * the last-known-good copy (kept `DETAIL_STALE_TTL_SECONDS`) when there is one, and otherwise
+ * throws `CatalogUpstreamUnavailableError`; it is never cached as a miss.
  */
 export async function getCatalogDetail(
   key: string,
@@ -714,35 +801,67 @@ export async function getCatalogDetail(
   if (!parsed) {
     return null;
   }
-  return cached(opts.cache, `detail:${parsed.canonicalKey}`, DETAIL_CACHE_TTL_SECONDS, async () => {
-    switch (parsed.namespace) {
-      case "tmdb":
-        return tmdbDetail(opts, parsed.tmdbType, parsed.tmdbId);
-      case "douban":
-        return doubanDetail(opts, parsed.nativeId);
-      case "bangumi":
-        return bangumiDetail(opts, parsed.nativeId);
-      default: {
-        const resolved = await resolveCatalogTargetSnapshot(
-          parsed.canonicalKey,
-          opts.outbound,
-          opts.config ?? {},
+  const cache = opts.cache;
+  const freshKey = `detail:${parsed.canonicalKey}`;
+  const staleKey = `detail-stale:${parsed.canonicalKey}`;
+  const hit = cache ? await cache.get(freshKey).catch(() => null) : null;
+  if (hit !== null && hit !== undefined) {
+    return hit as CatalogDetail;
+  }
+  let detail: CatalogDetail | null;
+  try {
+    detail = await loadCatalogDetail(parsed, opts);
+  } catch (error) {
+    if (!(error instanceof CatalogUpstreamUnavailableError) || !cache) throw error;
+    const stale = await readStaleDetail(cache, staleKey);
+    if (!stale) throw error;
+    console.warn("catalog_browse", {
+      event: "served_stale_detail",
+      source: "stale",
+      namespace: error.namespace,
+    });
+    return stale;
+  }
+  if (detail !== null && cache) {
+    await Promise.all([
+      cache.put(freshKey, detail, DETAIL_CACHE_TTL_SECONDS).catch(() => undefined),
+      writeStaleDetail(cache, staleKey, detail),
+    ]);
+  }
+  return detail;
+}
+
+async function loadCatalogDetail(
+  parsed: NonNullable<ReturnType<typeof parseCatalogTargetKey>>,
+  opts: CatalogBrowseOptions,
+): Promise<CatalogDetail | null> {
+  switch (parsed.namespace) {
+    case "tmdb":
+      return tmdbDetail(opts, parsed.tmdbType, parsed.tmdbId);
+    case "douban":
+      return doubanDetail(opts, parsed.nativeId);
+    case "bangumi":
+      return bangumiDetail(opts, parsed.nativeId);
+    default: {
+      const resolved = await resolveCatalogTargetSnapshot(
+        parsed.canonicalKey,
+        opts.outbound,
+        opts.config ?? {},
+      );
+      if (resolved.status === "transient_error") {
+        throw new CatalogUpstreamUnavailableError(
+          parsed.namespace,
+          resolved.reason,
+          resolved.retryAfterMs !== undefined
+            ? Math.max(1, Math.ceil(resolved.retryAfterMs / 1000))
+            : undefined,
         );
-        if (resolved.status === "transient_error") {
-          throw new CatalogUpstreamUnavailableError(
-            parsed.namespace,
-            resolved.reason,
-            resolved.retryAfterMs !== undefined
-              ? Math.max(1, Math.ceil(resolved.retryAfterMs / 1000))
-              : undefined,
-          );
-        }
-        const tmdbKey = resolved.status === "found" ? resolved.target.externalIds.tmdb : undefined;
-        const tmdb = tmdbKey ? parseCatalogTargetKey(`tmdb:${tmdbKey}`) : null;
-        return tmdb?.namespace === "tmdb" ? tmdbDetail(opts, tmdb.tmdbType, tmdb.tmdbId) : null;
       }
+      const tmdbKey = resolved.status === "found" ? resolved.target.externalIds.tmdb : undefined;
+      const tmdb = tmdbKey ? parseCatalogTargetKey(`tmdb:${tmdbKey}`) : null;
+      return tmdb?.namespace === "tmdb" ? tmdbDetail(opts, tmdb.tmdbType, tmdb.tmdbId) : null;
     }
-  });
+  }
 }
 
 /** Title search on TMDB (the only catalog with an open search API). */
