@@ -13,6 +13,15 @@ const TRENDING_KV_ENVELOPE_VERSION = 1;
 const TRENDING_STALE_COOLDOWN_SECONDS = 300;
 const TRENDING_MIN_REMAINING_L1_TTL_SECONDS = 60;
 
+const STALE_ENVELOPE_VERSION = 1;
+/**
+ * A last-known-good copy is rewritten at most this often (checked in L1, then KV), so a title costs
+ * about one KV write a day instead of one per 6h detail refresh in every data center.
+ */
+const STALE_REWRITE_INTERVAL_SECONDS = 24 * 3600;
+/** Workers KV rejects an `expirationTtl` below 60 seconds. */
+const KV_MIN_EXPIRATION_TTL_SECONDS = 60;
+
 export interface BrowseL1Cache {
   match(request: Request): Promise<Response | undefined>;
   put(request: Request, response: Response): Promise<void>;
@@ -20,7 +29,7 @@ export interface BrowseL1Cache {
 
 export interface BrowseKvStore {
   get(key: string): Promise<string | null>;
-  put(key: string, value: string): Promise<void>;
+  put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
 }
 
 export interface WorkersBrowseCacheOptions {
@@ -38,6 +47,30 @@ interface TrendingKvEnvelope {
   fetchedAt: number;
   freshUntil: number;
   items: CatalogCard[];
+}
+
+/** Last-known-good value (L1 and KV), stamped so a data center can skip needless rewrites. */
+interface StaleEnvelope {
+  v: 1;
+  storedAt: number;
+  value: unknown;
+}
+
+function asStaleEnvelope(parsed: unknown): StaleEnvelope | null {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return null;
+  }
+  const record = parsed as Record<string, unknown>;
+  if (
+    record.v !== STALE_ENVELOPE_VERSION ||
+    typeof record.storedAt !== "number" ||
+    !Number.isFinite(record.storedAt) ||
+    record.value === null ||
+    record.value === undefined
+  ) {
+    return null;
+  }
+  return { v: STALE_ENVELOPE_VERSION, storedAt: record.storedAt, value: record.value };
 }
 
 function formatError(error: unknown): string {
@@ -89,8 +122,10 @@ function parseTrendingKvEnvelope(raw: string): TrendingKvEnvelope | null {
 
 /**
  * Layered browse cache: Workers Cache API (L1, per data center) + Workers KV (L2, shared across
- * data centers with soft expiration for `trending:*` shelves). Detail and search entries stay on
- * L1 only. Returns undefined only when neither L1 nor KV is available.
+ * data centers with soft expiration for `trending:*` shelves). Fresh detail and search entries stay
+ * on L1 only; last-known-good detail copies (`getStale`/`putStale`) go to L1 and to KV with a hard
+ * `expirationTtl`, and KV is read only when the catalog upstream is down. Returns undefined only
+ * when neither L1 nor KV is available.
  */
 export function createWorkersBrowseCache(
   options: WorkersBrowseCacheOptions = {},
@@ -225,12 +260,94 @@ export function createWorkersBrowseCache(
     }
   }
 
+  async function readStaleKv(key: string): Promise<StaleEnvelope | null> {
+    if (!kv) return null;
+    let raw: string | null;
+    try {
+      raw = await kv.get(key);
+    } catch (error) {
+      console.warn("browse_cache", {
+        event: "kv_read_failed",
+        source: "kv",
+        operation: "get",
+        key,
+        error: formatError(error),
+      });
+      return null;
+    }
+    if (raw === null) return null;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = null;
+    }
+    const envelope = asStaleEnvelope(parsed);
+    if (!envelope) {
+      console.warn("browse_cache", {
+        event: "kv_envelope_invalid",
+        source: "kv",
+        operation: "get",
+        key,
+      });
+    }
+    return envelope;
+  }
+
+  async function writeStaleKv(
+    key: string,
+    envelope: StaleEnvelope,
+    ttlSeconds: number,
+  ): Promise<void> {
+    if (!kv) return;
+    try {
+      await kv.put(key, JSON.stringify(envelope), {
+        expirationTtl: Math.max(KV_MIN_EXPIRATION_TTL_SECONDS, Math.ceil(ttlSeconds)),
+      });
+    } catch (error) {
+      const rateLimited = isKvRateLimitError(error);
+      console.warn("browse_cache", {
+        event: rateLimited ? "kv_write_rate_limited" : "kv_write_failed",
+        source: "kv",
+        operation: "put",
+        key,
+        ...(rateLimited ? { status: 429 } : {}),
+        error: formatError(error),
+      });
+    }
+  }
+
   return {
     async get(key) {
       return readL1(key);
     },
     async put(key, value, ttlSeconds) {
       await writeL1(key, value, ttlSeconds);
+    },
+    async getStale(key) {
+      const l1Hit = asStaleEnvelope(await readL1(key));
+      if (l1Hit) return l1Hit.value;
+      return (await readStaleKv(key))?.value ?? null;
+    },
+    async putStale(key, value, ttlSeconds) {
+      const currentMs = now();
+      const isRecent = (envelope: StaleEnvelope | null): envelope is StaleEnvelope =>
+        envelope !== null && currentMs - envelope.storedAt < STALE_REWRITE_INTERVAL_SECONDS * 1000;
+      if (isRecent(asStaleEnvelope(await readL1(key)))) {
+        return;
+      }
+      // Another data center refreshed it recently: keep KV writes to about one a day per title.
+      const shared = await readStaleKv(key);
+      if (isRecent(shared)) {
+        const remainingTtl = ttlSeconds - Math.floor((currentMs - shared.storedAt) / 1000);
+        await writeL1(key, shared, Math.max(KV_MIN_EXPIRATION_TTL_SECONDS, remainingTtl));
+        return;
+      }
+      const envelope: StaleEnvelope = { v: STALE_ENVELOPE_VERSION, storedAt: currentMs, value };
+      await Promise.all([
+        writeL1(key, envelope, ttlSeconds),
+        writeStaleKv(key, envelope, ttlSeconds),
+      ]);
     },
     async getOrLoadTrending(key, load, scheduleBackground) {
       const l1Hit = await readL1(key);
