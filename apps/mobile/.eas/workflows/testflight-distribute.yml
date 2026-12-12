@@ -1,0 +1,55 @@
+name: Distribute TestFlight build
+
+on:
+  app_store_connect:
+    build_upload:
+      states: [complete]
+      if: ${{ app_store_connect.build_upload.platform == 'IOS' || app_store_connect.build_upload.platform == 'ios' }}
+
+jobs:
+  find_build:
+    name: Match the uploaded iOS build
+    if: >-
+      ${{ app_store_connect.build_upload.build.id &&
+      app_store_connect.build_upload.cf_bundle_short_version_string &&
+      app_store_connect.build_upload.cf_bundle_version }}
+    type: get-build
+    params:
+      platform: ios
+      profile: production
+      distribution: store
+      app_identifier: org.mediaref.app
+      app_version: ${{ app_store_connect.build_upload.cf_bundle_short_version_string }}
+      app_build_version: ${{ app_store_connect.build_upload.cf_bundle_version }}
+  changelog:
+    name: Read merged PR title
+    needs: [find_build]
+    if: ${{ needs.find_build.outputs.build_id }}
+    env:
+      BUILD_ID: ${{ needs.find_build.outputs.build_id }}
+      COMMIT_SHA: ${{ needs.find_build.outputs.git_commit_hash || '' }}
+    outputs:
+      title: ${{ steps.pull_request.outputs.title }}
+    steps:
+      - uses: eas/checkout
+      - id: pull_request
+        run: |
+          title=''
+          if [[ -n "$COMMIT_SHA" ]]; then
+            [[ "$COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+            title=$(curl -fsS --max-time 10 --retry 1 "https://api.github.com/repos/baranwang/media-ref/commits/$COMMIT_SHA/pulls" |
+              jq -r 'first(.[] | select(.merged_at and .base.ref == "main") | .title) // empty') || title=''
+          fi
+          if [[ -z "$title" ]]; then
+            title=$(eas build:view "$BUILD_ID" --json | jq -r '.gitCommitMessage // empty' | sed -nE '1s/ \(#[0-9]+\)$//;1p')
+          fi
+          set-output title "${title:-手动构建}"
+  distribute_ios:
+    name: Distribute to TestFlight
+    needs: [changelog]
+    type: testflight
+    params:
+      asc_build_id: ${{ app_store_connect.build_upload.build.id }}
+      external_groups: ["公开测试"]
+      submit_beta_review: true
+      changelog: ${{ needs.changelog.outputs.title }}
