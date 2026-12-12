@@ -1,5 +1,6 @@
 import { env, waitUntil } from "cloudflare:workers";
 import handler from "@tanstack/react-start/server-entry";
+import { answerRateLimitedAs429 } from "./lib/upstream-rate-limit.server";
 
 // Server rendering never reads the visitor's cookies (the session is checked in the browser), so a
 // page's HTML is the same for everyone and is served from the data center the visitor reached,
@@ -49,9 +50,9 @@ async function renderAndStore(cache: Cache, key: Request, request: Request, rend
     return;
   }
   await response.body?.cancel();
-  // The page moved (merged media's 301), is gone (404) or opted out: drop the copy. A 5xx is
-  // transient, so the stale copy stays the better answer.
-  if (response.status < 500) await cache.delete(key);
+  // The page moved (merged media's 301), is gone (404) or opted out: drop the copy. A 5xx or a
+  // rate-limited render (429) is transient, so the stale copy stays the better answer.
+  if (response.status < 500 && response.status !== 429) await cache.delete(key);
 }
 
 export async function edgeCached(
@@ -89,7 +90,7 @@ export async function edgeCached(
 
 export default {
   fetch(request: Request): Promise<Response> {
-    const render: Render = async (r) => handler.fetch(r);
+    const render: Render = (r) => answerRateLimitedAs429(async () => handler.fetch(r));
     // Dev serves edited code at once, so nothing is cached there.
     if (import.meta.env.DEV) return render(request);
     // The DOM lib types `caches` without the Workers-only `default` cache.
