@@ -29,7 +29,7 @@
     "packageManager": {
       "name": "bun",
       "version": "1.4.5",
-      "onFail": "download"
+      "onFail": "warn"
     }
   },
   "engines": {
