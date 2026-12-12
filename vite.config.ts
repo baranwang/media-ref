@@ -5,7 +5,12 @@ export default defineConfig({
     "*": "vp check --fix",
   },
   fmt: {
-    ignorePatterns: ["packages/client/CHANGELOG.md"],
+    // release-please writes these files in its own layout on every release PR.
+    ignorePatterns: [
+      "packages/client/CHANGELOG.md",
+      "apps/mobile/CHANGELOG.md",
+      "apps/mobile/app.json",
+    ],
     sortTailwindcss: {
       stylesheet: "./packages/ui/src/styles/globals.css",
       functions: ["clsx", "cn"],
