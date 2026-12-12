@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.1](https://github.com/baranwang/media-ref/compare/mobile-v1.1.0...mobile-v1.1.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **core:** report temporary catalog failures as unavailable instead of not found ([#422](https://github.com/baranwang/media-ref/issues/422)) ([#423](https://github.com/baranwang/media-ref/issues/423)) ([35185eb](https://github.com/baranwang/media-ref/commit/35185ebbcbd9729ddf18ecea451f562a0f80eebe))
+
 ## [1.1.0](https://github.com/baranwang/media-ref/compare/mobile-v1.0.0...mobile-v1.1.0) (2026-12-12)
 
 
