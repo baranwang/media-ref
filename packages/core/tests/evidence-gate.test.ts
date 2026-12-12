@@ -3165,7 +3165,7 @@ describe("Evidence Gate Step 2: parts of one installment mapped linearly (#354)"
   test("王牌对王牌 S7 E1–open over the 24 parts is held, with or without TMDB's episodes", () => {
     const withoutEpisodes = gate(catalogOf(), collectionOf());
     expect(withoutEpisodes.decision).toBe("needs_review");
-    expect(codes(withoutEpisodes)).toEqual(["segment_split_installment_entries"]);
+    expect(codes(withoutEpisodes)).toEqual(["segment_split_installment_unverified"]);
     expect(withoutEpisodes.conflicts[0]!.collectionValue).toEqual(["第1期(一)", "第1期(二)"]);
     expect(withoutEpisodes.conflicts[0]!.catalogValue).toEqual(["S7E1", "S7E2"]);
 
@@ -3173,13 +3173,41 @@ describe("Evidence Gate Step 2: parts of one installment mapped linearly (#354)"
     expect(codes(withEpisodes)).toEqual(["segment_split_installment_entries"]);
     // A closed range over the same positions is no different.
     expect(codes(gate(catalogOf(), collectionOf(), [segment(false, 24)]))).toEqual([
-      "segment_split_installment_entries",
+      "segment_split_installment_unverified",
     ]);
+  });
+
+  test.each([0, 2])("a known split cannot hide another missing pair at offset %i", (offset) => {
+    const catalog = catalogOf({ episodes: sampleCatalog.slice(offset, offset + 2) });
+    const result = gate(catalog, collectionOf(rows.slice(0, 4)));
+    expect(codes(result)).toEqual([
+      "segment_split_installment_entries",
+      "segment_split_installment_unverified",
+    ]);
+    expect(result.conflicts[1]?.catalogValue).toEqual(
+      offset === 0 ? ["S7E3", "S7E4"] : ["S7E1", "S7E2"],
+    );
   });
 
   test("a non-linear whole-season mapping of the same collection is not held for the parts", () => {
     const result = gate(catalogOf({ episodes: sampleCatalog }), collectionOf(), [segment(true)]);
     expect(codes(result)).not.toContain("segment_split_installment_entries");
+  });
+
+  test("dated parts count as a whole season only after the finale has settled for 30 days", () => {
+    const catalog = catalogOf({ episodeCount: 12, episodes: sampleCatalog.slice(0, 12) });
+    const check = (checkedAt: string) =>
+      gate({ ...catalog, checkedAt }, collectionOf(), [segment(true)]);
+    expect(codes(check("2022-06-12T23:59:59Z"))).toContain("season_finale_unverified");
+    expect(check("2022-06-13T00:00:00Z").decision).toBe("pass");
+  });
+
+  test("conflicting titles on one entry cannot stand in for both parts of an installment", () => {
+    const catalog = catalogOf({ episodeCount: 12, episodes: sampleCatalog.slice(0, 12) });
+    const duplicate: [string, string, string] = [rows[0]![0], rows[1]![1], rows[0]![2]];
+    const info = collectionOf([rows[0]!, duplicate, ...rows.slice(2)]);
+    const checked = gate({ ...catalog, checkedAt: "2022-06-13T00:00:00Z" }, info, [segment(true)]);
+    expect(codes(checked)).toContain("season_finale_unverified");
   });
 
   test("one entry per installment mapped linearly still passes", () => {
@@ -3209,7 +3237,26 @@ describe("Evidence Gate Step 2: parts of one installment mapped linearly (#354)"
         .decision,
     ).toBe("pass");
     // Without episodes: a season counting exactly the platform's parts (豆瓣's 24 for 12 × 2).
-    expect(gate(catalogOf({ episodeCount: 24 }), collectionOf()).decision).toBe("pass");
+    for (const namespace of ["douban", "bangumi"] as const) {
+      const noList = { ...catalogOf({ episodeCount: 24 }), namespace };
+      const mapping = {
+        collection: collectionOf(),
+        segments: [{ ...segment(false), baseline: namespace }],
+      };
+      expect(evaluateEvidenceGate({ catalog: noList, ...mapping }).decision).toBe("pass");
+      expect(codes(gate(noList, collectionOf()))).toContain("segment_split_installment_unverified");
+      const partial = {
+        ...catalogOf({ episodeCount: 24, episodes: byTitle.slice(0, 1) }),
+        namespace,
+      };
+      expect(codes(evaluateEvidenceGate({ catalog: partial, ...mapping }))).toContain(
+        "segment_split_installment_unverified",
+      );
+    }
+    for (const episodes of [null, [], byTitle.slice(0, 1)]) {
+      const result = gate(catalogOf({ episodeCount: 24, episodes }), collectionOf());
+      expect(codes(result)).toEqual(["segment_split_installment_unverified"]);
+    }
   });
 
   test("case-numbered parts pass when the catalog titles name the same cases", () => {

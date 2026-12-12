@@ -6,6 +6,7 @@ import {
   bilibiliAdapter,
   createAdapterRegistry,
   createChangeRequestComment,
+  createEvidenceCheckJobHandler,
   createTier1Adapter,
   EVIDENCE_CHECK_JOB_TYPE,
   type ExternalHttpRequest,
@@ -1643,19 +1644,7 @@ describe("Conflict resolution 4-way matrix, timeouts, locks, and revision histor
     handles.push(testDb);
 
     const t0 = new Date("2026-11-27T10:00:00.000Z");
-    // Runs once, mid-check, on the next TMDB season fetch: after the covering association was read.
-    let onTmdb: (() => Promise<void>) | null = null;
-    const stub = createConflictTestStub();
-    const outbound = createFakeOutboundClient({
-      async fetchExternal(request) {
-        if (onTmdb && request.namespace === "tmdb" && request.url.includes("/season/")) {
-          const run = onTmdb;
-          onTmdb = null;
-          await run();
-        }
-        return stub(request);
-      },
-    });
+    const outbound = createFakeOutboundClient({ fetchExternal: createConflictTestStub() });
     const app = createApiApp({
       dbRead: testDb.readDb,
       dbWrite: testDb.writeDb,
@@ -1670,9 +1659,20 @@ describe("Conflict resolution 4-way matrix, timeouts, locks, and revision histor
     });
     const user = await setupUser(app, outbound, "closed-user@example.com");
     const emitted: JobQueueMessage[] = [];
+    const check = createEvidenceCheckJobHandler({ tmdbConfig: { accessToken: "test-tmdb-token" } });
+    let afterCheck: (() => Promise<void>) | null = null;
     const worker = createBackgroundWorker({
       db: testDb.writeDb,
       outbound,
+      handlers: {
+        async [EVIDENCE_CHECK_JOB_TYPE](context) {
+          const outcome = await check(context);
+          const run = afterCheck;
+          afterCheck = null;
+          await run?.();
+          return outcome;
+        },
+      },
       queue: {
         async send(message) {
           emitted.push(message);
@@ -1732,7 +1732,7 @@ describe("Conflict resolution 4-way matrix, timeouts, locks, and revision histor
 
     // The covering association changes during the check: the stale snapshot closes nothing, and
     // a fresh check decides on the association as it is now (open-ended, so identical: approved).
-    onTmdb = async () => {
+    afterCheck = async () => {
       await testDb.writeDb
         .updateTable("segments")
         .set({ episode_end: null })
@@ -1742,7 +1742,7 @@ describe("Conflict resolution 4-way matrix, timeouts, locks, and revision histor
         .execute();
     };
     const raced = await submit(1, null);
-    expect(onTmdb).toBeNull();
+    expect(afterCheck).toBeNull();
     expect(raced.status).toBe("pending_evidence");
     await worker.scheduled(createScheduledController(t0));
     await worker.queue(createQueueBatch(emitted.splice(0), t0).batch);

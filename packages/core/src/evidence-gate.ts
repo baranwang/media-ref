@@ -4,10 +4,11 @@ import type {
   Namespace,
   NormalizedSegment,
   SeasonSnapshot,
+  SegmentInput,
 } from "@media-ref/client";
 import type { CollectionInfo, FeatureEpisode } from "./adapters/types.ts";
 import { isPlatformNamespace } from "@media-ref/client";
-import { episodeInstallment } from "./adapters/variety.ts";
+import { episodeInstallment, hasSplitInstallments } from "./adapters/variety.ts";
 import { seasonCoverageConflict, subtitle, type SeasonEpisode } from "./season-coverage.ts";
 
 export type EvidenceGateDecision = "pass" | "needs_review";
@@ -423,6 +424,7 @@ export type Step2ConflictCode =
   | "partial_segment_outside_prefix"
   | "season_finale_unverified"
   | "target_episode_start_mismatch"
+  | "segment_split_installment_unverified"
   | "segment_split_installment_entries";
 
 export interface EvaluateEvidenceGateStep1Options {
@@ -1628,27 +1630,11 @@ function unmappedPositionsAreExtras(
   });
 }
 
-/**
- * A linear segment maps each platform entry to one catalog episode. iQIYI splits a broadcast
- * installment into parts (第1期(一)(二), 第1期上 / 下) that a catalog such as TMDB usually counts as
- * one episode, so 王牌对王牌 S7's 24 entries mapped linearly put 第1期(二) on TMDB's episode 2 (#354).
- * When two or more mapped entries belong to one installment, the mapping holds only if the catalog
- * lists those parts as episodes too: the catalog episodes they map to all name that installment,
- * share one air date, or each aired on its entry's date. Without the catalog's episodes, only a
- * season whose episode count equals the entries mapped into it shows the catalog counting the
- * parts (豆瓣's 24 for 12 cases × 上/下). Anything else needs a non-linear mapping of the season.
- * Non-linear segments map no entry to an episode and are left out. Step 2 checks new submissions
- * with it; the review-rules re-check applies it to associations confirmed before it (#359).
- */
-export function splitInstallmentConflict(
+function mappedInstallments(
   catalog: CatalogEvidence,
   collection: CollectionInfo,
-  allSegments: readonly Pick<
-    NormalizedSegment,
-    "season" | "episodeStart" | "episodeEnd" | "targetEpisodeStart" | "baseline" | "nonLinear"
-  >[],
-): EvidenceGateConflict | null {
-  if (!isPlatformNamespace(collection.namespace)) return null;
+  allSegments: readonly SegmentInput[],
+) {
   const segments = allSegments.filter((s) => !s.nonLinear);
   const seasonMap = new Map(catalog.seasons.map((s) => [s.season, s]));
   const byPosition = new Map(collection.featureEpisodes.map((ep) => [ep.index, ep]));
@@ -1660,12 +1646,15 @@ export function splitInstallmentConflict(
     const count = seasonMap.get(seg.season)?.episodeCount ?? 0;
     if (!Number.isInteger(count) || count <= 0) continue;
     const end = Math.min(seg.episodeEnd ?? count, count);
-    for (let episode = seg.episodeStart; episode <= end; episode += 1) {
-      const entry = byPosition.get(seg.targetEpisodeStart + episode - seg.episodeStart);
+    const start = seg.episodeStart ?? 1;
+    for (let episode = start; episode <= end; episode += 1) {
+      const entry = byPosition.get((seg.targetEpisodeStart ?? 1) + episode - start);
       if (!entry) break;
-      const mapped = mappedPerSeason.get(seg.season) ?? new Set<number>();
-      mapped.add(episode);
-      mappedPerSeason.set(seg.season, mapped);
+      if (seg.baseline === catalog.namespace) {
+        const mapped = mappedPerSeason.get(seg.season) ?? new Set<number>();
+        mapped.add(episode);
+        mappedPerSeason.set(seg.season, mapped);
+      }
       const number = episodeInstallment(entry)?.number;
       if (number === undefined) continue;
       const key = `${seg.baseline}:${seg.season}:${number}`;
@@ -1674,8 +1663,39 @@ export function splitInstallmentConflict(
       installments.set(key, bucket);
     }
   }
-  for (const { number, group } of installments.values()) {
-    if (group.length < 2) continue;
+  const splits = [...installments.values()].filter(({ group }) => group.length >= 2);
+  return { splits, mappedPerSeason, seasonMap };
+}
+
+export function mappedSplitSeasons(
+  catalog: CatalogEvidence,
+  collection: CollectionInfo,
+  segments: readonly SegmentInput[],
+): Set<number> {
+  if (
+    !isPlatformNamespace(collection.namespace) ||
+    !hasSplitInstallments(collection.featureEpisodes)
+  )
+    return new Set();
+  const { splits } = mappedInstallments(catalog, collection, segments);
+  return new Set(
+    splits.flatMap(({ group }) =>
+      group[0]!.baseline === catalog.namespace ? [group[0]!.season] : [],
+    ),
+  );
+}
+
+export function splitInstallmentConflicts(
+  catalog: CatalogEvidence,
+  collection: CollectionInfo,
+  segments: readonly SegmentInput[],
+): EvidenceGateConflict[] {
+  if (!isPlatformNamespace(collection.namespace)) return [];
+  const { splits, mappedPerSeason, seasonMap } = mappedInstallments(catalog, collection, segments);
+  let mismatch: EvidenceGateConflict | null = null;
+  let unverified: EvidenceGateConflict | null = null;
+  for (const { number, group } of splits) {
+    if (mismatch && unverified) break;
     const catalogEpisodes = group.map(({ season, episode, baseline }) =>
       baseline === catalog.namespace
         ? catalog.seasonEpisodes?.[season]?.find((ep) => ep.episode === episode)
@@ -1695,15 +1715,34 @@ export function splitInstallmentConflict(
         group.every(
           ({ entry }, i) => Boolean(entry.airDate) && entry.airDate === known[i]!.airDate,
         );
-    } else {
+    } else if (
+      group[0]!.baseline === catalog.namespace &&
+      catalog.namespace !== "tmdb" &&
+      !catalog.seasonEpisodes?.[group[0]!.season]?.length
+    ) {
       catalogListsParts = group.every(
         ({ season }) => mappedPerSeason.get(season)?.size === seasonMap.get(season)?.episodeCount,
       );
+    } else {
+      const missing = group.flatMap(({ season, episode }, index) =>
+        catalogEpisodes[index] ? [] : [`S${season}E${episode}`],
+      );
+      unverified ??= {
+        step: 2,
+        code: "segment_split_installment_unverified",
+        field: "segments",
+        message: `Missing catalog episodes ${missing.join(", ")} for the parts of installment ${number}`,
+        catalogValue: missing,
+        collectionValue: group.map(
+          ({ entry }) => entry.title || entry.longTitle || `#${entry.index}`,
+        ),
+      };
+      continue;
     }
-    if (catalogListsParts) continue;
+    if (catalogListsParts || mismatch) continue;
     const labels = group.map(({ entry }) => entry.title || entry.longTitle || `#${entry.index}`);
     const episodes = group.map(({ season, episode }) => `S${season}E${episode}`);
-    return {
+    mismatch = {
       step: 2,
       code: "segment_split_installment_entries",
       field: "segments",
@@ -1712,7 +1751,7 @@ export function splitInstallmentConflict(
       collectionValue: labels,
     };
   }
-  return null;
+  return [mismatch, unverified].filter((conflict) => conflict !== null);
 }
 
 export function evaluateEvidenceGateStep2(
@@ -1987,8 +2026,7 @@ export function evaluateEvidenceGateStep2(
     expectedTargetStart += maxSpan;
   }
 
-  const split = splitInstallmentConflict(context.catalog, context.collection, sortedSegments);
-  if (split) conflicts.push(split);
+  conflicts.push(...splitInstallmentConflicts(context.catalog, context.collection, sortedSegments));
 
   if (canVerifyTotals) {
     if (hasOpenEnded) {

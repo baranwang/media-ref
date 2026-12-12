@@ -378,6 +378,59 @@ describe("TmdbGateway", () => {
     ).resolves.toBeNull();
   });
 
+  test.each([
+    {
+      name: "one match repeated",
+      ids: [
+        { trakt: 7, tmdb: 42 },
+        { trakt: 7, tmdb: 42 },
+      ],
+      result: "show:7",
+      conflict: false,
+    },
+    { name: "missing TMDB", ids: [{ trakt: 7 }], result: null, conflict: false },
+    {
+      name: "two Trakt IDs",
+      ids: [
+        { trakt: 7, tmdb: 42 },
+        { trakt: 8, tmdb: 42 },
+      ],
+      result: null,
+      conflict: true,
+    },
+    {
+      name: "two TMDB IDs",
+      ids: [
+        { trakt: 7, tmdb: 41 },
+        { trakt: 7, tmdb: 42 },
+      ],
+      result: null,
+      conflict: true,
+    },
+  ])(
+    "Trakt enrichment accepts only unique explicit matches ($name)",
+    async ({ ids, result, conflict }) => {
+      const outbound = createFakeOutboundClient({
+        fetchExternal(request) {
+          return {
+            status: 200,
+            headers: { "content-type": "application/json" },
+            url: request.url,
+            body: JSON.stringify(ids.map((entry) => ({ type: "show", show: { ids: entry } }))),
+          };
+        },
+      });
+      const config = { traktClientId: "cid" };
+      await expect(lookupTraktId(outbound, config, "tv", "42")).resolves.toBe(result);
+      const strict = lookupTraktId(outbound, config, "tv", "42", undefined, true);
+      if (conflict) {
+        await expect(strict).rejects.toMatchObject({ code: "TRAKT_ID_CONFLICT" });
+      } else {
+        await expect(strict).resolves.toBe(result);
+      }
+    },
+  );
+
   test("search maps year parameter by media type and fetchIdentityDetails extracts aliases and credits", async () => {
     const requestedUrls: string[] = [];
     const outbound = createFakeOutboundClient({

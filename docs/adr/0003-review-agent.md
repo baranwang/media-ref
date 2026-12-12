@@ -71,8 +71,8 @@
   关联换了新修订、随合并挪到别的媒体、或分段被放置改写，会再复核一次），
   重新取合集，用审核 agent 同一个 `derivativeWorkSignal` 判定。不调模型。
   版本 3 加入证据门的 `segment_split_installment_entries`（同一期的几条分段被线性映射到目录的不同集，#354、#359），
-  直接调用证据门的 `splitInstallmentConflict`，例外相同；合集有分段时按取证任务的做法为线性段的季拉 TMDB 分集，
-  目录没有分集（豆瓣）就按集数判定。批准时证据门已报过这条冲突、审核 agent 仍放行的不再撤下。
+  直接调用证据门的 `splitInstallmentConflicts`，按[拆期取证规则](0005-episode-level-gate-signals.md)核对线性段。
+  只有资料缺失时不撤下。批准时证据门已报过这条错位冲突、审核 agent 仍放行的不再撤下。
 - **命中就撤下，拿不准就不动。** 命中时写一条 `delisted` 修订，理由是 `delisted_by_review_rules_recheck` 加规则码和证据；
   不写 `platform_checks`，探索仍可再找正片。取不到合集或 TMDB 分集时长按任务退避重试，用完次数一周后再排；合集已下架留给失效复查；
   TMDB 没列时长时时长规则不判定。锁定的关联不复核（ADR 0004 §3）。

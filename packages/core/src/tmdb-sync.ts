@@ -867,8 +867,14 @@ async function syncSingleMediaType(
       const txResult = await db.transaction().execute(async (trx) => {
         const currentMedia = await trx
           .selectFrom("media")
-          .select(["id", "title", "seasons", "merged_into_media_id"])
-          .where("id", "=", item.mediaId)
+          .innerJoin("associations as tmdb", "tmdb.media_id", "media.id")
+          .select(["media.id", "media.title", "media.seasons", "media.merged_into_media_id"])
+          .where("media.id", "=", item.mediaId)
+          .where("tmdb.is_external_id", "=", true)
+          .where("tmdb.namespace", "=", "tmdb")
+          .where("tmdb.native_id", "=", item.tmdbNativeId)
+          .where("tmdb.status", "=", "confirmed")
+          .where("tmdb.needs_review", "=", false)
           .forUpdate()
           .executeTakeFirst();
 
@@ -937,13 +943,15 @@ async function syncSingleMediaType(
           const claimedByOther = await trx
             .selectFrom("associations")
             .where("is_external_id", "=", true)
-            .select(["id", "media_id"])
+            .select(["id", "media_id", "status", "needs_review"])
             .where("namespace", "=", ext.namespace)
             .where("native_id", "=", ext.nativeId)
             .where("media_id", "!=", currentMedia.id)
+            .forShare()
             .executeTakeFirst();
 
           if (claimedByOther) {
+            if (claimedByOther.status !== "confirmed" || claimedByOther.needs_review) continue;
             const canonicalOtherId = await resolveCanonicalMediaIdInTx(
               trx,
               claimedByOther.media_id,
@@ -1713,6 +1721,9 @@ async function recordExternalIdConflictAlertInTx(
     .where("status", "=", "open")
     .where((eb) => eb(eb.ref("details", "->>").key("namespace"), "=", input.namespace))
     .where((eb) => eb(eb.ref("details", "->>").key("nativeId"), "=", input.nativeId))
+    .where((eb) => eb(eb.ref("details", "->>").key("otherMediaId"), "=", input.otherMediaId))
+    .where((eb) => eb(eb.ref("details", "->>").key("source"), "=", "tmdb_sync"))
+    .where(sql<boolean>`coalesce(details ->> 'claimantMediaId', media_id::text) = ${input.mediaId}`)
     .executeTakeFirst();
 
   if (existing) {
@@ -1729,6 +1740,7 @@ async function recordExternalIdConflictAlertInTx(
       details: JSON.stringify({
         namespace: input.namespace,
         nativeId: input.nativeId,
+        claimantMediaId: input.mediaId,
         otherMediaId: input.otherMediaId,
         autoMergeBlockedReason: input.blockReason,
         autoMergeCheckedAt: input.now.toISOString(),
@@ -3263,7 +3275,11 @@ export async function mergeMediaInTx(
 
   await trx
     .updateTable("review_alerts")
-    .set({ media_id: canonicalTarget.id })
+    .set({
+      media_id: canonicalTarget.id,
+      details: sql<JsonObject>`case when alert_type = ${REVIEW_ALERT_TYPES.AGENT_EXTERNAL_ID_CONFLICT}
+        then jsonb_build_object('claimantMediaId', media_id) || details else details end`,
+    })
     .where("media_id", "=", source.id)
     .where("status", "=", "open")
     .execute();

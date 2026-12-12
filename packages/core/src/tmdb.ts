@@ -45,6 +45,7 @@ export interface TmdbIdentityDetails extends TmdbMediaFetchResult {
 
 export interface TmdbFetchMediaOptions {
   throwOnNotFound?: boolean;
+  throwOnTraktConflict?: boolean;
   signal?: AbortSignal;
 }
 
@@ -77,6 +78,7 @@ export interface CatalogSearchHit {
 }
 
 export interface TmdbGateway {
+  canLookupTrakt?: boolean;
   fetchMediaSnapshotAndExternalIds(
     tmdbType: MediaType,
     tmdbId: string,
@@ -133,6 +135,7 @@ export interface TmdbGateway {
 export type TmdbGatewayErrorCode =
   | "TMDB_NOT_FOUND"
   | "TMDB_UPSTREAM_ERROR"
+  | "TRAKT_ID_CONFLICT"
   | "TMDB_INVALID_RESPONSE";
 
 export class TmdbGatewayError extends Error {
@@ -450,6 +453,7 @@ export async function lookupTraktId(
   tmdbType: MediaType,
   tmdbId: string,
   signal?: AbortSignal,
+  throwOnConflict = false,
 ): Promise<string | null> {
   const traktType = tmdbType === "movie" ? "movie" : "show";
   const baseUrl = trimTrailingSlash(config.traktApiBaseUrl ?? DEFAULT_TRAKT_API_BASE_URL);
@@ -473,7 +477,8 @@ export async function lookupTraktId(
     if (!Array.isArray(parsed)) {
       return null;
     }
-    let fallbackTraktId: string | null = null;
+    let exactId: string | null = null;
+    const otherTmdbIds = new Set<string>();
     for (const item of parsed) {
       if (!item || typeof item !== "object") {
         continue;
@@ -489,14 +494,22 @@ export async function lookupTraktId(
       }
       const returnedTmdbId = parsePositiveIdString(ids?.tmdb);
       if (returnedTmdbId === tmdbId) {
-        return `${traktType}:${traktId}`;
-      }
-      if (returnedTmdbId === null && fallbackTraktId === null) {
-        fallbackTraktId = `${traktType}:${traktId}`;
+        const nativeId = `${traktType}:${traktId}`;
+        if (exactId && exactId !== nativeId) {
+          throw new TmdbGatewayError("TRAKT_ID_CONFLICT", "Multiple Trakt IDs for one TMDB ID");
+        }
+        exactId = nativeId;
+      } else if (returnedTmdbId !== null) {
+        otherTmdbIds.add(`${traktType}:${traktId}`);
       }
     }
-    return fallbackTraktId;
-  } catch {
+    if (exactId ? otherTmdbIds.has(exactId) : otherTmdbIds.size > 0) {
+      throw new TmdbGatewayError("TRAKT_ID_CONFLICT", "Trakt returned a different TMDB ID");
+    }
+    return exactId;
+  } catch (error) {
+    if (throwOnConflict && error instanceof TmdbGatewayError && error.code === "TRAKT_ID_CONFLICT")
+      throw error;
     return null;
   }
 }
@@ -695,7 +708,14 @@ export function createTmdbGateway(
     const shouldSyncTrakt = extracted.trakt === null && isTraktSyncEnabled(config);
 
     const trakt = shouldSyncTrakt
-      ? await lookupTraktId(outbound, config, tmdbType, tmdbId, options?.signal)
+      ? await lookupTraktId(
+          outbound,
+          config,
+          tmdbType,
+          tmdbId,
+          options?.signal,
+          options?.throwOnTraktConflict,
+        )
       : extracted.trakt;
 
     const runtimeMinutes =
@@ -727,6 +747,7 @@ export function createTmdbGateway(
   };
 
   return {
+    canLookupTrakt: isTraktSyncEnabled(config),
     async search(query, options = {}) {
       const kind = options.type ?? "multi";
       const params: Record<string, string> = { query, language };
@@ -862,7 +883,7 @@ export function createTmdbGateway(
         tmdbType,
         tmdbId,
         "external_ids,alternative_titles,translations,credits",
-        { signal },
+        { signal, throwOnTraktConflict: true },
       );
       if (!fetched) {
         return null;

@@ -23,12 +23,11 @@ import {
   formatExternalKey,
   isPlatformNamespace,
   normalizeSegments,
-  type MediaType,
   type Namespace,
   type SegmentInput,
 } from "@media-ref/client";
 import type { Database, Db } from "@media-ref/db";
-import { sql, type Transaction } from "kysely";
+import { sql, type Selectable, type Transaction } from "kysely";
 import { fetchBangumiSubjectMetadata } from "./adapters/bangumi.ts";
 import { fetchDoubanFrodo } from "./adapters/douban-api.ts";
 import {
@@ -41,12 +40,12 @@ import {
   type Tier2Adapter,
   type Tier3Adapter,
 } from "./adapters/index.ts";
+import { lastAiredEpisode, seasonCoverageConflict } from "./season-coverage.ts";
 import {
-  lastAiredEpisode,
-  seasonCoverageConflict,
-  seasonCoverageScopes,
-  type SeasonEpisode,
-} from "./season-coverage.ts";
+  checkWholeSeasonAlternative,
+  createEpisodeEvidence,
+  EpisodeFetchError,
+} from "./episode-evidence.ts";
 import {
   discoverCandidates,
   lookupDoubanSeasonSubject,
@@ -90,7 +89,12 @@ import {
   tmdbSeasonStructure,
 } from "./duplicate-merge-policy.ts";
 import { ANNUAL_PART_SUFFIX } from "./annual-part.ts";
-import { parseCatalogTargetKey } from "./catalog-gateway.ts";
+import {
+  comparableExternalId,
+  IDENTITY_NAMESPACES,
+  recordExplorationConflict,
+  type TmdbIdentityId,
+} from "./external-id-conflict.ts";
 import { loadCatalogEvidenceForMedia } from "./invalidation.ts";
 import { listLeadsForTarget, type Lead } from "./leads.ts";
 import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
@@ -152,6 +156,7 @@ const MAX_PREVIOUS_SUBMISSIONS = 5;
  */
 const RETRYABLE_REJECTIONS: readonly string[] = [
   "season_finale_unverified",
+  "segment_split_installment_unverified",
   "evidence_unavailable",
   "catalog_not_found",
   "concurrent_association_write",
@@ -473,15 +478,19 @@ async function resolveAgentVariantSubmission(
 
 type CollectionAdapter = Tier2Adapter | Tier3Adapter;
 
-interface FetchedCandidate {
+interface Candidate {
   info: CollectionInfo;
   sources: string[];
-  /** Segments a review agent correction gave for this collection (its lead). */
-  suggestedSegments?: SegmentInput[];
-  /** The corrected request's variant (e.g. a dub), resubmitted with those segments. */
-  suggestedVariantDescription?: string | null;
+  lead?: { segments: SegmentInput[]; variantDescription: string | null };
   /** Why an earlier submission of this collection was rejected (`previous_submission`). */
   previouslyRejectedFor?: string;
+}
+
+interface FetchedCandidate extends Candidate {
+  defaultPasses: boolean;
+  openPasses: boolean;
+  suggestedSegments?: SegmentInput[];
+  suggestedPasses: boolean;
 }
 
 function toDiscoveryInput(
@@ -764,7 +773,7 @@ function lostSeasons(
   return [...new Set(lost.map((s) => s.season))];
 }
 
-function summarizeCandidate(run: JobRun, target: OpenTarget, candidate: FetchedCandidate) {
+function summarizeCandidate(target: OpenTarget, candidate: FetchedCandidate) {
   const { info, suggestedSegments } = candidate;
   const mappedTo = target.mappedSeasons.get(info.canonicalId);
   return {
@@ -779,7 +788,7 @@ function summarizeCandidate(run: JobRun, target: OpenTarget, candidate: FetchedC
     ...(candidate.previouslyRejectedFor
       ? { previouslyRejectedFor: candidate.previouslyRejectedFor }
       : {}),
-    passesAutomaticCheckWithDefaultMapping: run.passesGate(info, run.baseSegments),
+    passesAutomaticCheckWithDefaultMapping: candidate.defaultPasses,
     ...(suggestedSegments
       ? {
           suggestedMapping: {
@@ -790,8 +799,8 @@ function summarizeCandidate(run: JobRun, target: OpenTarget, candidate: FetchedC
               targetEpisodeStart: s.targetEpisodeStart,
               ...(s.nonLinear ? { nonLinear: true } : {}),
             })),
-            passesAutomaticCheck: run.passesGate(info, suggestedSegments),
-            variantDescription: candidate.suggestedVariantDescription ?? null,
+            passesAutomaticCheck: candidate.suggestedPasses,
+            variantDescription: candidate.lead?.variantDescription ?? null,
           },
         }
       : {}),
@@ -824,9 +833,9 @@ function buildAgentSystemPrompt(namespaces: readonly Namespace[]): string {
     "6. passesAutomaticCheckWithDefaultMapping is a hint from a deterministic check, not a decision.",
     "   alreadyMappedToSeasons lists seasons of this media the collection already holds, with their platform positions:",
     "   it is not this season's unless it really holds both; then map this season onto positions those seasons do not use.",
-    "   suggestedMapping comes from a review that rejected an earlier submission of that collection: submit its segments unless the evidence says otherwise.",
+    "   suggestedMapping gives a review correction or a verified whole-season mapping for split installments. Use its segments unless the evidence says otherwise.",
     "7. mark_not_found only after you looked: the platform may simply not carry it, which is common.",
-    "   It needs rejectedCandidates for every fetched collection that fits the requested season (passesAutomaticCheckWithDefaultMapping, or a matching open-ended collection while airing), naming what makes it another work: still reject a recut, a short version, a dub, another season presented as this one, or animation for live action.",
+    "   Include rejectedCandidates for each collection that passes with the default mapping, a suggested mapping or an open end while airing. Explain the mismatch, such as another season, a recut or animation for live action.",
     "8. Steps and tokens are limited; stop searching a namespace once the evidence is clear.",
   ].join("\n");
 }
@@ -869,16 +878,18 @@ const REJECTION_MISMATCHES: readonly string[] = [
   "media_type",
 ];
 
-/** Fetched collections the gate accepts as the requested season, by the default or open mapping. */
 function fittingCandidates(run: JobRun, target: OpenTarget): string[] {
   return [...target.fetched.values()]
-    .filter(({ info }) =>
-      [run.baseSegments, run.openSegments].some(
-        (segments) =>
-          segments !== null &&
-          lostSeasons(target, run.ctx.media, info.canonicalId, segments).length === 0 &&
-          run.passesGate(info, segments),
-      ),
+    .filter(
+      ({ info, defaultPasses, openPasses, suggestedSegments, suggestedPasses }) =>
+        (suggestedPasses &&
+          suggestedSegments &&
+          !lostSeasons(target, run.ctx.media, info.canonicalId, suggestedSegments).length) ||
+        (defaultPasses &&
+          !lostSeasons(target, run.ctx.media, info.canonicalId, run.baseSegments).length) ||
+        (openPasses &&
+          run.openSegments &&
+          !lostSeasons(target, run.ctx.media, info.canonicalId, run.openSegments).length),
     )
     .map(({ info }) => info.canonicalId);
 }
@@ -1036,9 +1047,13 @@ interface JobRun {
     info: CollectionInfo,
     segments: readonly SegmentInput[],
   ): Promise<ReturnType<typeof seasonCoverageConflict>>;
-  passesGate(info: CollectionInfo, segments: readonly SegmentInput[]): boolean;
+  loadSeason: ReturnType<typeof createEpisodeEvidence>["loadSeason"];
+  assess(candidate: Candidate): Promise<FetchedCandidate>;
   /** The gate's conflicts on a mapping, as the evidence check will find them. */
-  gateConflicts(info: CollectionInfo, segments: readonly SegmentInput[]): EvidenceGateConflict[];
+  gateConflicts(
+    info: CollectionInfo,
+    segments: readonly SegmentInput[],
+  ): Promise<readonly EvidenceGateConflict[]>;
   segmentMisfit(info: CollectionInfo, segments: readonly SegmentInput[]): string | null;
   baseSegments: SegmentInput[];
   /** The requested season mapped open-ended while its airing state is unknown, else null. */
@@ -1080,8 +1095,8 @@ async function loadSeasonImdbId(
 async function loadAiringSeason(
   ctx: ExplorationExecutionContext,
   catalog: CatalogEvidence,
-  budget: SessionBudget,
-): Promise<(AiringSeason & { episodes: readonly SeasonEpisode[] }) | null> {
+  loadSeason: JobRun["loadSeason"],
+): Promise<AiringSeason | null> {
   const tmdbTvId = catalog.namespace === "tmdb" && catalog.canonicalId.match(/^tv:(\d+)$/)?.[1];
   const season = Math.max(0, ...catalog.seasons.map((s) => s.season));
   if (ctx.media.type === "movie" || season < 1 || (ctx.season !== null && ctx.season !== season))
@@ -1090,21 +1105,12 @@ async function loadAiringSeason(
   // keeps the finished-season rules.
   const airYear = catalog.seasons.find((s) => s.season === season)?.airYear ?? null;
   const unknown =
-    airYear === null || airYear >= ctx.now.getUTCFullYear() - 1
-      ? { season, aired: null, episodes: [] }
-      : null;
+    airYear === null || airYear >= ctx.now.getUTCFullYear() - 1 ? { season, aired: null } : null;
   if (!tmdbTvId) return unknown;
   try {
-    const episodes =
-      catalog.seasonEpisodes?.[season] ??
-      (await raceWithAbortSignal(
-        ctx.tmdbGateway.fetchSeasonEpisodes(tmdbTvId, season, budget.signal),
-        budget.signal,
-        BUDGET_EXCEEDED,
-      )) ??
-      [];
+    const episodes = (await loadSeason(season)) ?? [];
     const aired = lastAiredEpisode(episodes, ctx.now);
-    if (aired !== null) return { season, aired, episodes };
+    if (aired !== null) return { season, aired };
     // null with a dated past broadcast is a finished season; with none, TMDB cannot tell.
     const today = ctx.now.toISOString().slice(0, 10);
     return episodes.some((ep) => ep.airDate !== null && ep.airDate < today) ? null : unknown;
@@ -1113,21 +1119,24 @@ async function loadAiringSeason(
   }
 }
 
-function createJobRun(
+async function createJobRun(
   ctx: ExplorationExecutionContext,
   catalog: CatalogEvidence,
   budget: SessionBudget,
-  airing: (AiringSeason & { episodes: readonly SeasonEpisode[] }) | null,
-): JobRun {
-  const seasonEpisodes: Record<number, readonly SeasonEpisode[]> = { ...catalog.seasonEpisodes };
-  if (airing && airing.aired !== null) seasonEpisodes[airing.season] = airing.episodes;
-  const evidence = { ...catalog, seasonEpisodes, checkedAt: ctx.now.toISOString() };
-  // As the evidence job marks it: only an empty collection needs the not-yet-premiered allowance.
-  const gateEvidence = (info: CollectionInfo) =>
-    airing?.aired === 0 && info.featureEpisodeCount === 0
-      ? { ...evidence, unairedSeasons: [airing.season] }
-      : evidence;
-  const tmdbTvId = catalog.canonicalId.match(/^tv:(\d+)$/)?.[1];
+): Promise<JobRun> {
+  const episodes = createEpisodeEvidence(
+    {
+      fetchSeasonEpisodes: (tvId, season) =>
+        raceWithAbortSignal(
+          ctx.tmdbGateway.fetchSeasonEpisodes(tvId, season, budget.signal),
+          budget.signal,
+          BUDGET_EXCEEDED,
+        ),
+    },
+    catalog,
+    ctx.now,
+  );
+  const airing = await loadAiringSeason(ctx, catalog, episodes.loadSeason);
   const segmentMisfit = (info: CollectionInfo, segments: readonly SegmentInput[]) =>
     checkSegmentsFitCollection(
       segments,
@@ -1141,47 +1150,50 @@ function createJobRun(
             (info.featureEpisodes.length > 0 ? info.featureEpisodes.length : null)),
     );
   const baseSegments = defaultSegments(ctx.media, ctx.season, airing);
+  const openSegments =
+    airing?.aired === null
+      ? defaultSegments(ctx.media, ctx.season, { season: airing.season, aired: 0 })
+      : null;
+  const check = async (info: CollectionInfo, segments: readonly SegmentInput[]) =>
+    evaluateEvidenceGate({
+      catalog: await episodes.forCollection(info, segments),
+      collection: info,
+      segments: normalizeSegments(segments),
+    });
+  const passes = async (info: CollectionInfo, segments: SegmentInput[]) =>
+    !segmentMisfit(info, segments) && (await check(info, segments)).decision === "pass";
   return {
     ctx,
     budget,
     segmentMisfit,
-    async checkCoverage(info, segments) {
-      // Other catalogs provide their live episode list in the change request's evidence job.
-      if (catalog.namespace !== "tmdb") return null;
-      for (const { season } of seasonCoverageScopes(catalog, info.namespace, segments)) {
-        if (tmdbTvId && !seasonEpisodes[season]) {
-          seasonEpisodes[season] =
-            (await raceWithAbortSignal(
-              ctx.tmdbGateway.fetchSeasonEpisodes(tmdbTvId, season, budget.signal),
-              budget.signal,
-              BUDGET_EXCEEDED,
-            )) ?? [];
-        }
-      }
-      return seasonCoverageConflict(evidence, info, segments);
+    loadSeason: episodes.loadSeason,
+    async assess(candidate) {
+      const { info, lead } = candidate;
+      const checked = checkWholeSeasonAlternative({
+        catalog: await episodes.forCollection(info, baseSegments),
+        collection: info,
+        segments: normalizeSegments(baseSegments),
+      });
+      const alternate = checked.rechecked?.decision === "pass" ? checked.segments : undefined;
+      return {
+        ...candidate,
+        suggestedSegments: lead?.segments ?? alternate,
+        defaultPasses:
+          !alternate && checked.gate.decision === "pass" && !segmentMisfit(info, baseSegments),
+        openPasses: openSegments !== null && (await passes(info, openSegments)),
+        suggestedPasses: lead
+          ? await passes(info, lead.segments)
+          : alternate !== undefined && !segmentMisfit(info, alternate),
+      };
     },
-    // The whole gate, not Step 1 alone: Step 1 accepts the year and episode count of any season,
-    // so another season's collection (same count, its own year) would pass as this season.
-    passesGate: (info, segments) =>
-      segmentMisfit(info, segments) === null &&
-      evaluateEvidenceGate({
-        catalog: gateEvidence(info),
-        collection: info,
-        segments: normalizeSegments(segments),
-      }).decision === "pass",
-    gateConflicts: (info, segments) => [
-      ...evaluateEvidenceGate({
-        catalog: gateEvidence(info),
-        collection: info,
-        segments: normalizeSegments(segments),
-      }).conflicts,
-    ],
+    async checkCoverage(info, segments) {
+      if (catalog.namespace !== "tmdb") return null;
+      return seasonCoverageConflict(await episodes.forCollection(info, segments), info, segments);
+    },
+    gateConflicts: async (info, segments) => (await check(info, segments)).conflicts,
     baseSegments,
-    openSegments:
-      airing?.aired === null
-        ? defaultSegments(ctx.media, ctx.season, { season: airing.season, aired: 0 })
-        : null,
-    airing: airing && { season: airing.season, aired: airing.aired },
+    openSegments,
+    airing,
   };
 }
 
@@ -1475,10 +1487,7 @@ async function prepareTarget(
 
   // Candidate IDs: discovery plus client leads (untrusted, but they still go through fetch).
   const sourcesById = new Map(candidates.sourcesById);
-  const suggestedById = new Map<
-    string,
-    { segments: SegmentInput[]; variantDescription: string | null }
-  >();
+  const suggestedById = new Map<string, NonNullable<Candidate["lead"]>>();
   const leads = await loadLeadsContext(ctx.db, ctx.media, namespace, ctx.season);
   for (const lead of leads) {
     try {
@@ -1524,25 +1533,26 @@ async function prepareTarget(
     try {
       const evidence = await adapter.fetchCollection(id, budget.outbound);
       if (evidence.status === "found") {
-        const suggested = suggestedById.get(id);
         const rejectedFor = previouslyRejectedFor.get(id);
-        target.fetched.set(evidence.info.canonicalId, {
-          info: evidence.info,
-          sources,
-          ...(rejectedFor ? { previouslyRejectedFor: rejectedFor } : {}),
-          ...(suggested
-            ? {
-                suggestedSegments: suggested.segments,
-                suggestedVariantDescription: suggested.variantDescription,
-              }
-            : {}),
-        });
+        target.fetched.set(
+          evidence.info.canonicalId,
+          await run.assess({
+            info: evidence.info,
+            sources,
+            ...(rejectedFor ? { previouslyRejectedFor: rejectedFor } : {}),
+            lead: suggestedById.get(id),
+          }),
+        );
       } else if (evidence.status === "transient_error") {
         target.transient = new PlatformTransient(evidence.reason, evidence.retryAfterMs);
       }
     } catch (error) {
       if (budget.expired()) {
         return { outcome: transientOutcome(run, target, BUDGET_EXCEEDED) };
+      }
+      if (error instanceof EpisodeFetchError) {
+        target.transient = new PlatformTransient(error.message);
+        continue;
       }
       if (error instanceof AdapterTransientError) {
         target.transient = new PlatformTransient(error.reason, error.retryAfterMs);
@@ -1558,21 +1568,9 @@ async function prepareTarget(
   const passing: FetchedCandidate[] = [];
   for (const candidate of target.fetched.values()) {
     const segments = mapping(candidate);
-    if (
-      lostSeasons(target, ctx.media, candidate.info.canonicalId, segments).length ||
-      run.segmentMisfit(candidate.info, segments)
-    )
-      continue;
-    try {
-      if (candidate.suggestedSegments && (await run.checkCoverage(candidate.info, segments)))
-        continue;
-    } catch (error) {
-      target.transient = new PlatformTransient(
-        error instanceof Error ? error.message : "catalog_unavailable",
-      );
-      continue;
-    }
-    if (run.passesGate(candidate.info, segments)) passing.push(candidate);
+    if (lostSeasons(target, ctx.media, candidate.info.canonicalId, segments).length) continue;
+    if (candidate.suggestedSegments ? candidate.suggestedPasses : candidate.defaultPasses)
+      passing.push(candidate);
   }
   // Several passing (e.g. two albums of one show): the one Douban lists for this media wins.
   const fromDouban = passing.filter((c) => c.sources.includes("douban"));
@@ -1583,7 +1581,7 @@ async function prepareTarget(
       target,
       chosen.info,
       mapping(chosen),
-      chosen.suggestedVariantDescription ?? undefined,
+      chosen.lead?.variantDescription ?? undefined,
     );
     if ("status" in result) {
       return { outcome: result };
@@ -1627,23 +1625,32 @@ async function runAgentSession(
             .find((e) => e.namespace === "tmdb")
             ?.nativeId.match(/^tv:(\d+)$/)?.[1] ?? null)
         : null,
-    register: (info, source) => {
+    loadSeason: run.loadSeason,
+    register: async (info, source) => {
       const target = byNamespace.get(info.namespace);
-      if (target) {
-        const known = target.fetched.get(info.canonicalId);
-        target.fetched.set(info.canonicalId, {
+      if (!target) return { passesAutomaticCheckWithDefaultMapping: false };
+      const known = target.fetched.get(info.canonicalId);
+      try {
+        const candidate = await run.assess({
           ...known,
           info,
           sources: known?.sources.includes(source)
             ? known.sources
             : [...(known?.sources ?? []), source],
         });
+        target.fetched.set(info.canonicalId, candidate);
+        const { suggestedMapping } = summarizeCandidate(target, candidate);
+        return {
+          passesAutomaticCheckWithDefaultMapping:
+            candidate.defaultPasses &&
+            lostSeasons(target, run.ctx.media, info.canonicalId, run.baseSegments).length === 0,
+          ...(suggestedMapping ? { suggestedMapping } : {}),
+        };
+      } catch (error) {
+        if (!(error instanceof EpisodeFetchError)) throw error;
+        target.transient = new PlatformTransient(error.message);
+        throw new AdapterTransientError(info.namespace, error.message);
       }
-      return (
-        (!target ||
-          lostSeasons(target, run.ctx.media, info.canonicalId, run.baseSegments).length === 0) &&
-        run.passesGate(info, run.baseSegments)
-      );
     },
     noteTransient: (namespace, reason) => {
       const target = byNamespace.get(namespace);
@@ -1733,7 +1740,7 @@ async function runAgentSession(
         run.airing,
         targets.map((t) => ({
           namespace: t.namespace,
-          candidates: [...t.fetched.values()].map((c) => summarizeCandidate(run, t, c)),
+          candidates: [...t.fetched.values()].map((c) => summarizeCandidate(t, c)),
         })),
       ),
     },
@@ -1834,13 +1841,20 @@ async function runAgentSession(
     // The gate runs here first, as the evidence check will: a conflict no review may
     // approve over is refused outright, and the others come back once so the model can fix the
     // segments; resubmitted unchanged, the request goes to the review agent with them.
-    const conflicts = run.gateConflicts(candidate.info, segments);
+    let conflicts;
+    try {
+      conflicts = await run.gateConflicts(candidate.info, segments);
+    } catch (error) {
+      if (!(error instanceof EpisodeFetchError)) throw error;
+      target.transient = new PlatformTransient(error.message);
+      return { ok: false, error: "UPSTREAM_UNAVAILABLE", message: error.message };
+    }
     // A type mismatch can still be explained by runtimes the evidence check loads and this catalog
     // lacks (a three-film collection of 我们的父辈): it comes back once like the others instead.
     const blocking = conflicts.filter(
       (c) => NON_OVERRIDABLE_CONFLICT_CODES.has(c.code) && c.code !== "media_type_mismatch",
     );
-    const describe = (list: EvidenceGateConflict[]) =>
+    const describe = (list: readonly EvidenceGateConflict[]) =>
       list.map((c) => ({ code: c.code, message: c.message }));
     if (blocking.length > 0) {
       return {
@@ -1925,7 +1939,6 @@ async function runAgentSession(
   }
 }
 
-type TmdbIdentityId = "imdb" | "tvdb" | "trakt";
 type TmdbIdentityMatch = { matchedBy: TmdbIdentityId | "title" } | { reason: string };
 type TmdbFindResults = Partial<
   Record<TmdbIdentityId, { hits: readonly ParsedTmdbNativeId[]; count: number }>
@@ -1933,6 +1946,7 @@ type TmdbFindResults = Partial<
 
 interface TmdbLookupSourceContext {
   externalIds: Record<TmdbIdentityId, string | null>;
+  storedIds: ReadonlyMap<Namespace, string>;
   year: number | null;
   aliases: string[];
   directors: string[];
@@ -2025,23 +2039,6 @@ async function loadDoubanSubjectSummary(
   }
 }
 
-function comparableExternalId(
-  ns: TmdbIdentityId | "tmdb",
-  raw: string | null,
-  type: MediaType,
-): string | null {
-  if (!raw) return null;
-  const id = raw.trim().toLowerCase();
-  if (ns === "tvdb") {
-    const ref = parseCatalogTargetKey(`tvdb:${id}`);
-    if (ref?.namespace === "tvdb" && (!ref.mediaTypeHint || ref.mediaTypeHint === type))
-      return ref.tvdbId;
-  }
-  if (ns === "trakt" && /^[1-9]\d*$/.test(id))
-    return `${type === "movie" ? "movie" : "show"}:${id}`;
-  return id;
-}
-
 async function loadTmdbLookupSourceContext(
   ctx: ExplorationExecutionContext,
   externalIds: ReadonlyMap<Namespace, string>,
@@ -2105,6 +2102,7 @@ async function loadTmdbLookupSourceContext(
 
   return {
     externalIds: { imdb: imdbId, tvdb: tvdbId, trakt: traktId },
+    storedIds: externalIds,
     year: sourceYear,
     aliases: [...new Set(aliases.filter((a) => a.trim().length > 0))],
     directors: [...new Set(directors)],
@@ -2267,7 +2265,7 @@ function evaluateTmdbIdentityMatch(
   if (candidate.type !== media.type) return { reason: "type_mismatch" };
 
   let sharedId: TmdbIdentityId | undefined;
-  for (const ns of ["imdb", "tvdb", "trakt"] as const) {
+  for (const ns of IDENTITY_NAMESPACES) {
     const expected = source.externalIds[ns];
     const actual = comparableExternalId(ns, candidate.externalIds[ns], media.type);
     const found = finds[ns];
@@ -2352,35 +2350,50 @@ function buildTmdbSearchQueries(
 }
 
 type TmdbExplorationStepResult = PlatformExplorationOutcome & { mergedIntoMediaId?: string };
+type ExternalIdClaim = Pick<
+  Selectable<Database["associations"]>,
+  "native_id" | "status" | "needs_review"
+>;
+
+function isConfirmedId(row: ExternalIdClaim) {
+  return row.status === "confirmed" && !row.needs_review;
+}
+
+function existingTmdbOutcome(row: ExternalIdClaim): TmdbExplorationStepResult {
+  return isConfirmedId(row)
+    ? { namespace: "tmdb", status: "submitted", nativeId: row.native_id, directWrite: true }
+    : { namespace: "tmdb", status: "not_found", reason: "external_id_conflict" };
+}
 
 async function redirectedTmdbOutcome(db: Db, mediaId: string): Promise<TmdbExplorationStepResult> {
   const targetTmdb = await db
     .selectFrom("associations")
     .where("is_external_id", "=", true)
-    .select("native_id")
+    .select(["native_id", "status", "needs_review"])
     .where("media_id", "=", mediaId)
     .where("namespace", "=", "tmdb")
     .where("status", "!=", "delisted")
     .executeTakeFirst();
+  if (targetTmdb) return { ...existingTmdbOutcome(targetTmdb), mergedIntoMediaId: mediaId };
   return {
     namespace: "tmdb",
     mergedIntoMediaId: mediaId,
-    ...(targetTmdb
-      ? { status: "submitted", nativeId: targetTmdb.native_id, directWrite: true }
-      : { status: "transient_error", reason: "merged_target_missing_tmdb" }),
+    status: "transient_error",
+    reason: "merged_target_missing_tmdb",
   };
 }
 
 async function writeTmdbExternalIdsInTx(
   ctx: ExplorationExecutionContext,
   entry: TmdbIdentityDetails,
-  sourceIds: TmdbLookupSourceContext["externalIds"],
-  matchedBy: Record<string, string>,
+  source: TmdbLookupSourceContext,
+  basis: TmdbIdentityId | "title",
   budget?: SessionBudget,
   /** The entry's verified episode range in one season of `entry` (#241). */
   entryRange: { season: number; firstEpisode: number } | null = null,
 ): Promise<TmdbExplorationStepResult> {
   const namespace = "tmdb";
+  const sourceIds = source.externalIds;
   const catalogEntryPlacement = entryRange ? { mediaId: ctx.media.id, ...entryRange } : null;
   const submitted = {
     namespace,
@@ -2401,7 +2414,7 @@ async function writeTmdbExternalIdsInTx(
       .selectFrom("associations")
       .where("is_external_id", "=", true)
       .where("namespace", "in", namespaces)
-      .select(["id", "namespace", "media_id", "native_id", "locked"])
+      .select(["id", "namespace", "media_id", "native_id", "locked", "status", "needs_review"])
       .$narrowType<{ namespace: (typeof namespaces)[number] }>();
     const claims = authorities.where((eb) =>
       eb.or(
@@ -2442,10 +2455,22 @@ async function writeTmdbExternalIdsInTx(
       .orderBy("id")
       .forUpdate()
       .execute();
+    const originalId = basis !== "title" && source.storedIds.get(basis);
+    if (
+      originalId &&
+      !liveIds.some(
+        (row) =>
+          row.media_id === mediaId &&
+          row.namespace === basis &&
+          row.native_id === originalId &&
+          isConfirmedId(row),
+      )
+    ) {
+      return { namespace, status: "transient_error", reason: "stale_merge_evidence" };
+    }
     const ownTmdb = liveIds.find((row) => row.media_id === mediaId && row.namespace === "tmdb");
     // A concurrent TMDB claim wins; none of the discarded candidate's IDs follow it.
-    if (ownTmdb && ownTmdb.native_id !== submitted.nativeId)
-      return { ...submitted, nativeId: ownTmdb.native_id };
+    if (ownTmdb && ownTmdb.native_id !== submitted.nativeId) return existingTmdbOutcome(ownTmdb);
     const conflictingId = (id: string) =>
       liveIds.find((row) => {
         const ns = row.namespace;
@@ -2460,42 +2485,28 @@ async function writeTmdbExternalIdsInTx(
     if (conflictingId(mediaId))
       return { namespace, status: "not_found", reason: "external_id_conflict" };
 
-    const recordConflict = async (
+    const recordConflict = (
       ns: (typeof namespaces)[number],
       nativeId: string,
       otherMediaId: string,
       blockReason: string,
-    ) => {
-      const existing = await trx
-        .selectFrom("review_alerts")
-        .select("id")
-        .where("alert_type", "=", "agent_external_id_conflict")
-        .where("media_id", "=", mediaId)
-        .where("status", "=", "open")
-        .where((eb) => eb(eb.ref("details", "->>").key("namespace"), "=", ns))
-        .where((eb) => eb(eb.ref("details", "->>").key("nativeId"), "=", nativeId))
-        .executeTakeFirst();
-      if (!existing)
-        await trx
-          .insertInto("review_alerts")
-          .values({
-            alert_type: "agent_external_id_conflict",
-            media_id: mediaId,
-            status: "open",
-            details: JSON.stringify({
-              namespace: ns,
-              nativeId,
-              otherMediaId,
-              matchedBy,
-              ...(catalogEntryPlacement ? { catalogEntryPlacement } : {}),
-              autoMergeBlockedReason: blockReason,
-              autoMergeCheckedAt: ctx.now.toISOString(),
-              jobId: ctx.jobId,
-            }),
-          })
-          .execute();
-    };
+    ) =>
+      recordExplorationConflict(
+        trx,
+        { mediaId, other: otherMediaId, namespace: ns, nativeId, catalogEntryPlacement },
+        {
+          basis,
+          sourceIds,
+          title: ctx.media.snapshot.title,
+          blockReason,
+          now: ctx.now,
+          jobId: ctx.jobId,
+        },
+      );
     for (const row of await claims.execute()) {
+      if (!isConfirmedId(row)) {
+        return { namespace, status: "not_found", reason: "external_id_conflict" };
+      }
       const holder = await resolveCanonicalMediaIdInTx(trx, row.media_id);
       if (!holder || !owners.has(holder) || !owners.has(row.media_id)) {
         return { namespace, status: "transient_error", reason: "stale_merge_evidence" };
@@ -2690,7 +2701,10 @@ function createTmdbLookup(
         : null;
       if (!detail) {
         const basic = await withinTmdbBudget(taskBudget, () =>
-          gateway.fetchMediaSnapshotAndExternalIds(type, id, { signal }),
+          gateway.fetchMediaSnapshotAndExternalIds(type, id, {
+            signal,
+            throwOnTraktConflict: true,
+          }),
         );
         detail = basic && {
           ...basic,
@@ -3032,18 +3046,7 @@ function createTmdbLookup(
         return { reason: "ambiguous_tmdb_find" };
       }
     }
-    const evidence =
-      match.matchedBy === "title"
-        ? { identityChain: ctx.media.snapshot.title }
-        : { [match.matchedBy]: source.externalIds[match.matchedBy]! };
-    return writeTmdbExternalIdsInTx(
-      ctx,
-      candidate,
-      source.externalIds,
-      evidence,
-      budget,
-      entryRange,
-    );
+    return writeTmdbExternalIdsInTx(ctx, candidate, source, match.matchedBy, budget, entryRange);
   };
   return {
     tmdb,
@@ -3352,15 +3355,15 @@ async function exploreTmdbExternalId(
   const currentExtIds = await ctx.db
     .selectFrom("associations")
     .where("is_external_id", "=", true)
-    .select(["namespace", "native_id"])
+    .select(["namespace", "native_id", "status", "needs_review"])
     .where("media_id", "=", ctx.media.id)
     .where("status", "!=", "delisted")
     .execute();
-  const externalIds = new Map(currentExtIds.map((row) => [row.namespace, row.native_id]));
-  const acquiredTmdb = externalIds.get("tmdb");
-  if (acquiredTmdb) {
-    return { namespace, status: "submitted", nativeId: acquiredTmdb, directWrite: true };
-  }
+  const acquiredTmdb = currentExtIds.find((row) => row.namespace === "tmdb");
+  if (acquiredTmdb) return existingTmdbOutcome(acquiredTmdb);
+  const externalIds = new Map(
+    currentExtIds.filter(isConfirmedId).map((row) => [row.namespace, row.native_id]),
+  );
 
   try {
     const source = await withinTmdbBudget(budget, () =>
@@ -3548,7 +3551,7 @@ export function createExplorationAgentExecutor(
           )
         : null;
 
-      const run = createJobRun(ctx, catalog, budget, await loadAiringSeason(ctx, catalog, budget));
+      const run = await createJobRun(ctx, catalog, budget);
       const open: OpenTarget[] = [];
       for (const adapter of targets) {
         const candidates =

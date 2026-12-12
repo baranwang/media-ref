@@ -660,6 +660,34 @@ describe("Catalog gateway & baseline priority (selectBaseline + resolveCatalogTa
     expect(outbound.httpRequests).toHaveLength(1);
   });
 
+  test("a Trakt hit without a TMDB ID cannot enrich a catalog target even when IMDb and TVDB agree", async () => {
+    const outbound = createFakeOutboundClient({
+      fetchExternal(request) {
+        if (request.namespace === "tmdb") {
+          return jsonResponse(request.url, {
+            id: 95479,
+            name: "咒术回战",
+            first_air_date: "2020-10-03",
+            external_ids: { imdb_id: "tt12343534", tvdb_id: 377543 },
+          });
+        }
+        return jsonResponse(request.url, [
+          { type: "show", show: { ids: { trakt: 159384, imdb: "tt12343534", tvdb: 377543 } } },
+        ]);
+      },
+    });
+    const result = await resolveCatalogTargetSnapshot("tmdb:tv:95479", outbound, {
+      traktClientId: "test",
+    });
+    expect(outbound.httpRequests.map((request) => request.namespace)).toEqual(["tmdb", "trakt"]);
+    expect(result.status).toBe("found");
+    if (result.status === "found") {
+      const expected = { tmdb: "tv:95479", imdb: "tt12343534", tvdb: "377543" };
+      expect(result.target.externalIds).toEqual(expected);
+      expect(result.target.evidence.externalIds).toEqual(expected);
+    }
+  });
+
   test("resolveCatalogTargetSnapshot forwards catalog traktClientId to TMDB and enriches imdb/tvdb targets with Trakt when tmdb external ID is present", async () => {
     const outbound = createFakeOutboundClient({
       fetchExternal(request) {

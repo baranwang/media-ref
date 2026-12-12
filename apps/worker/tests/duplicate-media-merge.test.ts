@@ -2426,10 +2426,11 @@ describe("Duplicate media creation prevention & auto-merge (#99)", () => {
   test.each([
     ["owner moved", 0, "resolved"],
     ["claimant IMDb changed", 0, "resolved"],
+    ["empty IMDb lookup", 1, "open"],
     ["ambiguous IMDb lookup", 1, "resolved"],
     ["TMDB withdrew IMDb", 2, "resolved"],
     ["incomplete upstream IDs", 2, "open"],
-    ["conflicting upstream TVDB", 2, "open"],
+    ["conflicting upstream TVDB", 2, "resolved"],
     ["owner moved during fetch", 2, "resolved"],
     ["alert closed during fetch", 2, "resolved"],
     ["both redirected to a third film", 0, "resolved"],
@@ -2536,7 +2537,11 @@ describe("Duplicate media creation prevention & auto-merge (#99)", () => {
           const body = lookup
             ? {
                 movie_results:
-                  change === "ambiguous IMDb lookup" ? [{ id: 550 }, { id: 551 }] : [{ id: 550 }],
+                  change === "empty IMDb lookup"
+                    ? []
+                    : change === "ambiguous IMDb lookup"
+                      ? [{ id: 550 }, { id: 551 }]
+                      : [{ id: 550 }],
               }
             : {
                 id: 550,
@@ -2574,7 +2579,7 @@ describe("Duplicate media creation prevention & auto-merge (#99)", () => {
     },
   );
 
-  test("unchecked conflicts go first, then the least recently checked; transient failures cool down for at most a day", async () => {
+  test("unchecked conflicts go first, then the least recently checked; the third failed attempt ends the round", async () => {
     const testDb = await createTestDb();
     handles.push(testDb);
     const db = testDb.writeDb;
@@ -2646,7 +2651,15 @@ describe("Duplicate media creation prevention & auto-merge (#99)", () => {
     expect(outbound.httpRequests).toHaveLength(3);
     expect((await run(6, 10)).inspectedPairs).toBe(4);
     expect((await run(29, 10)).inspectedPairs).toBe(2);
-    expect((await run(30, 10)).inspectedPairs).toBe(2);
+    expect((await run(30, 10)).inspectedPairs).toBe(0);
+    const closed = await db.selectFrom("review_alerts").select(["status", "details"]).execute();
+    expect(closed).toHaveLength(4);
+    for (const row of closed) {
+      expect(row).toMatchObject({
+        status: "resolved",
+        details: { autoMergeAttempts: 3, lastAutoMergeBlockedReason: "tmdb_lookup_failed" },
+      });
+    }
   });
 
   test.each(["immediate", "retry", "withdrawn"])("TMDB sync IMDb collision: %s", async (mode) => {
@@ -2780,6 +2793,7 @@ describe("Duplicate media creation prevention & auto-merge (#99)", () => {
         .executeTakeFirstOrThrow();
       expect(alert.details).toMatchObject({
         source: "tmdb_sync",
+        claimantMediaId: tmdbMedia.id,
         otherMediaId: doubanMedia.id,
         autoMergeCheckedAt: now.toISOString(),
       });

@@ -28,7 +28,7 @@ import {
 import { enqueueJob, type JobExecutionOutcome, type JobHandler } from "./jobs.ts";
 import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
 import { extractCollectionDisplay, isUuid, resolveCanonicalMediaById } from "./media-service.ts";
-import { withSegmentSeasonEpisodes, withUnairedSeasons } from "./season-coverage.ts";
+import { createEpisodeEvidence, EpisodeFetchError } from "./episode-evidence.ts";
 import { createTmdbGateway, type TmdbGateway, type TmdbGatewayConfig } from "./tmdb.ts";
 
 export const INVALIDATION_RECHECK_JOB_TYPE = "invalidation_recheck";
@@ -1123,23 +1123,22 @@ export function createInvalidationRecheckJobHandler(
     // A movie mapped into a tv catalog may be episodes filed as films: fetch the mapped seasons'
     // runtimes, as the evidence job did, so the gate can re-derive that exception (#270, #304). A tv
     // collection of a movie catalog may be the film in a channel: fetch the film's runtime (#304).
-    const gateCatalog =
-      collectionResult.info.mediaType === "movie" &&
-      catalogEvidence.mediaType === "tv" &&
-      segments.length > 0
-        ? await withSegmentSeasonEpisodes(
-            options.tmdbGateway ?? createTmdbGateway(ctx.outbound, options.tmdbConfig),
-            catalogEvidence,
-            segments,
-          )
-        : collectionResult.info.mediaType === "tv" && catalogEvidence.mediaType === "movie"
-          ? await withMovieRuntime(
-              ctx.db,
-              options.tmdbGateway ?? createTmdbGateway(ctx.outbound, options.tmdbConfig),
-              catalogEvidence,
-              association,
-            )
-          : catalogEvidence;
+    const gateway = options.tmdbGateway ?? createTmdbGateway(ctx.outbound, options.tmdbConfig);
+    let gateCatalog;
+    try {
+      gateCatalog =
+        collectionResult.info.mediaType === "tv" && catalogEvidence.mediaType === "movie"
+          ? await withMovieRuntime(ctx.db, gateway, catalogEvidence, association)
+          : await createEpisodeEvidence(gateway, catalogEvidence, ctx.now).forCollection(
+              collectionResult.info,
+              segments,
+              "invalidation",
+            );
+    } catch (error) {
+      if (error instanceof EpisodeFetchError)
+        return { status: "retry", errorMessage: error.message };
+      throw error;
+    }
     const rerun = evaluateEvidenceGateStep1(gateCatalog, collectionResult.info, { segments });
     // Conflicts the review agent approved this revision over stay approved while their evidence holds.
     const reviewed =
@@ -1158,19 +1157,10 @@ export function createInvalidationRecheckJobHandler(
     // With segments the episode count is checked against them in Step 2; only that part reruns here,
     // so a collection that lost the positions its segments claim is still caught. An empty one of a
     // season not yet premiered stays approved, as the evidence job approved it.
-    const countCatalog =
-      step1.decision === "pass" && collectionResult.info.featureEpisodeCount === 0
-        ? await withUnairedSeasons(
-            options.tmdbGateway ?? createTmdbGateway(ctx.outbound, options.tmdbConfig),
-            catalogEvidence,
-            segments,
-            ctx.now,
-          )
-        : catalogEvidence;
     const countConflicts =
       step1.decision === "pass"
         ? evaluateEvidenceGateStep2({
-            catalog: countCatalog,
+            catalog: gateCatalog,
             collection: collectionResult.info,
             segments,
             setDefaultVariant: false,

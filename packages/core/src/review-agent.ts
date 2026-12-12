@@ -55,6 +55,7 @@ import {
   evaluateEvidenceGateStep1,
   evaluateEvidenceGateStep2,
   NON_OVERRIDABLE_CONFLICT_CODES,
+  splitInstallmentConflicts,
   type CatalogEvidence,
 } from "./evidence-gate.ts";
 import {
@@ -2128,9 +2129,15 @@ function approvalBlocker(
   if (derivative) {
     return derivative;
   }
-  const coverage =
-    catalog &&
-    seasonCoverageConflict(withSessionSeasons(catalog, fetched), collection, cr.segments);
+  const live = catalog && withSessionSeasons(catalog, fetched);
+  if (live) {
+    const blocker = splitInstallmentConflicts(live, collection, cr.segments).find(
+      ({ code }) =>
+        code === "segment_split_installment_unverified" || !conflictCodes.includes(code),
+    );
+    if (blocker) return blocker.code;
+  }
+  const coverage = live && seasonCoverageConflict(live, collection, cr.segments);
   return (
     coverage?.code ??
     positionMisfit(cr.segments, collection, catalog?.seasons ?? [], fetched.lastAired)
