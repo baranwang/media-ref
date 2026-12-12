@@ -19,17 +19,18 @@ on:
 jobs:
   changelog:
     name: Read merged PR title
+    env:
+      REPOSITORY: ${{ github.event.repository.full_name || 'baranwang/media-ref' }}
+      COMMIT_SHA: ${{ github.sha || '' }}
+      COMMIT_MESSAGE: ${{ github.commit_message || '' }}
     outputs:
       title: ${{ steps.pull_request.outputs.title }}
     steps:
       - id: pull_request
-        env:
-          REPOSITORY: ${{ github.event.repository.full_name || github.repository || '' }}
-          COMMIT_SHA: ${{ github.sha || '' }}
-          COMMIT_MESSAGE: ${{ github.commit_message || '' }}
         run: |
           title=''
-          if [[ -n "$REPOSITORY" && -n "$COMMIT_SHA" ]]; then
+          if [[ -n "$COMMIT_SHA" ]]; then
+            [[ "$COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
             title=$(curl -fsS --max-time 10 --retry 1 "https://api.github.com/repos/$REPOSITORY/commits/$COMMIT_SHA/pulls" |
               jq -r 'first(.[] | select(.merged_at and .base.ref == "main") | .title) // empty') || title=''
           fi
