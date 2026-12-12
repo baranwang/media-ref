@@ -3,6 +3,7 @@ import { createConnectTransport } from "@connectrpc/connect-web";
 import { BrowseService, MediaService } from "@media-ref/client";
 import { getRequestHeader } from "@tanstack/react-start/server";
 import { env } from "cloudflare:workers";
+import { noteApiResponse } from "./upstream-rate-limit.server";
 
 // Server-only: imported dynamically from server-function handlers.
 
@@ -27,6 +28,7 @@ const SITEMAP_MEDIA_PATH = "/internal/sitemap-media";
 /** Media ids for /sitemap.xml with their last change, from the API Worker. */
 export async function fetchSitemapMedia(): Promise<Array<{ id: string; updatedAt: string }>> {
   const res = await apiBinding().fetch(`https://api.internal${SITEMAP_MEDIA_PATH}`);
+  noteApiResponse(res);
   if (!res.ok) throw new Error(`Sitemap media request failed: ${res.status}`);
   return res.json();
 }
@@ -38,11 +40,13 @@ export function internalApiClients() {
     // The host is never resolved: requests go straight to the bound Worker.
     baseUrl: "https://api.internal",
     useBinaryFormat: true,
-    fetch: (input, init) => {
+    fetch: async (input, init) => {
       // connect-web sends `redirect: "error"`, which the Workers runtime rejects.
       const request = new Request(input, { ...init, redirect: "manual" });
       request.headers.set(VISITOR_IP_HEADER, visitorIp);
-      return binding.fetch(request);
+      const response = await binding.fetch(request);
+      noteApiResponse(response);
+      return response;
     },
   });
   return {

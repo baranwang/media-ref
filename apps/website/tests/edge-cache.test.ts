@@ -75,6 +75,7 @@ test.each([
   ["drops", "a merged media's 301", 301, 0],
   ["drops", "a page that is now gone", 404, 0],
   ["keeps", "a transient 5xx", 503, 1],
+  ["keeps", "a rate-limited render", 429, 1],
 ])("%s the stale copy when revalidation returns %s", async (_, __, status, left) => {
   vi.useFakeTimers();
   const cache = memoryCache();
