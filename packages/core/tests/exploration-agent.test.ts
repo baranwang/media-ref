@@ -3403,8 +3403,10 @@ describe("season coverage of three catalog stories per platform entry (#443)", (
     },
   );
 
-  test("a catalog naming the shorts in English only matches by count and length", () => {
-    expect(coverage(finaleCollection(key), { episodes: s3(en) })).toBeNull();
+  test("a catalog naming the shorts in English only does not reach it by count and length", () => {
+    // Counts and lengths alone have placed stories wrongly three ways over (#449): names must
+    // anchor where each entry's shorts begin.
+    expect(coverage(finaleCollection(key), { episodes: s3(en) })).toBe("season_finale_unverified");
   });
 
   test("seventeen entries do not", () => {
@@ -3446,70 +3448,66 @@ describe("season coverage of three catalog stories per platform entry (#443)", (
     expect(coverage(untitled, { baseline: "tmdb" })).toBeNull();
   });
 
-  test("a catalog whose finale has yet to air does not reach it by count and length", () => {
-    // Placeholder titles, the last three scheduled after the check (2026-12-11), against two
-    // broadcasts of three shorts each labelled in Chinese.
-    const day = [
-      "2026-11-27",
-      "2026-11-27",
-      "2026-11-27",
-      "2026-12-18",
-      "2026-12-18",
-      "2026-12-18",
-    ];
-    const placeholders = (airDates: readonly string[]): SeasonEpisode[] =>
-      airDates.map((airDate, i) => ({
-        episode: i + 1,
-        title: `Episode ${i + 1}`,
-        airDate,
-        runtimeMinutes: 7,
-      }));
-    const info = (airDates: readonly string[]): CollectionInfo => ({
-      namespace: "youku",
-      canonicalId: "placeholder-shorts",
-      title: "加菲猫和他的朋友们 第三季",
-      year: 2026,
-      mediaType: "tv",
-      featureEpisodeCount: 2,
-      featureEpisodes: ["猫咪的午后", "月光下的晚餐"].map((title, i) => ({
-        index: i + 1,
-        title,
-        durationSeconds: 21 * 60,
-        airDate: airDates[i]!,
-      })),
-    });
-    const upcoming = info(["2026-11-27", "2026-11-27"]);
-    expect(
-      wholeSeasonCoverage(
-        "4606",
-        "加菲猫和他的朋友们",
-        3,
-        2026,
-        placeholders(day),
-        upcoming,
-        "tmdb",
-      ),
-    ).toBe("season_finale_unverified");
-    // Once the finale has aired, counts and lengths suffice.
-    const aired = [
-      "2026-11-20",
-      "2026-11-20",
-      "2026-11-20",
-      "2026-11-27",
-      "2026-11-27",
-      "2026-11-27",
-    ];
-    expect(
-      wholeSeasonCoverage(
-        "4606",
-        "加菲猫和他的朋友们",
-        3,
-        2026,
-        placeholders(aired),
-        info(["2026-11-20", "2026-11-27"]),
-        "tmdb",
-      ),
-    ).toBeNull();
+  /** Ten or six shorts on two broadcasts, labelled with stories the catalog names in Chinese. */
+  const stories = [
+    "猫咪的午后",
+    "邮差的烦恼",
+    "院子里的鸭子",
+    "雨天的约会",
+    "冰箱失窃案",
+    "月光下的晚餐",
+    "农场的早晨",
+    "迷路的小狗",
+    "神秘的包裹",
+    "最后的派对",
+  ];
+  const shorts = (
+    count: number,
+    airDates: (i: number) => string,
+    { named = true, runtimes = [] as readonly number[] } = {},
+  ): SeasonEpisode[] =>
+    Array.from({ length: count }, (_, i) => ({
+      episode: i + 1,
+      title: named ? stories[i]! : `Episode ${i + 1}`,
+      airDate: airDates(i),
+      runtimeMinutes: runtimes[i] ?? 7,
+    }));
+  const broadcasts = (
+    labels: readonly string[],
+    minutes: readonly number[],
+    airDates: readonly string[],
+  ): CollectionInfo => ({
+    namespace: "youku",
+    canonicalId: "placeholder-shorts",
+    title: "加菲猫和他的朋友们 第三季",
+    year: 2026,
+    mediaType: "tv",
+    featureEpisodeCount: labels.length,
+    featureEpisodes: labels.map((title, i) => ({
+      index: i + 1,
+      title,
+      durationSeconds: minutes[i]! * 60,
+      airDate: airDates[i]!,
+    })),
+  });
+  const check = (episodes: SeasonEpisode[], info: CollectionInfo) =>
+    wholeSeasonCoverage("4606", "加菲猫和他的朋友们", 3, 2026, episodes, info, "tmdb");
+
+  test("a catalog whose finale has yet to air does not reach it", () => {
+    // Six shorts, the last three scheduled after the check (2026-12-11), against two broadcasts
+    // of three, each labelled with its first short.
+    const labels = [stories[0]!, stories[3]!];
+    const upcoming = shorts(6, (i) => (i < 3 ? "2026-11-27" : "2026-12-18"));
+    expect(check(upcoming, broadcasts(labels, [21, 21], ["2026-11-27", "2026-11-27"]))).toBe(
+      "season_finale_unverified",
+    );
+    // Once the finale has aired, the names place the shorts.
+    const aired = shorts(6, (i) => (i < 3 ? "2026-11-20" : "2026-11-27"));
+    const info = broadcasts(labels, [21, 21], ["2026-11-20", "2026-11-27"]);
+    expect(check(aired, info)).toBeNull();
+    // Placeholder catalog titles name nothing: counts and lengths alone do not suffice.
+    const unnamed = shorts(6, (i) => (i < 3 ? "2026-11-20" : "2026-11-27"), { named: false });
+    expect(check(unnamed, info)).toBe("season_finale_unverified");
   });
 
   test("shorts of uneven length leave the stories each entry holds unknown", () => {
@@ -3518,40 +3516,32 @@ describe("season coverage of three catalog stories per platform entry (#443)", (
   });
 
   test("a last entry a story short of the ones left does not reach the finale", () => {
-    // Ten 7-minute placeholder stories against two broadcasts: 35 minutes runs five, but 28 runs
-    // four, not the five left, however close it comes to a fifth under five stories' runtime.
-    const placeholders: SeasonEpisode[] = Array.from({ length: 10 }, (_, i) => ({
-      episode: i + 1,
-      title: `Episode ${i + 1}`,
-      airDate: i < 5 ? "2026-11-20" : "2026-11-27",
-      runtimeMinutes: 7,
-    }));
-    const info = (minutes: readonly number[]): CollectionInfo => ({
-      namespace: "youku",
-      canonicalId: "placeholder-five-shorts",
-      title: "加菲猫和他的朋友们 第三季",
-      year: 2026,
-      mediaType: "tv",
-      featureEpisodeCount: 2,
-      featureEpisodes: ["猫咪的午后", "月光下的晚餐"].map((title, i) => ({
-        index: i + 1,
-        title,
-        durationSeconds: minutes[i]! * 60,
-        airDate: i === 0 ? "2026-11-20" : "2026-11-27",
-      })),
-    });
-    const check = (minutes: readonly number[]) =>
-      wholeSeasonCoverage(
-        "4606",
-        "加菲猫和他的朋友们",
-        3,
-        2026,
-        placeholders,
-        info(minutes),
-        "tmdb",
+    // Ten 7-minute stories against two broadcasts: 35 minutes runs five, but 28 runs four, not the
+    // five left, however close it comes to a fifth under five stories' runtime.
+    const episodes = shorts(10, (i) => (i < 5 ? "2026-11-20" : "2026-11-27"));
+    const run = (minutes: readonly number[]) =>
+      check(
+        episodes,
+        broadcasts([stories[0]!, stories[5]!], minutes, ["2026-11-20", "2026-11-27"]),
       );
-    expect(check([35, 35])).toBeNull();
-    expect(check([35, 28])).toBe("season_finale_unverified");
-    expect(check([28, 35])).toBe("season_finale_unverified");
+    expect(run([35, 35])).toBeNull();
+    expect(run([35, 28])).toBe("season_finale_unverified");
+    expect(run([28, 35])).toBe("season_finale_unverified");
+  });
+
+  test("each entry runs its own stories, not five of the season's typical one", () => {
+    // Codex's case (#449): 32 minutes fits E6–E9 at 8 minutes each but leaves out E10, though it
+    // passes as five 7-minute stories.
+    const runtimes = [7, 7, 7, 7, 7, 8, 8, 8, 8, 7];
+    const airDates = (i: number) => (i < 5 ? "2026-11-20" : "2026-11-27");
+    const dated = ["2026-11-20", "2026-11-27"];
+    const placeholders = shorts(10, airDates, { named: false, runtimes });
+    const generic = broadcasts(["猫咪的午后", "月光下的晚餐"], [35, 32], dated);
+    expect(check(placeholders, generic)).toBe("season_finale_unverified");
+    const named = shorts(10, airDates, { runtimes });
+    const labelled = (minutes: readonly number[]) =>
+      broadcasts([stories[0]!, stories[5]!], minutes, dated);
+    expect(check(named, labelled([35, 32]))).toBe("season_finale_unverified");
+    expect(check(named, labelled([35, 39]))).toBeNull();
   });
 });

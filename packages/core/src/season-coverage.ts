@@ -507,31 +507,24 @@ function closingRunsRemainingStories(
 }
 
 /**
- * How far a platform entry k catalog stories long may run from k stories' runtime: a fifth of it,
- * but always under half a story, so no length fits k − 1 or k + 1 stories as well (35 / 28 minutes
- * over ten 7-minute stories would otherwise pass as five and five).
- */
-const storiesRuntimeSlack = (stories: number) => Math.min(stories * 0.2, 0.5);
-
-/**
  * Whether a collection that airs three or more catalog stories per entry reaches the finale (#443):
  * TMDB counts each 7-minute short of 加菲猫和他的朋友们 S3 as an episode (54), Youku lists the
- * 23-minute broadcast of three (18), labelled with its first short only. Counts and lengths must
- * say how many stories each entry holds: k = catalog count / entries, at least three, and within
- * one of k per entry overall; every catalog story listed with a runtime, all alike; every entry but
- * the last running k of them, the last the ones left. Entry i then holds stories k(i−1)+1 to ki,
- * so a label naming a catalog story must name its entry's first one (any of the last entry's), and
- * the last entry must name one of its own, with at least one earlier entry naming its first story
- * too. Only a catalog naming no story in the platform's script goes without names: exactly k
- * stories per entry. A collection one entry short, of single stories, or whose last entry names a
- * story from before its own does not reach it.
+ * 23-minute broadcast of three (18), labelled with its first short only. Counts say how many
+ * stories each entry holds: k = catalog count / entries, at least three, and within one of k per
+ * entry overall; every catalog story listed with a runtime, all alike. Entry i then holds stories
+ * k(i−1)+1 to ki, the last entry the ones left, and each must run its own stories' summed runtime
+ * to within less than half the shortest of them, so no length fits a story more or fewer. Names
+ * must anchor the placement: a label naming a catalog story must name its entry's first one (any
+ * of the last entry's), the last entry must name one of its own, and at least one earlier entry
+ * its first. A catalog naming no story in the platform's script proves nothing here; nor does a
+ * collection one entry short, of single stories, or whose last entry names a story from before
+ * its own.
  */
 function storiesPerEntryFinale(
   regular: readonly SeasonEpisode[],
   entries: readonly FeatureEpisode[],
   storyNames: (entry: FeatureEpisode) => readonly string[],
   positions: (name: string) => readonly number[],
-  catalogNames: readonly string[],
 ): boolean {
   const n = entries.length;
   const count = regular.length;
@@ -546,14 +539,20 @@ function storiesPerEntryFinale(
     )
   )
     return false;
-  const runs = (ep: FeatureEpisode, stories: number) => {
-    const own = (ep.durationSeconds ?? 0) / 60 / story;
-    return Math.abs(own - stories) < storiesRuntimeSlack(stories);
-  };
   const ordered = entries.toSorted((a, b) => a.index - b.index);
-  const remaining = count - k * (n - 1);
-  if (!ordered.slice(0, -1).every((ep) => runs(ep, k)) || !runs(ordered.at(-1)!, remaining))
-    return false;
+  // Each entry against the stories it holds, not k times the season's typical story: 32 minutes
+  // fits E6–E9 at 8 minutes each but leaves out a 7-minute E10.
+  const runsOwnStories = (ep: FeatureEpisode, i: number) => {
+    const group = regular.slice(k * i, i === n - 1 ? count : k * (i + 1));
+    const minutes = group.map((s) => s.runtimeMinutes!);
+    const total = minutes.reduce((sum, m) => sum + m, 0);
+    return (
+      group.length > 0 &&
+      !!ep.durationSeconds &&
+      Math.abs(ep.durationSeconds / 60 - total) < Math.min(...minutes) / 2
+    );
+  };
+  if (!ordered.every(runsOwnStories)) return false;
   let alignedEarlier = 0;
   let closingNamed = false;
   for (const [i, ep] of ordered.entries()) {
@@ -569,12 +568,7 @@ function storiesPerEntryFinale(
       else return false;
     }
   }
-  if (closingNamed) return alignedEarlier > 0;
-  return (
-    alignedEarlier === 0 &&
-    count === k * n &&
-    storiesUnnamedForPlatform(catalogNames, entries.map(storyNames))
-  );
+  return closingNamed && alignedEarlier > 0;
 }
 
 /** A platform entry one catalog episode long runs this many times its runtime. */
@@ -892,7 +886,6 @@ function matchesSeasonEpisodes(
       featureEpisodes.filter((ep) => !isVarietyExtraEpisode(ep)),
       (ep) => storyNames([ep.title, ep.longTitle]),
       catalogPositions,
-      catalogStories.filter((name): name is string => name !== null),
     );
   // One story per entry (or per pair of halves) the catalog names in another script: whole-season
   // claims only, by counts and lengths (#412).
