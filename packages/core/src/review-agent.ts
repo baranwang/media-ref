@@ -60,6 +60,7 @@ import {
   evaluateEvidenceGateStep1,
   evaluateEvidenceGateStep2,
   NON_OVERRIDABLE_CONFLICT_CODES,
+  segmentStartYear,
   splitInstallmentConflicts,
   type CatalogEvidence,
 } from "./evidence-gate.ts";
@@ -2379,6 +2380,14 @@ async function correctionBlocker(
   // corrected to season 15, checked title by title): the year that already failed to date the
   // submitted season dates no other. A season year conflict the submission did not have still blocks.
   const segmentYearCarried = explainedInSubmission("segment_year_mismatch");
+  // Step 2 dates a mapping by its earliest segment only, step 1 by any segment's first episode: a
+  // collection dated by the year one of the correction's own segments starts in names the season
+  // the correction maps (小猪佩奇「第12季」 dated 2026: season 9 out of order, E1–17 aired in 2025
+  // and E18–26 in 2026), even when the submitted season did not exist and no season year conflict
+  // could arise at submission (#444). A year that starts no segment of the correction still blocks.
+  const yearStartsSegment =
+    collection.year !== null &&
+    segments.some((s) => segmentStartYear(catalog, s) === collection.year);
   const step2 = evaluateEvidenceGateStep2({
     catalog,
     collection,
@@ -2395,7 +2404,7 @@ async function correctionBlocker(
     (c) =>
       !(misfit === null && POSITION_GAP_CONFLICT_CODES.has(c.code)) &&
       !(bounded && c.code === "segment_season_episode_count_missing") &&
-      !(segmentYearCarried && c.code === "segment_year_mismatch") &&
+      !((segmentYearCarried || yearStartsSegment) && c.code === "segment_year_mismatch") &&
       !(
         yearUninformative &&
         (c.code === "segment_year_mismatch" ||
