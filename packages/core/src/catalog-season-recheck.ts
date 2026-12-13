@@ -59,8 +59,11 @@ export const CATALOG_SEASON_RECHECK_JOB_TYPE = "catalog_season_recheck";
  * - 2: on media holding its series' TMDB ID, a named season with one episode fewer on TMDB, and an
  *   entry naming no season in the media's baseline placed by TMDB season name or by year and count
  *   (#386).
+ * - 3: on media holding its series' TMDB ID, a named season for an entry of unknown episode count
+ *   (#435); TMDB season names that number their season before a subtitle (「第 5 季 夏篇」, #435) or
+ *   are dated a year off the entry's at its count (#433).
  */
-export const CATALOG_SEASON_RULES_VERSION = 2;
+export const CATALOG_SEASON_RULES_VERSION = 3;
 
 /** Entries queued per sweep. */
 export const CATALOG_SEASON_RECHECK_BATCH_SIZE = 25;
@@ -199,7 +202,9 @@ export interface RecordedEntryMediaTmdb {
  * - An entry whose title names a season (「鱿鱼游戏 第二季」) is that season of the media when the
  *   media's season has the entry's air year and its episode count, that count split into parts
  *   (#225, #279), one episode more (#291) or one fewer (#386, 「干杯酒吧 第九季」's 26 集 for
- *   TMDB S9's 25), as `placeOwnCatalogEntryOnTmdbSeries` decides. Nothing else is tried: a named
+ *   TMDB S9's 25), as `placeOwnCatalogEntryOnTmdbSeries` decides; with its episode count still
+ *   unknown (0), on media holding its series' TMDB ID, that season of its air year (#435). Nothing
+ *   else is tried: a named
  *   season that doesn't fit means another show or other numbering, not a different season.
  * - An entry naming no season (「大江大河2」) whose segments are in another baseline, which say
  *   nothing in the media's numbering, goes on the media's only regular season of its air year with
@@ -227,7 +232,9 @@ export function placeRecordedCatalogEntry(
   let placement: CatalogEntrySeasonPlacement | null;
   if (named !== null) {
     if (sameBaseline && named === current.season) return null;
-    placement = placeOwnCatalogEntryOnTmdbSeries(side, media.seasons);
+    // An entry of unknown count (0) places by its title's season only on the TMDB series the
+    // media holds, confirmed (#435).
+    placement = placeOwnCatalogEntryOnTmdbSeries(side, media.seasons, null, media.tmdb != null);
   } else if (!sameBaseline) {
     placement = placeCatalogEntrySeason(side, { baseline: media.baseline, seasons: media.seasons });
     if (placement?.rule !== "same_year_and_count" && placement?.rule !== "split_episodes")

@@ -116,6 +116,12 @@ export class MediaServiceError extends Error {
   readonly code: MediaServiceErrorCode;
   readonly status: number;
   readonly details?: SegmentValidationError[];
+  /**
+   * Why merging the catalog duplicate that holds the collection was refused, when that is what
+   * left the overlap (`verifyAutoMergeEligibilityInTx`'s `blockReason`, #433): 「title_mismatch」
+   * says more than the overlap it leaves behind.
+   */
+  mergeBlockReason?: string;
 
   constructor(
     code: MediaServiceErrorCode,
@@ -2564,6 +2570,7 @@ export async function approveChangeRequestInTransaction(
       break;
     }
 
+    let mergeBlockReason: string | null = null;
     if (pass === 0 && isCatalogNamespace(namespace)) {
       const candidateOtherIds = [
         ...new Set(
@@ -2664,6 +2671,7 @@ export async function approveChangeRequestInTransaction(
 
         if (!mergeAttempt.merged) {
           allMerged = false;
+          mergeBlockReason = mergeAttempt.blockReason;
           break;
         }
         mergedAny = true;
@@ -2692,12 +2700,16 @@ export async function approveChangeRequestInTransaction(
     }
 
     const classified = classifyValidationErrorStatus(sharedValidation.errors, 409);
-    throw new MediaServiceError(
+    const error = new MediaServiceError(
       classified.code,
       classified.status,
-      sharedValidation.errors[0].message,
+      mergeBlockReason
+        ? `${sharedValidation.errors[0].message} (catalog duplicate merge blocked: ${mergeBlockReason})`
+        : sharedValidation.errors[0].message,
       sharedValidation.errors,
     );
+    if (mergeBlockReason) error.mergeBlockReason = mergeBlockReason;
+    throw error;
   }
 
   // 5b. If replacing a distinct association, atomically delist it and record a new revision preserving history

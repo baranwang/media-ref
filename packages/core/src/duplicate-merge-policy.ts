@@ -378,8 +378,10 @@ export function titleSeasonSuffix(title: string | null | undefined): TitleSeason
  * title names with one episode more than the entry (#291), or with one episode fewer for a later
  * season's entry placed on its own series (#386, `placeOwnCatalogEntryOnTmdbSeries`), the start of
  * the only season of a show its 「年番1」 title names (#317), the season its title names in its air
- * year while its episode count is still unknown, on a series other evidence confirms (#394), or a
- * season a reviewer named on `MergeMedia` (#211).
+ * year while its episode count is still unknown, on a series other evidence confirms (#394), the
+ * season its title names with its episode count while TMDB doesn't date that season yet, on a
+ * series other evidence confirms (#436), the season TMDB names as the entry is, with its count, a
+ * year off the entry's (#433), or a season a reviewer named on `MergeMedia` (#211).
  */
 export type CatalogEntrySeasonRule =
   | "same_year_and_count"
@@ -389,6 +391,8 @@ export type CatalogEntrySeasonRule =
   | "one_episode_fewer"
   | "first_annual_part"
   | "named_season_unknown_count"
+  | "named_season_undated_count"
+  | "season_name_adjacent_year"
   | "requested";
 
 export interface CatalogEntrySeasonPlacement {
@@ -538,7 +542,9 @@ function catalogEntryOwnSeason(
  *   entry is its E1–E(N), as above; the later 年番 follow from E(N+1) (#241).
  *
  * An entry whose episode count is still unknown (0: Douban lists none while a season airs) places
- * only by the season its title names (`namedSeasonUnknownCount`, #394).
+ * only by the season its title names (`namedSeasonUnknownCount`, #394). One whose title names its
+ * season while TMDB lists that season's episodes undated places there at exactly its count, on a
+ * confirmed series (`namedSeasonUndatedCount`, #436).
  *
  * Season 0 never matches, a show from another year never matches, and two same-year regular
  * seasons that the episode count can't tell apart place nothing: a wrong season is worse than a
@@ -582,11 +588,68 @@ export function placeCatalogEntrySeason(
       s.season === Math.max(...regular.map((r) => r.season)),
   );
   if (airingNamed) return { season: airingNamed.season, rule: "airing_same_year" };
-  return namesFirstAnnualPart(source.title) &&
+  if (
+    namesFirstAnnualPart(source.title) &&
     regular.length === 1 &&
     sameYear.length === 1 &&
     sameYear[0]!.episodeCount > only.episodeCount
-    ? { season: sameYear[0]!.season, rule: "first_annual_part", entryEpisodes: only.episodeCount }
+  )
+    return {
+      season: sameYear[0]!.season,
+      rule: "first_annual_part",
+      entryEpisodes: only.episodeCount,
+    };
+  return namedSeasonUndatedCount(only, source, target);
+}
+
+/**
+ * The season an entry's title and original title name explicitly (「第二季」, 「Season 2」), never by
+ * a bare trailing number: null when neither names one, or the two name different seasons.
+ */
+function entryExplicitSeason(source: SeasonPlacementSide): number | null {
+  const named = [source.title, source.originalTitle].flatMap((title) => {
+    const n = titleSeasonNumber(title);
+    return n === null ? [] : [n];
+  });
+  return named.length > 0 && named.every((n) => n === named[0]) ? named[0]! : null;
+}
+
+/**
+ * Where an entry goes whose title names its season while TMDB lists that season's episodes but no
+ * air date for them (#436): 「通灵之王 第二季」 (2023, 9 集) is tv:207799's S2 (9 episodes, none
+ * dated) beside S1 (2022, 15). Every other rule needs the season's air year, so this one asks for
+ * everything else (`named_season_undated_count`):
+ *
+ * - the title (or original title) names season N explicitly, from 2 on: a bare trailing number
+ *   (「1917」) does not count;
+ * - TMDB's season N has no air year, and exactly the entry's episode count, at least four;
+ * - every regular season before N is dated, none after the entry's year, and no dated season after
+ *   N is before it: the entry's year fits where TMDB puts season N;
+ * - the target's series is confirmed by other evidence (`confirmedSeries`), as the title alone
+ *   names the season.
+ *
+ * A title naming no season, another count, a season TMDB dates (the year rules decide those), an
+ * earlier season of a later year, or an unconfirmed series places nothing.
+ */
+function namedSeasonUndatedCount(
+  only: SeasonSnapshot,
+  source: SeasonPlacementSide,
+  target: SeasonPlacementSide,
+): CatalogEntrySeasonPlacement | null {
+  const airYear = only.airYear;
+  if (target.confirmedSeries !== true || airYear == null) return null;
+  if (only.episodeCount < MIN_SPLIT_ENTRY_EPISODES) return null;
+  const named = entryExplicitSeason(source);
+  if (named === null || named < 2) return null;
+  const regular = target.seasons.filter((s) => s.season > 0);
+  const season = regular.find((s) => s.season === named);
+  if (!season || season.airYear != null || season.episodeCount !== only.episodeCount) return null;
+  const earlier = regular.filter((s) => s.season < named);
+  const later = regular.filter((s) => s.season > named && s.airYear != null);
+  return earlier.length > 0 &&
+    earlier.every((s) => s.airYear != null && s.airYear <= airYear) &&
+    later.every((s) => s.airYear! >= airYear)
+    ? { season: named, rule: "named_season_undated_count" }
     : null;
 }
 
@@ -623,8 +686,21 @@ function namedSeasonUnknownCount(
   const airYear = only.airYear;
   if (target.confirmedSeries !== true || airYear == null) return null;
   const named = entryNamedSeason(source);
-  if (named === null || named < 1) return null;
-  const regular = target.seasons.filter((s) => s.season > 0);
+  return named === null ? null : unknownCountSeason(named, airYear, target.seasons);
+}
+
+/**
+ * Season `named` of `seasons` for an entry of `airYear` whose episode count is unknown: a regular
+ * season of that air year, or one not dated yet when it is the last regular season and none
+ * before it aired after `airYear` (`named_season_unknown_count`, #394).
+ */
+function unknownCountSeason(
+  named: number,
+  airYear: number,
+  seasons: readonly SeasonSnapshot[],
+): CatalogEntrySeasonPlacement | null {
+  if (named < 1) return null;
+  const regular = seasons.filter((s) => s.season > 0);
   const season = regular.find((s) => s.season === named);
   if (!season) return null;
   const placed = { season: named, rule: "named_season_unknown_count" as const };
@@ -706,7 +782,8 @@ const SUBTITLE_DELIMITER = /\s*(?:[：:·・—–]+|\s-\s)\s*/u;
 /**
  * The comparable forms of a TMDB season name: the name, and the name without the series' title in
  * front of it (「大军师司马懿之军师联盟：虎啸龙吟」 → 「虎啸龙吟」). A generic name (「第 2 季」,
- * 「Season 2」, 「特别篇」) names no season by itself.
+ * 「Season 2」, 「特别篇」) names no season by itself, nor does one that numbers its season
+ * (`numberedSeasonName` compares those).
  */
 function seasonNameKeys(name: string, seriesTitles: readonly string[]): string[] {
   if (titleSeasonNumber(name) !== null || /^(?:specials?|特别篇|特別篇)$/iu.test(name.trim()))
@@ -720,67 +797,182 @@ function seasonNameKeys(name: string, seriesTitles: readonly string[]): string[]
 }
 
 /**
- * The comparable forms of an entry's title: the title, the whole subtitle after its first
- * structural delimiter (「大军师司马懿：虎啸龙吟」 → 「虎啸龙吟」, 「Example: Another World」 →
- * 「Another World」), and what follows the series' title when the title starts with it. Never a
- * last word alone, and each must equal a season's name in full: 「军师联盟 精华版」 is not 「军师联盟」.
+ * A TMDB season name that numbers its season before a subtitle of its own (#435): 「第 5 季 夏篇」 →
+ * season 5, 「夏篇」; 「第 5 季 · 无限流季」 → 5, 「无限流季」; 「Season 2: Summer」 → 2, 「Summer」. The
+ * subtitle is compared normalized, punctuation aside, and must be two characters or more and name
+ * no season itself. A bare 「第 5 季」 has no subtitle.
  */
-function entryTitleKeys(
-  title: string | null | undefined,
-  seriesTitles: readonly string[],
-): string[] {
-  const trimmed = title?.trim();
-  if (!trimmed) return [];
-  const full = normalizeTitleForComparison(trimmed);
-  const keys = new Set([full]);
-  const delimiter = SUBTITLE_DELIMITER.exec(trimmed);
-  if (delimiter && delimiter.index > 0)
-    keys.add(normalizeTitleForComparison(trimmed.slice(delimiter.index + delimiter[0].length)));
-  for (const series of seriesTitles) {
-    if (full.length > series.length && full.startsWith(series)) keys.add(full.slice(series.length));
+function numberedSeasonName(name: string): { season: number; subtitle: string } | null {
+  const m =
+    /^\s*第\s*([0-9一二三四五六七八九十]{1,3})\s*季(.*)$/u.exec(name) ??
+    /^\s*season\s*(\d{1,2})\b(.*)$/iu.exec(name);
+  if (!m) return null;
+  const season = parseSmallNumeral(m[1]!);
+  const rest = m[2]!;
+  if (season === null || season < 1 || titleSeasonNumber(rest) !== null) return null;
+  const subtitle = normalizeTitleForComparison(rest);
+  return subtitle.length >= 2 ? { season, subtitle } : null;
+}
+
+/**
+ * An entry title that numbers its season before a subtitle, as Douban writes 「晚酌的流派5：夏篇」 or
+ * 「某剧 第五季：夏篇」 (#435): the season (an explicit 「第N季」, or a number ending the part before
+ * the subtitle's structural delimiter), the subtitle, normalized, and the title before both.
+ * 「某剧 第五季 夏篇」 needs no delimiter: the explicit season ends the title's first part.
+ */
+function numberedEntryTitle(
+  title: string,
+): { season: number; subtitle: string; base: string } | null {
+  const delimiter = SUBTITLE_DELIMITER.exec(title);
+  let head: string;
+  let rest: string;
+  if (delimiter && delimiter.index > 0) {
+    head = title.slice(0, delimiter.index);
+    rest = title.slice(delimiter.index + delimiter[0].length);
+  } else {
+    const m = /^(.*?第\s*[0-9一二三四五六七八九十]{1,3}\s*季)\s+(\S.*)$/u.exec(title);
+    if (!m) return null;
+    head = m[1]!;
+    rest = m[2]!;
   }
-  return [...keys].filter((k) => k.length >= 2);
+  const suffix = titleSeasonSuffix(head);
+  if (!suffix || titleSeasonNumber(rest) !== null) return null;
+  const subtitle = normalizeTitleForComparison(rest);
+  return subtitle.length >= 2 ? { season: suffix.season, subtitle, base: suffix.base } : null;
+}
+
+/**
+ * Whether an entry's title is TMDB's season `name`, and if so what the title says before the
+ * season's name:
+ *
+ * - the title, its whole subtitle after its first structural delimiter (「大军师司马懿：虎啸龙吟」 →
+ *   「虎啸龙吟」, 「Example: Another World」 → 「Another World」), or what follows the series' title
+ *   it starts with, equal in full to the name or to the name without the series' title before it
+ *   (`seasonNameKeys`). Never a last word alone: 「军师联盟 精华版」 is not 「军师联盟」.
+ * - for a name numbering its season before its own subtitle (「第 5 季 夏篇」, #435), a title
+ *   numbering the same season before the same subtitle (`numberedEntryTitle`): 「晚酌的流派5：夏篇」;
+ *   「秋・冬篇」 is 「秋冬篇」. The number alone (「晚酌的流派5」) or the subtitle alone (「夏篇」, which
+ *   TMDB's 「第 4 季 夏篇」 has too) is not that season.
+ *
+ * Returns that leading title ("" when the whole title is the name), or null when it isn't the name.
+ */
+function seasonNameTitleBase(
+  title: string | null | undefined,
+  name: string,
+  seriesTitles: readonly string[],
+): string | null {
+  const trimmed = title?.trim();
+  if (!trimmed) return null;
+  const numbered = numberedSeasonName(name);
+  if (numbered) {
+    const entry = numberedEntryTitle(trimmed);
+    return entry && entry.season === numbered.season && entry.subtitle === numbered.subtitle
+      ? entry.base
+      : null;
+  }
+  const keys = new Set(seasonNameKeys(name, seriesTitles));
+  if (keys.size === 0) return null;
+  const full = normalizeTitleForComparison(trimmed);
+  if (keys.has(full)) return "";
+  const delimiter = SUBTITLE_DELIMITER.exec(trimmed);
+  if (
+    delimiter &&
+    delimiter.index > 0 &&
+    keys.has(normalizeTitleForComparison(trimmed.slice(delimiter.index + delimiter[0].length)))
+  )
+    return trimmed.slice(0, delimiter.index);
+  for (const series of seriesTitles) {
+    if (
+      full.length > series.length &&
+      full.startsWith(series) &&
+      keys.has(full.slice(series.length))
+    )
+      return series;
+  }
+  return null;
+}
+
+/** A held TMDB series' titles, normalized for comparison. */
+function normalizedSeriesTitles(tmdbNames: TmdbSeasonNames): string[] {
+  return tmdbNames.seriesTitles.flatMap((t) => {
+    const n = t ? normalizeTitleForComparison(t) : "";
+    return n ? [n] : [];
+  });
 }
 
 /**
  * The TMDB season whose own name (`seasons[].name`) is a Douban/Bangumi entry's title or its
- * subtitle, in the entry's air year (#347). Douban lists some shows one entry per season under the
- * season's subtitle, as TMDB names its seasons: tv:72311's S1 「军师联盟」 (2017, 42 集) and S2
- * 「虎啸龙吟」 (2017, 44 集); tv:243691's S1 「何百芮的地狱毒白」 (2024, 13) and S2 「何百芮的地狱恋曲」
- * (2026, 12). The season must have the entry's episode count, or fewer when it is the series' last
- * regular season, still airing. A name that is only part of the title, two seasons of one name,
- * another year or another count place nothing: a same-titled film, special or remake is not that
- * season.
+ * subtitle (`seasonNameTitleBase`), in the entry's air year (#347). Douban lists some shows one
+ * entry per season under the season's subtitle, as TMDB names its seasons: tv:72311's S1 「军师联盟」
+ * (2017, 42 集) and S2 「虎啸龙吟」 (2017, 44 集); tv:243691's S1 「何百芮的地狱毒白」 (2024, 13) and
+ * S2 「何百芮的地狱恋曲」 (2026, 12); tv:202396's S6 「第 5 季 夏篇」 and S7 「第 5 季 秋冬篇」 (both
+ * 2026, 10), Douban's 「晚酌的流派5：夏篇」 and 「晚酌的流派5：秋・冬篇」 (#435). The season must have
+ * the entry's episode count, or fewer when it is the series' last regular season, still airing.
+ *
+ * For an entry merging in (`adjacentYear`), a name that matches settles the season, so its year
+ * may be one off the entry's when its count is exactly the entry's, at least four
+ * (`season_name_adjacent_year`, #433): Douban dates 「快乐再出发·山海季」 (12 集) 2024 by its
+ * trailer, TMDB dates tv:205594's S3 「山海季」 (12) by its first episode, 2025-01. A count that
+ * differs then places nothing, nor does anything two years or more apart. A target's own entry,
+ * which moves with nothing else merging in to vouch for it, keeps to its year.
+ *
+ * A name that is only part of the title, two seasons of one name, another year or another count
+ * place nothing: a same-titled film, special or remake is not that season.
  */
 export function tmdbSeasonNamePlacement(
   entry: SeasonPlacementSide,
   tmdbSeasons: readonly SeasonSnapshot[],
   tmdbNames: TmdbSeasonNames,
+  adjacentYear = false,
 ): CatalogEntrySeasonPlacement | null {
   if (!isOneCatalogEntry(entry)) return null;
   const only = entry.seasons.find((s) => s.season === 1)!;
   if (only.airYear == null || only.episodeCount <= 0) return null;
-  const series = tmdbNames.seriesTitles.flatMap((t) => {
-    const n = t ? normalizeTitleForComparison(t) : "";
-    return n ? [n] : [];
-  });
-  const titles = new Set(entryTitleKeys(entry.title, series));
-  if (titles.size === 0) return null;
+  const series = normalizedSeriesTitles(tmdbNames);
   const regular = tmdbSeasons.filter((s) => s.season > 0);
   // Seasons matching any of the title's forms: more than one, by whichever form, places nothing.
   const named = regular.filter((s) => {
     const name = tmdbNames.names[s.season];
-    return name !== undefined && seasonNameKeys(name, series).some((k) => titles.has(k));
+    return name !== undefined && seasonNameTitleBase(entry.title, name, series) !== null;
   });
   if (named.length !== 1) return null;
   const season = named[0]!;
-  if (season.airYear !== only.airYear) return null;
+  if (season.airYear == null) return null;
+  if (season.airYear !== only.airYear)
+    return adjacentYear &&
+      Math.abs(season.airYear - only.airYear) === 1 &&
+      season.episodeCount === only.episodeCount &&
+      only.episodeCount >= MIN_SPLIT_ENTRY_EPISODES
+      ? { season: season.season, rule: "season_name_adjacent_year" }
+      : null;
   if (season.episodeCount === only.episodeCount)
     return { season: season.season, rule: "same_year_and_count" };
   const last = Math.max(...regular.map((s) => s.season));
   return season.season === last && season.episodeCount < only.episodeCount
     ? { season: season.season, rule: "airing_same_year" }
     : null;
+}
+
+/**
+ * The entry's titles without the TMDB name of the season it was placed on (#433, #435), as
+ * `titlesWithoutPlacedSeasonNumber` leaves out a sequel number: 「守护解放西·传承季」 is 「守护解放西」
+ * on tv:103397's S8 「传承季」, 「晚酌的流派5：夏篇」 is 「晚酌的流派」 on tv:202396's S6 「第 5 季 夏篇」.
+ * Only the placed season's own name is left out, and only in a form `seasonNameTitleBase` matches:
+ * a title only partly a season's name, or naming another season, keeps all of it.
+ */
+export function titlesWithoutPlacedSeasonName(
+  titles: readonly (string | null | undefined)[],
+  season: number | null,
+  tmdbNames: TmdbSeasonNames | null,
+): string[] {
+  if (season === null || season < 1 || !tmdbNames) return [];
+  const name = tmdbNames.names[season];
+  if (name === undefined) return [];
+  const series = normalizedSeriesTitles(tmdbNames);
+  return titles.flatMap((raw) => {
+    const base = seasonNameTitleBase(raw, name, series)?.trim();
+    return base && normalizeTitleForComparison(base).length >= 2 ? [base] : [];
+  });
 }
 
 /** `structure`'s season names when the media's external IDs hold its TMDB ID, confirmed; else null. */
@@ -804,14 +996,28 @@ export function heldTmdbSeasonNames(
  * A title ending in a bare number or a roman numeral (「半妖倾城2」, `titleSeasonSuffix`) names
  * that season only when TMDB's season of that number has the entry's air year and exactly its
  * episode count, at least four (#325): 「1917」 or 「2046」 is a title, not a season.
+ *
+ * An entry whose episode count is still unknown (0 集 while it airs, #435) goes on the season its
+ * title names explicitly (「密室大逃脱大神版 第八季」 → tv:109096's S8, 2026), from 2 on, by the rule
+ * an incoming entry of unknown count follows (`named_season_unknown_count`, #394): that season in
+ * the entry's air year, or not dated yet as the series' last regular season after none of a later
+ * year. Only when the caller vouches for the series (`confirmedSeries`): the target holds its TMDB
+ * ID, confirmed. A bare trailing number, or no confirmed series, places nothing.
  */
 export function placeTargetCatalogEntryOnTmdb(
   target: SeasonPlacementSide,
   tmdbSeasons: readonly SeasonSnapshot[],
   tmdbNames: TmdbSeasonNames | null = null,
+  confirmedSeries = false,
 ): CatalogEntrySeasonPlacement | null {
   const only = catalogEntryOwnSeason(target, { baseline: "tmdb", seasons: tmdbSeasons });
-  if (!only || only.airYear == null || only.episodeCount <= 0) return null;
+  if (!only || only.airYear == null) return null;
+  if (only.episodeCount <= 0) {
+    const explicit = titleSeasonNumber(target.title);
+    return confirmedSeries && explicit !== null && explicit >= 2
+      ? unknownCountSeason(explicit, only.airYear, tmdbSeasons)
+      : null;
+  }
   const explicit = titleSeasonNumber(target.title);
   const named = explicit ?? titleSeasonSuffix(target.title)?.season ?? null;
   // A title naming no season may still be one season's TMDB name (「何百芮的地狱恋曲」, #347).
@@ -847,17 +1053,20 @@ export function placeTargetCatalogEntryOnTmdb(
  *   number (「深夜食堂3」) names its season already and places nowhere else.
  *
  * Another year, a count further off (and not the entry's in parts), two seasons of the year and
- * count, or a season 1 of the entry's year place nothing: a namesake is not a later season.
+ * count, or a season 1 of the entry's year place nothing: a namesake is not a later season. An
+ * entry of unknown count (0) places only by `placeTargetCatalogEntryOnTmdb`'s rule for it, when the
+ * caller vouches that the media holds the series' TMDB ID, confirmed (`confirmedSeries`, #435).
  */
 export function placeOwnCatalogEntryOnTmdbSeries(
   entry: SeasonPlacementSide,
   tmdbSeasons: readonly SeasonSnapshot[],
   tmdbNames: TmdbSeasonNames | null = null,
+  confirmedSeries = false,
 ): CatalogEntrySeasonPlacement | null {
   const only = catalogEntryOwnSeason(entry, { baseline: "tmdb", seasons: tmdbSeasons });
-  if (!only || only.airYear == null || only.episodeCount <= 0) return null;
-  const placed = placeTargetCatalogEntryOnTmdb(entry, tmdbSeasons, tmdbNames);
-  if (placed) return placed;
+  if (!only || only.airYear == null) return null;
+  const placed = placeTargetCatalogEntryOnTmdb(entry, tmdbSeasons, tmdbNames, confirmedSeries);
+  if (placed || only.episodeCount <= 0) return placed;
   const explicit = titleSeasonNumber(entry.title);
   if (explicit !== null) {
     const tmdb = tmdbSeasons.find((s) => s.season === explicit);
@@ -948,12 +1157,13 @@ export function placeCatalogEntrySeasonWithTmdb(
   const own =
     placedOwn?.rule === "airing_same_year" && isOneCatalogEntry(target) ? null : placedOwn;
   const extended = tmdbSeasonsExtend(target.seasons, tmdbSeasons);
-  const onTmdb = placeTargetCatalogEntryOnTmdb(target, tmdbSeasons, tmdbNames);
+  // TMDB's seasons are given only for a target holding that series' TMDB ID, confirmed.
+  const onTmdb = placeTargetCatalogEntryOnTmdb(target, tmdbSeasons, tmdbNames, true);
   // A later season's entry whose own season 1 TMDB's S1 happens to match in year and count (#325):
   // its own season 1 is not where the source goes.
   const later = onTmdb && onTmdb.season > 1 ? onTmdb : null;
   // The TMDB season named as the source is, in its year and count (#347), over any other rule.
-  const byName = tmdbNames ? tmdbSeasonNamePlacement(source, tmdbSeasons, tmdbNames) : null;
+  const byName = tmdbNames ? tmdbSeasonNamePlacement(source, tmdbSeasons, tmdbNames, true) : null;
   if (own && !later && (!byName || byName.season === own.season))
     return { ...none, placement: own };
   const targetPlacement = extended ? later : onTmdb;
@@ -989,11 +1199,13 @@ export function placeCatalogEntrySeasonWithTmdb(
   )
     return none;
   if (extended || targetPlacement) return { placement, seasons: tmdbSeasons, targetPlacement };
-  // A season the target doesn't list yet, named by an entry of unknown count (#394), is as sure as
-  // one its year and count name: TMDB sync just hasn't brought it in.
+  // A season the target doesn't list yet, named by an entry of unknown count (#394) or one TMDB
+  // doesn't date (#436), is as sure as one its year and count name: TMDB sync just hasn't brought
+  // it in.
   return placement.rule === "same_year_and_count" ||
     placement.rule === "split_episodes" ||
-    placement.rule === "named_season_unknown_count"
+    placement.rule === "named_season_unknown_count" ||
+    placement.rule === "named_season_undated_count"
     ? besideTargetOwnSeasons(placement, target, tmdbSeasons)
     : none;
 }
@@ -2048,6 +2260,8 @@ export async function verifyAutoMergeEligibilityInTx(
   let unplaced: { reason: string; details: Record<string, unknown> } | null = null;
   // The TMDB season the target's own entry moves to first, when it is a later season (#272).
   let targetEntrySeason: number | null = null;
+  // The season names of the TMDB series the target holds, confirmed (#347).
+  const tmdbNames = heldTmdbSeasonNames(target.externalIds, input.targetTmdbSeasons);
   if (range) {
     const requested =
       picked.source.id === range.mediaId
@@ -2076,7 +2290,7 @@ export async function verifyAutoMergeEligibilityInTx(
         ),
       },
       heldTmdbSeasons(target.externalIds, input.targetTmdbSeasons),
-      heldTmdbSeasonNames(target.externalIds, input.targetTmdbSeasons),
+      tmdbNames,
     );
     placement = placed.placement;
     // The merge gives the target TMDB's seasons too: check against them (#262), with the target's
@@ -2430,11 +2644,23 @@ export async function verifyAutoMergeEligibilityInTx(
       [source.title, source.originalTitle],
       placement?.season ?? null,
     ),
+    // 「守护解放西·传承季」 is 「守护解放西」 once placed on TMDB's S8 「传承季」 (#433).
+    ...titlesWithoutPlacedSeasonName(
+      [source.title, source.originalTitle],
+      placement?.season ?? null,
+      tmdbNames,
+    ),
   ];
-  // 「半妖倾城2」 is 「半妖倾城」 once its own entry is placed on TMDB's S2 (#325).
+  // 「半妖倾城2」 is 「半妖倾城」 once its own entry is placed on TMDB's S2 (#325), and
+  // 「晚酌的流派5：夏篇」 is 「晚酌的流派」 on TMDB's S6 「第 5 季 夏篇」 (#435).
   const extraTitlesTarget = [
     ...(input.extraTitlesByMediaId?.get(target.id) ?? []),
     ...titlesWithoutPlacedSeasonNumber([target.title, target.originalTitle], targetEntrySeason),
+    ...titlesWithoutPlacedSeasonName(
+      [target.title, target.originalTitle],
+      targetEntrySeason,
+      tmdbNames,
+    ),
   ];
   // A verified range already matched the entry's year to its first episode's air year: a later
   // 年番 (2026) of a show that started in 2024 is not another show for its year (#241).

@@ -2380,6 +2380,115 @@ describe("catalog-group exploration", () => {
     expect(await externalIds(testDb, mediaId)).toEqual([]);
   });
 
+  // #435: TMDB names two same-year, same-count seasons 「第 5 季 夏篇」 and 「第 5 季 秋冬篇」
+  // (tv:202396 「晚酌的流派」); Douban writes the second 「晚酌的流派5：秋・冬篇」. Only the season
+  // number and subtitle together tell the two apart.
+  async function setupNumberedSeasonName(title: string) {
+    const toolReplies: unknown[] = [];
+    const ctx = await setup({
+      baseline: "bangumi",
+      type: "tv",
+      title,
+      originalTitle: null,
+      year: 2026,
+      seasons: [{ season: 1, episodeCount: 10, airYear: 2026 }],
+      externalIds: [],
+      bangumiAssociation: "499970",
+      explorationAgent: { maxDurationMs: 10 * 60_000, clockMs: () => T0.getTime() },
+      extraHttpStub(request) {
+        const url = new URL(request.url);
+        if (request.namespace === "bangumi" && url.pathname.endsWith("/subjects/499970")) {
+          return json(request.url, {
+            id: 499970,
+            type: 2,
+            name: title,
+            eps: 10,
+            infobox: [{ key: "动画制作", value: "Example Studio" }],
+          });
+        }
+        if (request.namespace === "tmdb" && url.pathname.endsWith("/search/tv")) {
+          return json(request.url, { results: [] });
+        }
+        if (url.pathname.endsWith("/tv/202396")) {
+          return json(request.url, {
+            id: 202396,
+            name: "晚酌的流派",
+            original_name: "晩酌の流儀",
+            first_air_date: "2022-07-01",
+            seasons: [
+              { season_number: 1, name: "第 1 季", episode_count: 8, air_date: "2022-07-01" },
+              { season_number: 4, name: "第 4 季 夏篇", episode_count: 20, air_date: "2025-07-04" },
+              {
+                season_number: 5,
+                name: "第 4 季 秋冬篇",
+                episode_count: 20,
+                air_date: "2025-10-03",
+              },
+              { season_number: 6, name: "第 5 季 夏篇", episode_count: 10, air_date: "2026-07-03" },
+              {
+                season_number: 7,
+                name: "第 5 季 秋冬篇",
+                episode_count: 10,
+                air_date: "2026-10-03",
+              },
+            ],
+            production_companies: [{ name: "Example Studio" }],
+            external_ids: {},
+          });
+        }
+        return null;
+      },
+      invokeModel(request) {
+        const last = request.messages.at(-1);
+        if (last?.role === "tool") toolReplies.push(JSON.parse(last.content));
+        return toolReplies.length === 0
+          ? callTool("submit_tmdb_id", { nativeId: "tv:202396", season: 7 })
+          : callTool("mark_not_found", { reason: "not placeable" });
+      },
+    });
+    const parent = await ctx.testDb.writeDb
+      .insertInto("media")
+      .values({
+        type: "tv",
+        baseline: "tmdb",
+        title: "晚酌的流派",
+        year: 2022,
+        seasons: JSON.stringify([
+          { season: 1, episodeCount: 8, airYear: 2022 },
+          { season: 4, episodeCount: 20, airYear: 2025 },
+          { season: 5, episodeCount: 20, airYear: 2025 },
+          { season: 6, episodeCount: 10, airYear: 2026 },
+          { season: 7, episodeCount: 10, airYear: 2026 },
+        ]),
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await ctx.testDb.writeDb
+      .insertInto("associations")
+      .values({
+        media_id: parent.id,
+        namespace: "tmdb",
+        native_id: "tv:202396",
+        status: "confirmed",
+        is_external_id: true,
+        source: "agent",
+      })
+      .execute();
+    return { ...ctx, toolReplies, parentId: parent.id };
+  }
+
+  test("a submitted season TMDB names by the entry's season number and subtitle is placeable (#435)", async () => {
+    const { runJobs, toolReplies } = await setupNumberedSeasonName("晚酌的流派5：秋・冬篇");
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).not.toMatchObject({ error: "SEASON_NOT_PLACEABLE" });
+  });
+
+  test("the subtitle alone names no season to submit (#435)", async () => {
+    const { runJobs, toolReplies } = await setupNumberedSeasonName("晚酌的流派：秋・冬篇");
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({ ok: false, error: "SEASON_NOT_PLACEABLE" });
+  });
+
   // #241: 牧神记 年番2 (Bangumi here, 52 episodes, 2025) is TMDB tv:236534 S1 E53–104 of a season
   // numbered on across years (115 episodes from 2024). 年番1 is already on the parent at E1–52.
   async function setupAnnual(

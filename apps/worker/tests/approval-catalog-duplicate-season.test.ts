@@ -274,7 +274,14 @@ describe("approval merges a catalog duplicate on the TMDB seasons its media hold
           now: NOW,
         }),
       ),
-    ).rejects.toMatchObject({ code: "SEGMENT_OVERLAP" });
+    ).rejects.toMatchObject({
+      code: "SEGMENT_OVERLAP",
+      // The merge's own refusal travels with the overlap it leaves (#433).
+      mergeBlockReason: "conflicting_catalog_association:douban",
+      message: expect.stringContaining(
+        "catalog duplicate merge blocked: conflicting_catalog_association:douban",
+      ),
+    });
     expect(await mergedInto(db, orphanId)).toBeNull();
   });
 
@@ -298,7 +305,7 @@ describe("approval merges a catalog duplicate on the TMDB seasons its media hold
         tmdbGateway: gatewayFor(scenario.tmdbSeasons ?? SKETCH, []),
         now: NOW,
       }),
-    ).rejects.toMatchObject({ code: "SEGMENT_OVERLAP" });
+    ).rejects.toMatchObject({ code: "SEGMENT_OVERLAP", mergeBlockReason: expect.any(String) });
     expect(await mergedInto(db, orphanId)).toBeNull();
     expect(await doubanSegments(db, "38645712")).toEqual([
       { media_id: orphanId, season: 1, episode_start: 1, episode_end: null, baseline: "douban" },

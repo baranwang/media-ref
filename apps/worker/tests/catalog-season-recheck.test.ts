@@ -2,6 +2,7 @@ import type { Message, MessageBatch, ScheduledController } from "@cloudflare/wor
 import {
   CATALOG_SEASON_RECHECK_JOB_TYPE,
   CATALOG_SEASON_RECHECK_REASON,
+  CATALOG_SEASON_RULES_VERSION,
   DOUBAN_API,
   enqueueCatalogSeasonRechecks,
   verifyAndAutoMergeDuplicateMedia,
@@ -1201,7 +1202,7 @@ describe("a later season's entry on its own series' season 1 (#386)", () => {
       status: "completed",
       result: {
         outcome: "moved",
-        rulesVersion: 2,
+        rulesVersion: CATALOG_SEASON_RULES_VERSION,
         placed: { season: 9, rule: "one_episode_fewer" },
         mediaTmdbId: "tv:141",
       },

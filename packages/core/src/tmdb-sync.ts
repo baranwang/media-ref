@@ -2409,6 +2409,8 @@ export async function placeLaterSeasonCatalogEntryOnOwnTmdbSeriesInTx(
     { baseline: media.baseline, seasons: parseMediaSeasonsJson(media.seasons), title: media.title },
     tmdb.seasons,
     tmdb.seasonNames ? { names: tmdb.seasonNames, seriesTitles: tmdb.titles ?? [] } : null,
+    // The media has just taken the series' TMDB ID, confirmed, in this transaction (#435).
+    true,
   );
   if (!placement || placement.season <= 1) return null;
   const moved = await moveOwnCatalogEntryOntoTmdbSeriesInTx(trx, {

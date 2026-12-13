@@ -86,6 +86,7 @@ import {
   resolveCanonicalMediaIdInTx,
   titleSeasonNumber,
   titleSeasonSuffix,
+  tmdbSeasonNamePlacement,
   tmdbSeasonStructure,
 } from "./duplicate-merge-policy.ts";
 import { ANNUAL_PART_SUFFIX } from "./annual-part.ts";
@@ -2725,18 +2726,38 @@ function createTmdbLookup(
   /**
    * The season of `candidate` the merge would place this per-season entry on, if any (#225).
    * `confirmedSeries`: another media already holds `candidate`'s TMDB ID, confirmed, so an entry
-   * of unknown episode count may place by the season its title names (#394).
+   * of unknown episode count may place by the season its title names (#394). The TMDB season
+   * named as the entry comes first, as in the merge (`placeCatalogEntrySeasonWithTmdb`, #347):
+   * 「晚酌的流派5：秋・冬篇」 (2026, 10) is tv:202396's S7 「第 5 季 秋冬篇」, though S6 「第 5 季 夏篇」
+   * shares its year and count (#435).
    */
-  const placeEntrySeason = (candidate: TmdbIdentityDetails, confirmedSeries = false) =>
-    placeCatalogEntrySeason(
-      {
-        baseline: ctx.media.baseline,
-        seasons: ctx.media.snapshot.seasons,
-        title: ctx.media.snapshot.title,
-        originalTitle: ctx.media.snapshot.originalTitle,
-      },
-      { baseline: "tmdb", seasons: candidate.snapshot.seasons, confirmedSeries },
+  const placeEntrySeason = (candidate: TmdbIdentityDetails, confirmedSeries = false) => {
+    const entry = {
+      baseline: ctx.media.baseline,
+      seasons: ctx.media.snapshot.seasons,
+      title: ctx.media.snapshot.title,
+      originalTitle: ctx.media.snapshot.originalTitle,
+    };
+    const byName = candidate.seasonNames
+      ? tmdbSeasonNamePlacement(
+          entry,
+          candidate.snapshot.seasons,
+          {
+            names: candidate.seasonNames,
+            seriesTitles: [candidate.snapshot.title, candidate.snapshot.originalTitle],
+          },
+          true,
+        )
+      : null;
+    return (
+      byName ??
+      placeCatalogEntrySeason(entry, {
+        baseline: "tmdb",
+        seasons: candidate.snapshot.seasons,
+        confirmedSeries,
+      })
     );
+  };
   /**
    * Whether the placement on `candidate` is episode-count evidence of identity: the same count, or
    * the entry's episodes in parts. A season still airing (`airing_same_year`) matches any count

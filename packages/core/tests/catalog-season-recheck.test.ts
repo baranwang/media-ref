@@ -345,3 +345,64 @@ describe("expanding a split entry to the whole season", () => {
     ).toEqual({ ok: false, reason: "split_entry_partly_mapped" });
   });
 });
+
+// tmdb:tv:109096 「密室大逃脱 大神版」 and tv:202396 「晚酌的流派」, as TMDB lists them (#435).
+const ESCAPE_SEASONS = [
+  { season: 1, episodeCount: 13, airYear: 2019 },
+  { season: 4, episodeCount: 15, airYear: 2022 },
+  { season: 7, episodeCount: 14, airYear: 2025 },
+  { season: 8, episodeCount: 27, airYear: 2026 },
+];
+const BANSHAKU_SEASONS = [
+  { season: 1, episodeCount: 8, airYear: 2022 },
+  { season: 4, episodeCount: 20, airYear: 2025 },
+  { season: 5, episodeCount: 20, airYear: 2025 },
+  { season: 6, episodeCount: 10, airYear: 2026 },
+  { season: 7, episodeCount: 10, airYear: 2026 },
+];
+const BANSHAKU_NAMES = {
+  names: { 4: "第 4 季 夏篇", 5: "第 4 季 秋冬篇", 6: "第 5 季 夏篇", 7: "第 5 季 秋冬篇" },
+  seriesTitles: ["晚酌的流派"],
+};
+
+describe("a series' later-season entry the recheck moves off its season 1 (#435)", () => {
+  test("an entry of unknown count goes to its named season, only on the series the media holds", () => {
+    const media = (tmdb: { names: null } | null) => ({
+      baseline: "douban" as const,
+      seasons: ESCAPE_SEASONS,
+      tmdb,
+    });
+    const eighth = entry("密室大逃脱大神版 第八季", 2026, 0);
+    const current = { season: 1, baseline: "douban" as const };
+    expect(placeRecordedCatalogEntry(eighth, media({ names: null }), current)).toEqual({
+      season: 8,
+      rule: "named_season_unknown_count",
+    });
+    expect(placeRecordedCatalogEntry(eighth, media(null), current)).toBeNull();
+    expect(
+      placeRecordedCatalogEntry(
+        entry("密室大逃脱大神版 第八季", 2025, 0),
+        media({ names: null }),
+        current,
+      ),
+    ).toBeNull();
+  });
+
+  test("「晚酌的流派5：夏篇」 goes to TMDB's 「第 5 季 夏篇」, not the 夏篇 of season 4", () => {
+    const media = {
+      baseline: "douban" as const,
+      seasons: BANSHAKU_SEASONS,
+      tmdb: { names: BANSHAKU_NAMES },
+    };
+    const current = { season: 1, baseline: "douban" as const };
+    expect(placeRecordedCatalogEntry(entry("晚酌的流派5：夏篇", 2026, 10), media, current)).toEqual(
+      {
+        season: 6,
+        rule: "same_year_and_count",
+      },
+    );
+    expect(
+      placeRecordedCatalogEntry(entry("晚酌的流派：夏篇", 2026, 10), media, current),
+    ).toBeNull();
+  });
+});

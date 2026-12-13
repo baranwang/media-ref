@@ -2,6 +2,8 @@ import { describe, expect, test } from "vite-plus/test";
 import {
   placeCatalogEntrySeason,
   placeCatalogEntrySeasonWithTmdb,
+  placeOwnCatalogEntryOnTmdbSeries,
+  placeTargetCatalogEntryOnTmdb,
 } from "../src/duplicate-merge-policy.ts";
 
 type Season = { season: number; episodeCount: number; airYear: number | null };
@@ -144,5 +146,98 @@ describe("an entry of unknown episode count placed by the season its title names
       season: 3,
       rule: "named_season_unknown_count",
     });
+  });
+});
+
+// tmdb:tv:109096 「密室大逃脱 大神版」 as TMDB lists it. The parent is Douban's 「密室大逃脱大神版
+// 第八季」, 0 集 while it airs, holding the series' TMDB ID and listing itself as season 1.
+const ESCAPE: Season[] = [
+  { season: 0, episodeCount: 109, airYear: 2021 },
+  { season: 1, episodeCount: 13, airYear: 2019 },
+  { season: 2, episodeCount: 13, airYear: 2020 },
+  { season: 3, episodeCount: 14, airYear: 2021 },
+  { season: 4, episodeCount: 15, airYear: 2022 },
+  { season: 5, episodeCount: 16, airYear: 2023 },
+  { season: 6, episodeCount: 14, airYear: 2024 },
+  { season: 7, episodeCount: 14, airYear: 2025 },
+  { season: 8, episodeCount: 27, airYear: 2026 },
+];
+const EIGHTH = entry("密室大逃脱大神版 第八季", 2026);
+const counted = (title: string, episodeCount: number, airYear: number) => ({
+  baseline: "douban" as const,
+  seasons: [{ season: 1, episodeCount, airYear }],
+  title,
+});
+
+describe("a target's own entry of unknown episode count moves to the season its title names (#435)", () => {
+  test("密室大逃脱大神版 第八季 is S8, and its siblings take S1 and S4 beside it", () => {
+    const s8 = { season: 8, rule: "named_season_unknown_count" };
+    expect(placeTargetCatalogEntryOnTmdb(EIGHTH, ESCAPE, null, true)).toEqual(s8);
+    expect(placeOwnCatalogEntryOnTmdbSeries(EIGHTH, ESCAPE, null, true)).toEqual(s8);
+    for (const [title, count, year, season] of [
+      ["密室大逃脱大神版 第一季", 13, 2019, 1],
+      ["密室大逃脱大神版 第四季", 15, 2022, 4],
+    ] as const)
+      expect(placeCatalogEntrySeasonWithTmdb(counted(title, count, year), EIGHTH, ESCAPE)).toEqual({
+        placement: { season, rule: "same_year_and_count" },
+        seasons: ESCAPE,
+        targetPlacement: s8,
+      });
+    // TMDB doesn't date S8 yet: the series' last regular season, after none of a later year.
+    const undated = [...ESCAPE.slice(0, 8), { season: 8, episodeCount: 0, airYear: null }];
+    expect(placeTargetCatalogEntryOnTmdb(EIGHTH, undated, null, true)).toEqual(s8);
+  });
+
+  test("nothing moves without a confirmed series, an explicit season of that year, from 2 on", () => {
+    // The caller doesn't vouch for the series (an identity check's candidate, a media whose
+    // seasons may be Douban's own).
+    expect(placeTargetCatalogEntryOnTmdb(EIGHTH, ESCAPE)).toBeNull();
+    expect(placeOwnCatalogEntryOnTmdbSeries(EIGHTH, ESCAPE)).toBeNull();
+    // A title naming no season, or only a bare number.
+    expect(placeTargetCatalogEntryOnTmdb(entry("密室大逃脱大神版", 2026), ESCAPE, null, true)).toBe(
+      null,
+    );
+    expect(
+      placeTargetCatalogEntryOnTmdb(entry("密室大逃脱大神版8", 2026), ESCAPE, null, true),
+    ).toBeNull();
+    // TMDB's S8 of another year, or a season TMDB doesn't list.
+    expect(
+      placeTargetCatalogEntryOnTmdb(entry("密室大逃脱大神版 第八季", 2025), ESCAPE, null, true),
+    ).toBeNull();
+    expect(
+      placeTargetCatalogEntryOnTmdb(entry("密室大逃脱大神版 第九季", 2026), ESCAPE, null, true),
+    ).toBeNull();
+    // An undated S8 that isn't the series' last, or after a season of a later year.
+    const undatedMiddle = [
+      ...ESCAPE.slice(0, 8),
+      { season: 8, episodeCount: 0, airYear: null },
+      { season: 9, episodeCount: 0, airYear: 2026 },
+    ];
+    expect(placeTargetCatalogEntryOnTmdb(EIGHTH, undatedMiddle, null, true)).toBeNull();
+    // S8 dated in the entry's year places beside an S7 of a later year; undated, it doesn't.
+    expect(
+      placeTargetCatalogEntryOnTmdb(
+        EIGHTH,
+        [...ESCAPE.slice(0, 7), { season: 7, episodeCount: 14, airYear: 2027 }, ESCAPE[8]!],
+        null,
+        true,
+      ),
+    ).toEqual({ season: 8, rule: "named_season_unknown_count" });
+    expect(
+      placeTargetCatalogEntryOnTmdb(
+        EIGHTH,
+        [
+          ...ESCAPE.slice(0, 7),
+          { season: 7, episodeCount: 14, airYear: 2027 },
+          { season: 8, episodeCount: 0, airYear: null },
+        ],
+        null,
+        true,
+      ),
+    ).toBeNull();
+    // Season 1 is where the entry already is: nothing to move.
+    expect(
+      placeTargetCatalogEntryOnTmdb(entry("密室大逃脱大神版 第一季", 2019), ESCAPE, null, true),
+    ).toBeNull();
   });
 });
