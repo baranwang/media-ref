@@ -239,5 +239,22 @@ describe("a target's own entry of unknown episode count moves to the season its 
     expect(
       placeTargetCatalogEntryOnTmdb(entry("密室大逃脱大神版 第一季", 2019), ESCAPE, null, true),
     ).toBeNull();
+    // An original title naming another season leaves the entry where it is.
+    expect(
+      placeTargetCatalogEntryOnTmdb(
+        { ...EIGHTH, originalTitle: "密室大逃脱大神版 第七季" },
+        ESCAPE,
+        null,
+        true,
+      ),
+    ).toBeNull();
+    expect(
+      placeTargetCatalogEntryOnTmdb(
+        { ...EIGHTH, originalTitle: "密室大逃脱大神版 第八季" },
+        ESCAPE,
+        null,
+        true,
+      ),
+    ).toEqual({ season: 8, rule: "named_season_unknown_count" });
   });
 });

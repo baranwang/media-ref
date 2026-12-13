@@ -1014,7 +1014,11 @@ export function placeTargetCatalogEntryOnTmdb(
   if (!only || only.airYear == null) return null;
   if (only.episodeCount <= 0) {
     const explicit = titleSeasonNumber(target.title);
-    return confirmedSeries && explicit !== null && explicit >= 2
+    // The original title must not name another season (「某剧 第三季」 / 「某剧 第二季」).
+    return confirmedSeries &&
+      explicit !== null &&
+      explicit >= 2 &&
+      entryNamedSeason(target) === explicit
       ? unknownCountSeason(explicit, only.airYear, tmdbSeasons)
       : null;
   }
