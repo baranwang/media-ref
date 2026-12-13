@@ -23,7 +23,12 @@ import {
   type AdapterRegistry,
   type CollectionEvidenceResult,
 } from "./adapters/index.ts";
-import { catalogRuntimeSeconds, derivativeWorkSignal, mappedPositions } from "./derivative-work.ts";
+import {
+  catalogRuntimeSeconds,
+  derivativeWorkSignal,
+  mappedEpisodeCount,
+  mappedPositions,
+} from "./derivative-work.ts";
 import { reopenDemandsAfterSegmentMoveInTx } from "./demands.ts";
 import { createEpisodeEvidence, EpisodeFetchError } from "./episode-evidence.ts";
 import { splitInstallmentConflicts } from "./evidence-gate.ts";
@@ -309,10 +314,12 @@ export function createReviewRulesRecheckJobHandler(
             .flatMap(([, episodes]) => episodes),
         )
       : null;
+    const seasonEpisodeCount = (season: number) =>
+      catalog.seasons.find((s) => s.season === season)?.episodeCount ?? null;
     const positions = mappedPositions(
       segments,
       collection.info.featureEpisodes.length,
-      (season) => catalog.seasons.find((s) => s.season === season)?.episodeCount ?? null,
+      seasonEpisodeCount,
     );
     const evidence = await approvalEvidence(ctx.db, association.current_revision_id);
     let signal: { code: string; detail: string } | null = derivativeWorkSignal(
@@ -320,6 +327,7 @@ export function createReviewRulesRecheckJobHandler(
       collection.info,
       runtime,
       positions,
+      mappedEpisodeCount(segments, seasonEpisodeCount),
     );
 
     // Parts of one installment mapped linearly, as the evidence gate now holds them (#359). It reads

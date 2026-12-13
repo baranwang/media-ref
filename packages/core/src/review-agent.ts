@@ -48,7 +48,12 @@ import {
   type CatalogGatewayConfig,
   type CatalogTargetSnapshot,
 } from "./catalog-gateway.ts";
-import { catalogRuntimeSeconds, derivativeWorkSignal, mappedPositions } from "./derivative-work.ts";
+import {
+  catalogRuntimeSeconds,
+  derivativeWorkSignal,
+  mappedEpisodeCount,
+  mappedPositions,
+} from "./derivative-work.ts";
 import { ensureDemandExplorableNowInTx, reopenDemandsAfterRevokeInTx } from "./demands.ts";
 import type { TmdbSeasonStructure } from "./duplicate-merge-policy.ts";
 import {
@@ -567,7 +572,7 @@ function buildSystemPrompt(
     "2. approve only counts if, in this session, you fetched the collection with get_collection and every season the segments name with get_catalog_season, and you give one reason per conflict code saying why that conflict does not make the mapping wrong. Otherwise it counts as reject.",
     ...(correction
       ? [
-          "   reject_with_correction is for a submission that is wrong (for example the wrong season): give the corrected season and segments. It only counts if you fetched the collection and every corrected season in this session and the Evidence Gate's segment check passes on the correction. If the collection itself has a title or year conflict (a platform title like 年番, an upload year), give one reason per such conflict code in reasons, as for approve.",
+          "   reject_with_correction is for a submission that is wrong (for example the wrong season): give the corrected season and segments. It only counts if you fetched the collection and every corrected season in this session and the Evidence Gate's segment check passes on the correction. If the collection itself has a title, year or missing media type conflict (a platform title like 年番, an upload year or the whole run's premiere year: title_mismatch, year_mismatch, year_missing, segment_year_mismatch, media_type_missing), give one reason per such conflict code in reasons, as for approve; without it the conflict still blocks the correction.",
         ]
       : []),
   ];
@@ -578,7 +583,7 @@ function buildSystemPrompt(
     "2. keep leaves the mapping live. revoke takes it down, and exploration looks for the season again later; it only counts if, in this session, you fetched the collection with get_collection and every season the segments name with get_catalog_season, and say in opinion what is wrong. Otherwise it counts as keep.",
     ...(correction
       ? [
-          "   revoke_with_correction also gives the corrected season and segments, handed to exploration. The correction only counts if you fetched the collection and every corrected season in this session and the Evidence Gate's segment check passes on it; explain a title or year conflict of the collection itself in reasons, as for approve.",
+          "   revoke_with_correction also gives the corrected season and segments, handed to exploration. The correction only counts if you fetched the collection and every corrected season in this session and the Evidence Gate's segment check passes on it; explain a title, year or missing media type conflict of the collection itself (title_mismatch, year_mismatch, year_missing, segment_year_mismatch, media_type_missing) in reasons, as for approve.",
         ]
       : []),
   ];
@@ -752,7 +757,7 @@ const REPLY_PROPERTY = {
 const CORRECTION_REASONS_PROPERTY = {
   type: "array",
   description:
-    "One reason per title_mismatch / year_mismatch / year_missing conflict the collection itself has (its platform title, upload year or missing year), saying why it does not make the corrected mapping wrong.",
+    "One reason per title_mismatch / year_mismatch / year_missing / segment_year_mismatch / media_type_missing conflict the collection itself has (its platform title, an upload year or the whole run's premiere year, a missing year or media type), saying why it does not make the corrected mapping wrong. Without it the conflict blocks the correction.",
   items: {
     type: "object",
     properties: { code: { type: "string" }, reason: { type: "string" } },
@@ -2203,7 +2208,8 @@ export function keepsSubmission(
  * catalog's) is never the feature, whatever the model concluded and however the platform labels
  * it (#241). The catalog runtime comes from the seasons this session fetched. Durations are those
  * of the positions `segments` map, so a variety collection's shorter cuts between its full
- * episodes don't count against them (#290); a non-linear mapping names none, so every entry counts.
+ * episodes don't count against them (#290); a non-linear mapping names none, so the longest entries,
+ * as many as the catalog episodes it covers, count (#432).
  */
 function derivativeWorkBlocker(
   catalog: Pick<CatalogEvidence, "title" | "originalTitle" | "aliases" | "seasons"> | undefined,
@@ -2221,14 +2227,18 @@ function derivativeWorkBlocker(
   const episodes = Object.entries(fetched.seasonEpisodes)
     .filter(([season]) => seasons.has(Number(season)))
     .flatMap(([, list]) => list);
-  const positions = mappedPositions(segments, collection.featureEpisodes.length, (season) =>
-    knownEpisodeCount(catalog?.seasons, season),
+  const seasonEpisodeCount = (season: number) => knownEpisodeCount(catalog?.seasons, season);
+  const positions = mappedPositions(
+    segments,
+    collection.featureEpisodes.length,
+    seasonEpisodeCount,
   );
   const signal = derivativeWorkSignal(
     [catalog?.title, catalog?.originalTitle, ...(catalog?.aliases ?? [])],
     collection,
     catalogRuntimeSeconds(episodes),
     positions,
+    mappedEpisodeCount(segments, seasonEpisodeCount),
   );
   return signal ? `${signal.code}: ${signal.detail}` : null;
 }
@@ -2327,8 +2337,24 @@ async function correctionBlocker(
   // The submission already had this conflict and the model explained it.
   const explainedInSubmission = (code: string) =>
     explained.submittedCodes.includes(code) && explained.reasons.some((r) => r.code === code);
+  // A blocker that only a reason would lift says so, so the model can conclude again with it: the
+  // correction's reasons once asked only for title and year conflicts, and every 腾讯视频 correction
+  // failed on a media_type_missing the model was never told to explain (#384).
+  const failed = (step: 1 | 2, codes: readonly string[], carriable: (code: string) => boolean) => {
+    const unique = [...new Set(codes)];
+    const unexplained = unique.filter(
+      (code) =>
+        carriable(code) &&
+        explained.submittedCodes.includes(code) &&
+        !explained.reasons.some((r) => r.code === code),
+    );
+    return `correction_failed_step${step}: ${unique.join(", ")}${
+      unexplained.length > 0 ? `; no_reason_for: ${unexplained.join(", ")}` : ""
+    }`;
+  };
   // Step 1 on the correction: an episode count may differ; a title, year or missing type conflict
-  // only when it is the collection's own label, carried from the submission.
+  // only when it is the collection's own label, carried from the submission whatever season the
+  // correction moves to (腾讯视频 states no media type for any collection).
   const step1 = evaluateEvidenceGateStep1(catalog, collection, { segments });
   const identity = step1.conflicts.filter(
     (c) =>
@@ -2336,20 +2362,23 @@ async function correctionBlocker(
       !(CARRIED_IDENTITY_CONFLICT_CODES.has(c.code) && explainedInSubmission(c.code)),
   );
   if (identity.length > 0) {
-    return `correction_failed_step1: ${[...new Set(identity.map((c) => c.code))].join(", ")}`;
+    return failed(
+      1,
+      identity.map((c) => c.code),
+      (code) => CARRIED_IDENTITY_CONFLICT_CODES.has(code),
+    );
   }
   // A collection year that matches no season of the catalog, or no year, says nothing about the season.
   const yearUninformative = step1.conflicts.some(
     (c) => c.code === "year_mismatch" || c.code === "year_missing",
   );
-  // A collection year that lands on another season (an upload year, the whole run's premiere: 奇迹少女
-  // 第五季 dated 2025, season 6's year) is the collection's label too when the submission already had
-  // the season year conflict, the model explained it and the correction only moves positions within
-  // the submitted seasons (#384). A correction that moves to another season is still dated by it.
-  const submittedSeasons = new Set(cr.segments.map((s) => s.season));
-  const segmentYearCarried =
-    explainedInSubmission("segment_year_mismatch") &&
-    segments.every((s) => submittedSeasons.has(s.season));
+  // A collection year that lands on another season (an upload year, a compilation's or the whole
+  // run's premiere: 奇迹少女第五季 dated 2025, season 6's year) is the collection's label too when the
+  // submission already had the season year conflict and the model explained it (#384). It is carried
+  // to any season of the same catalog entry the correction moves to (咖宝车神 dated 2025: season 17
+  // corrected to season 15, checked title by title): the year that already failed to date the
+  // submitted season dates no other. A season year conflict the submission did not have still blocks.
+  const segmentYearCarried = explainedInSubmission("segment_year_mismatch");
   const step2 = evaluateEvidenceGateStep2({
     catalog,
     collection,
@@ -2374,7 +2403,11 @@ async function correctionBlocker(
       ),
   );
   if (blocking.length > 0) {
-    return `correction_failed_step2: ${[...new Set(blocking.map((c) => c.code))].join(", ")}`;
+    return failed(
+      2,
+      blocking.map((c) => c.code),
+      (code) => code === "segment_year_mismatch",
+    );
   }
   if (misfit) return `correction_failed_step2: ${misfit}`;
   const shared = await validateSubmissionOnSharedCollection(

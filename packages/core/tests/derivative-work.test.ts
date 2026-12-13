@@ -2,6 +2,7 @@ import { describe, expect, test } from "vite-plus/test";
 import {
   catalogRuntimeSeconds,
   derivativeWorkSignal,
+  mappedEpisodeCount,
   mappedPositions,
 } from "../src/derivative-work.ts";
 
@@ -156,6 +157,105 @@ describe("derivativeWorkSignal (#241)", () => {
       ),
     ).toBeNull();
     expect(mappedPositions([], 10, count)).toBeNull();
+  });
+
+  // 国乐无双 (#432), mapped non-linearly onto TMDB tv:322722 S1: 12 episodes, catalog runtime
+  // 7530s. Youku aeee616ef2774bebba4c files 41 entries: 12 full episodes (6696–10880s) between 12
+  // 「纯享版」, 12 「会员版」, 4 「加更版」 and a 先导 (901–3436s). Bilibili ss235793 files 36, three
+  // per episode: 「第N期｜…」 (6299–10359s), 「第N期 舞台纯享」 and 「第N期 星乐秀」.
+  const GUOYUE_FULL = [6696, 7020, 7350, 7480, 7610, 7790, 8040, 8320, 8610, 9050, 9720, 10880];
+  const guoyueYouku = {
+    title: "国乐无双",
+    featureEpisodes: [
+      { title: "先导片", durationSeconds: 901 },
+      ...GUOYUE_FULL.flatMap((full, i) => [
+        { title: `第${i + 1}期`, durationSeconds: full },
+        { title: `第${i + 1}期 纯享版`, durationSeconds: 1500 + i * 60 },
+        { title: `第${i + 1}期 会员版`, durationSeconds: 2400 + i * 80 },
+        ...(i % 3 === 2 ? [{ title: `第${i + 1}期 加更版`, durationSeconds: 1100 + i * 20 }] : []),
+      ]),
+    ].map((ep, i) => ({ index: i + 1, ...ep })),
+  };
+  const GUOYUE_BILIBILI_FULL = [
+    6299, 6850, 7120, 7400, 7530, 7700, 7980, 8200, 8650, 9100, 9800, 10359,
+  ];
+  const guoyueBilibili = {
+    title: "国乐无双",
+    featureEpisodes: GUOYUE_BILIBILI_FULL.flatMap((full, i) => [
+      { title: `第${i + 1}期｜国乐新声`, durationSeconds: full },
+      { title: `第${i + 1}期 舞台纯享`, durationSeconds: 2200 + i * 100 },
+      { title: `第${i + 1}期 星乐秀`, durationSeconds: 1000 + i * 50 },
+    ]).map((ep, i) => ({ index: i + 1, ...ep })),
+  };
+  const wholeSeason = [
+    { season: 1, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1, nonLinear: true },
+  ];
+
+  test("a non-linear whole season judges the longest entries, as many as the catalog episodes it covers (#432)", () => {
+    expect(guoyueYouku.featureEpisodes).toHaveLength(41);
+    expect(guoyueBilibili.featureEpisodes).toHaveLength(36);
+    const count = mappedEpisodeCount(wholeSeason, () => 12);
+    expect(count).toBe(12);
+    for (const collection of [guoyueYouku, guoyueBilibili]) {
+      // Every entry counts: the 纯享版 / 会员版 / 星乐秀 shorts pull the median under 40%.
+      expect(derivativeWorkSignal(["国乐无双"], collection, 7530, null)).toMatchObject({
+        code: "episode_duration_too_short",
+      });
+      expect(derivativeWorkSignal(["国乐无双"], collection, 7530, null, count)).toBeNull();
+    }
+  });
+
+  test("a non-linear whole season of 纯享版 shorts alone is still refused (#432)", () => {
+    const shorts = {
+      title: "国乐无双",
+      featureEpisodes: GUOYUE_FULL.flatMap((_, i) => [
+        { title: `第${i + 1}期 舞台纯享`, durationSeconds: 2200 + i * 100 },
+        { title: `第${i + 1}期 精华版`, durationSeconds: 1200 + i * 50 },
+      ]).map((ep, i) => ({ index: i + 1, ...ep })),
+    };
+    expect(derivativeWorkSignal(["国乐无双"], shorts, 7530, null, 12)).toMatchObject({
+      code: "episode_duration_too_short",
+      detail: "median of the 12 longest episodes 2750s against a catalog runtime of 7530s",
+    });
+    // Entries that could match the catalog episodes, all far shorter than them, are too.
+    const cuts = { title: "国乐无双", featureEpisodes: episodes(12, (i) => `第${i}期`, 2400) };
+    expect(derivativeWorkSignal(["国乐无双"], cuts, 7530, null, 12)).toMatchObject({
+      code: "episode_duration_too_short",
+    });
+  });
+
+  test("a non-linear whole season with fewer than three known durations decides nothing (#432)", () => {
+    const sparse = {
+      title: "国乐无双",
+      featureEpisodes: Array.from({ length: 12 }, (_, i) => ({
+        index: i + 1,
+        title: `第${i + 1}期`,
+        durationSeconds: i < 2 ? 120 : null,
+      })),
+    };
+    expect(derivativeWorkSignal(["国乐无双"], sparse, 3600, null, 12)).toBeNull();
+  });
+
+  test("mappedEpisodeCount counts the catalog episodes segments cover, or null when unknown", () => {
+    const count = (season: number) => (season === 1 ? 12 : season === 2 ? 0 : null);
+    expect(mappedEpisodeCount(wholeSeason, count)).toBe(12);
+    expect(
+      mappedEpisodeCount(
+        [
+          { season: 1, episodeStart: 3, episodeEnd: 5 },
+          { season: 3, episodeStart: 1, episodeEnd: 2 },
+        ],
+        count,
+      ),
+    ).toBe(5);
+    // An open end on a season whose count is unknown, or 0 (not yet known: #314).
+    expect(
+      mappedEpisodeCount([{ season: 2, episodeStart: 1, episodeEnd: null }], count),
+    ).toBeNull();
+    expect(
+      mappedEpisodeCount([{ season: 3, episodeStart: 1, episodeEnd: null }], count),
+    ).toBeNull();
+    expect(mappedEpisodeCount([], count)).toBeNull();
   });
 
   test("catalogRuntimeSeconds takes the median of listed TMDB runtimes", () => {
