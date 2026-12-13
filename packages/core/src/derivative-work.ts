@@ -77,13 +77,18 @@ export interface DerivativeWorkSignal {
  *   With `positions` (the 1-based collection positions a submission maps), only the entries
  *   at those positions count: a Youku variety collection files 「入坑必刷版」「会员版」 cuts between
  *   its full episodes, and their number says nothing about the episodes mapped (#290). Without
- *   positions (a non-linear whole-season mapping) every feature episode counts.
+ *   positions (a non-linear mapping) but with `mappedEpisodes` (how many catalog episodes it
+ *   covers, N), the N longest entries count: a variety collection files 「纯享版」「会员版」「星乐秀」
+ *   「加更版」 shorts beside its full episodes under labels no list can keep up with, while a
+ *   collection of cuts alone has no N full-length entries to offer, nor one whose catalog episodes
+ *   are far shorter than the catalog's (#432). With neither, every feature episode counts.
  */
 export function derivativeWorkSignal(
   catalogTitles: ReadonlyArray<string | null | undefined>,
   collection: Pick<CollectionInfo, "title" | "originalTitle" | "aliases" | "featureEpisodes">,
   catalogRuntimeSeconds: number | null = null,
   positions: ReadonlyArray<number> | null = null,
+  mappedEpisodes: number | null = null,
 ): DerivativeWorkSignal | null {
   const catalogMarkers = new Set(
     catalogTitles.flatMap((title) => (typeof title === "string" ? markersIn(title) : [])),
@@ -125,11 +130,22 @@ export function derivativeWorkSignal(
 
   // The mapped entries are the submission itself: one is enough to judge, as a single 速看版
   // mapped to a full episode is as wrong as twelve.
+  const longest =
+    mapped.length === 0 && mappedEpisodes !== null && mappedEpisodes > 0
+      ? longestEntries(collection.featureEpisodes, mappedEpisodes)
+      : null;
   const median =
     mapped.length > 0
       ? medianDurationSeconds(mapped, 1)
-      : medianDurationSeconds(collection.featureEpisodes);
-  const scope = mapped.length > 0 ? "median mapped episode" : "median episode";
+      : longest
+        ? medianDurationSeconds(longest, Math.min(3, mappedEpisodes!))
+        : medianDurationSeconds(collection.featureEpisodes);
+  const scope =
+    mapped.length > 0
+      ? "median mapped episode"
+      : longest
+        ? `median of the ${longest.length} longest episodes`
+        : "median episode";
   if (
     catalogRuntimeSeconds !== null &&
     catalogRuntimeSeconds >= MIN_CATALOG_RUNTIME_SECONDS &&
@@ -181,6 +197,14 @@ function extraCutSignal(
     code: "catalog_extra_cut",
     detail: `「${catalogTitle}」 has ${extraCutMarkersIn(catalogTitle).join("、")}; 「${collection.title}」 does not, and ${broadcast.length} of ${episodes.length} ${scope} are broadcast parts`,
   };
+}
+
+/** The `count` entries with the longest known durations (fewer when fewer are known). */
+function longestEntries(episodes: readonly FeatureEpisode[], count: number): FeatureEpisode[] {
+  return episodes
+    .filter((ep) => typeof ep.durationSeconds === "number" && ep.durationSeconds > 0)
+    .toSorted((a, b) => b.durationSeconds! - a.durationSeconds!)
+    .slice(0, count);
 }
 
 /** Median of the known durations, or null when fewer than `minKnown` (three) are known. */
@@ -237,4 +261,23 @@ export function mappedPositions(
     }
   }
   return [...positions].toSorted((a, b) => a - b);
+}
+
+/**
+ * How many catalog episodes `segments` cover, linear or not: an open end runs to the season's end.
+ * Null when an open end's season count is unknown (or 0, not yet known: #314), or for no segments.
+ */
+export function mappedEpisodeCount(
+  segments: ReadonlyArray<{ season: number; episodeStart: number; episodeEnd: number | null }>,
+  seasonEpisodeCount: (season: number) => number | null,
+): number | null {
+  if (segments.length === 0) return null;
+  let episodes = 0;
+  for (const s of segments) {
+    const count = seasonEpisodeCount(s.season);
+    const end = s.episodeEnd ?? (count !== null && count > 0 ? count : null);
+    if (end === null) return null;
+    episodes += Math.max(0, end - s.episodeStart + 1);
+  }
+  return episodes > 0 ? episodes : null;
 }

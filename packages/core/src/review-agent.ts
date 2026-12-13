@@ -48,7 +48,12 @@ import {
   type CatalogGatewayConfig,
   type CatalogTargetSnapshot,
 } from "./catalog-gateway.ts";
-import { catalogRuntimeSeconds, derivativeWorkSignal, mappedPositions } from "./derivative-work.ts";
+import {
+  catalogRuntimeSeconds,
+  derivativeWorkSignal,
+  mappedEpisodeCount,
+  mappedPositions,
+} from "./derivative-work.ts";
 import { ensureDemandExplorableNowInTx, reopenDemandsAfterRevokeInTx } from "./demands.ts";
 import type { TmdbSeasonStructure } from "./duplicate-merge-policy.ts";
 import {
@@ -2200,7 +2205,8 @@ export function keepsSubmission(
  * catalog's) is never the feature, whatever the model concluded and however the platform labels
  * it (#241). The catalog runtime comes from the seasons this session fetched. Durations are those
  * of the positions `segments` map, so a variety collection's shorter cuts between its full
- * episodes don't count against them (#290); a non-linear mapping names none, so every entry counts.
+ * episodes don't count against them (#290); a non-linear mapping names none, so the longest entries,
+ * as many as the catalog episodes it covers, count (#432).
  */
 function derivativeWorkBlocker(
   catalog: Pick<CatalogEvidence, "title" | "originalTitle" | "aliases" | "seasons"> | undefined,
@@ -2218,14 +2224,18 @@ function derivativeWorkBlocker(
   const episodes = Object.entries(fetched.seasonEpisodes)
     .filter(([season]) => seasons.has(Number(season)))
     .flatMap(([, list]) => list);
-  const positions = mappedPositions(segments, collection.featureEpisodes.length, (season) =>
-    knownEpisodeCount(catalog?.seasons, season),
+  const seasonEpisodeCount = (season: number) => knownEpisodeCount(catalog?.seasons, season);
+  const positions = mappedPositions(
+    segments,
+    collection.featureEpisodes.length,
+    seasonEpisodeCount,
   );
   const signal = derivativeWorkSignal(
     [catalog?.title, catalog?.originalTitle, ...(catalog?.aliases ?? [])],
     collection,
     catalogRuntimeSeconds(episodes),
     positions,
+    mappedEpisodeCount(segments, seasonEpisodeCount),
   );
   return signal ? `${signal.code}: ${signal.detail}` : null;
 }
