@@ -2029,7 +2029,7 @@ describe("review agent: reject with correction (#76)", () => {
     expect(cr.status).toBe("rejected");
     expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({
       verdict: "reject",
-      fallback: "correction_failed_step1: title_mismatch",
+      fallback: "correction_failed_step1: title_mismatch; no_reason_for: title_mismatch",
     });
     expect(await leads(ctx)).toEqual([]);
   });
@@ -2398,15 +2398,24 @@ describe("review agent: reject with correction (#76)", () => {
     await ctx.drain();
 
     expect((await ctx.changeRequest(id)).evidence).toMatchObject({
-      reviewAgent: { verdict: "reject", fallback: "correction_failed_step1: year_mismatch" },
+      reviewAgent: {
+        verdict: "reject",
+        fallback: "correction_failed_step1: year_mismatch; no_reason_for: year_mismatch",
+      },
     });
     expect(await leads(ctx)).toEqual([]);
   });
 
-  test("a season's year still decides a correction when the collection's year matches a season: explaining it does not help", async () => {
-    // The collection is from 2026, season 8's year; season 7 aired in 2024.
+  test("a season year the submission already had and the model explained no longer decides the corrected season; the season's own episodes still do (#384)", async () => {
+    // The collection is from 2026, season 8's year; season 6 aired in 2022 and season 7 in 2024.
+    // The submission on season 6 already failed the year, so the explained year is carried; but
+    // season 7 has 12 episodes and the collection 10 entries.
     const ctx = track(
-      await setup(correctsTo(7, [{ code: "segment_year_mismatch", reason: "年份不重要" }])),
+      await setup(
+        correctsTo(7, [
+          { code: "segment_year_mismatch", reason: "合集年份是上架年，集名已逐条核对" },
+        ]),
+      ),
     );
     const id = await submitAsHuman(ctx);
 
@@ -2415,9 +2424,12 @@ describe("review agent: reject with correction (#76)", () => {
     expect((await ctx.changeRequest(id)).evidence).toMatchObject({
       reviewAgent: {
         verdict: "reject",
-        fallback: expect.stringMatching(/^correction_failed_step2: .*segment_year_mismatch/),
+        fallback: expect.not.stringContaining("segment_year_mismatch"),
       },
     });
+    expect(
+      ((await ctx.changeRequest(id)).evidence as Record<string, any>).reviewAgent.fallback,
+    ).toMatch(/^correction_failed_step2: /);
     expect(await leads(ctx)).toEqual([]);
   });
 
@@ -5814,18 +5826,15 @@ describe("review agent: a correction keeps the submission's explained segment ye
     expect(leads).toEqual([expect.objectContaining({ native_id: tencentS4.nativeId, season: 4 })]);
   });
 
-  test("a correction that moves to a season the submission did not have is still dated by the collection", async () => {
-    // Season 4 aired in 2021; the collection says 2025.
+  test("the submission's explained segment year carries to another season of the same work", async () => {
+    // Season 4 aired in 2021; the collection says 2025, as it said for the submitted season 5.
     const { reviewAgent, leads } = await run(
       corrects("youku", youkuS5.nativeId, runs(4, [[1, 1, 26]])),
       miraculousRegistry(),
       youkuS5,
     );
-    expect(reviewAgent).toMatchObject({
-      concluded: "reject_with_correction",
-      fallback: "correction_failed_step2: segment_year_mismatch",
-    });
-    expect(leads).toEqual([]);
+    expect(reviewAgent).toMatchObject({ verdict: "reject_with_correction", fallback: null });
+    expect(leads).toEqual([expect.objectContaining({ native_id: youkuS5.nativeId, season: 4 })]);
   });
 
   test("a segment year the correction introduces is not carried", async () => {
@@ -5843,8 +5852,16 @@ describe("review agent: a correction keeps the submission's explained segment ye
   });
 
   test.each([
-    ["segment_year_mismatch", youkuS5, "correction_failed_step2: segment_year_mismatch"],
-    ["media_type_missing", tencentS4, "correction_failed_step1: media_type_missing"],
+    [
+      "segment_year_mismatch",
+      youkuS5,
+      "correction_failed_step2: segment_year_mismatch; no_reason_for: segment_year_mismatch",
+    ],
+    [
+      "media_type_missing",
+      tencentS4,
+      "correction_failed_step1: media_type_missing; no_reason_for: media_type_missing",
+    ],
   ] as const)(
     "without a reason for it, the submission's %s still blocks the correction",
     async (code, submission, fallback) => {
@@ -5868,6 +5885,302 @@ describe("review agent: a correction keeps the submission's explained segment ye
     expect(reviewAgent).toMatchObject({
       concluded: "reject_with_correction",
       fallback: expect.stringContaining("media_type_mismatch"),
+    });
+    expect(leads).toEqual([]);
+  });
+});
+
+// Corrections still rejected after the first #384 fix (2026-12-11), replayed offline. 咖宝车神
+// (TMDB tv 96121) aired seasons 13–18 in CARBOT_SEASON_YEARS; its platform collections are dated by
+// an upload year (2025, season 18's year), so a collection of season 15 submitted as season 17
+// already fails the season year, and the correction to season 15 moves to another season. TMDB tv
+// 2304 season 14 sits at positions 355–374 of a 腾讯视频 collection that states no media type.
+const CARBOT_SEASON_YEARS: Record<number, number> = {
+  13: 2023,
+  14: 2023,
+  15: 2024,
+  16: 2024,
+  17: 2024,
+  18: 2025,
+};
+const TV2304_SEASON_YEARS = [
+  2011, 2012, 2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024,
+];
+
+function reopenedSamplesStub(request: ExternalHttpRequest): ExternalHttpResponse {
+  const url = request.url;
+  if (request.namespace === "tmdb") {
+    const show = url.match(/\/tv\/(96121|2304)(?:\/season\/(\d+))?/);
+    if (show) {
+      const years =
+        show[1] === "96121"
+          ? Array.from({ length: 18 }, (_, i) => CARBOT_SEASON_YEARS[i + 1] ?? 2010 + i)
+          : TV2304_SEASON_YEARS;
+      const count = 20;
+      if (show[2]) {
+        const season = Number(show[2]);
+        return jsonResponse(url, {
+          episodes: Array.from({ length: count }, (_, i) => ({
+            episode_number: i + 1,
+            name: "",
+            air_date: `${years[season - 1]}-03-01`,
+            runtime: 12,
+          })),
+        });
+      }
+      return jsonResponse(url, {
+        id: Number(show[1]),
+        name: show[1] === "96121" ? "咖宝车神" : "tv 2304",
+        original_name: show[1] === "96121" ? "헬로카봇" : "tv 2304",
+        first_air_date: `${years[0]}-03-01`,
+        seasons: years.map((year, i) => ({
+          season_number: i + 1,
+          episode_count: count,
+          air_date: `${year}-03-01`,
+        })),
+        external_ids: { imdb_id: null, tvdb_id: null },
+      });
+    }
+  }
+  return miraculousAndPokemonStub(request);
+}
+
+const REOPENED_COLLECTIONS: Record<string, Omit<CollectionInfo, "featureEpisodes">> = {
+  // 优酷 咖宝车神 (season 15's episodes) dated by its upload year.
+  fbbc176828734f08860e: {
+    namespace: "youku",
+    canonicalId: "fbbc176828734f08860e",
+    title: "咖宝车神",
+    year: 2025,
+    mediaType: "tv",
+    featureEpisodeCount: 20,
+  },
+  // 腾讯视频 咖宝车神: no media type either.
+  mzc00200dbls6xy: {
+    namespace: "tencent",
+    canonicalId: "mzc00200dbls6xy",
+    title: "咖宝车神",
+    year: 2025,
+    mediaType: null,
+    featureEpisodeCount: 20,
+  },
+  // 腾讯视频, the whole run: season 14 at positions 355–374, dated by season 14's year.
+  "7xjb3eflneei42w": {
+    namespace: "tencent",
+    canonicalId: "7xjb3eflneei42w",
+    title: "tv 2304",
+    year: 2024,
+    mediaType: null,
+    featureEpisodeCount: 374,
+  },
+};
+
+const reopenedRegistry = createAdapterRegistry(
+  [youkuAdapter, tencentAdapter].map((adapter) => ({
+    ...adapter,
+    async canonicalize(raw: string) {
+      return raw;
+    },
+    async fetchCollection(id: string) {
+      const collection = REOPENED_COLLECTIONS[id]!;
+      return {
+        status: "found" as const,
+        info: {
+          ...collection,
+          featureEpisodes: Array.from({ length: collection.featureEpisodeCount! }, (_, i) => ({
+            index: i + 1,
+            durationSeconds: 720,
+          })),
+        },
+      };
+    },
+  })),
+);
+
+describe("review agent: corrections rejected after the first #384 fix (#384 reopened)", () => {
+  const handles: TestDbHandle[] = [];
+
+  afterEach(async () => {
+    while (handles.length > 0) {
+      await handles.pop()!.cleanup();
+    }
+  });
+
+  const OPINION = "平台集名与 TMDB 集名逐条核对：原提交季或位置不对，改正如下";
+
+  /**
+   * Fetches the collection and every corrected season, then rejects with the correction. Its
+   * reasons explain the conflicts named in `explains` (the old prompt asked only for title and
+   * year conflicts); a second conclusion adds a reason for each code a code check said lacked one,
+   * as a model following that message would.
+   */
+  const corrects =
+    (
+      namespace: string,
+      nativeId: string,
+      segments: CorrectionSegment[],
+      explains: (codes: string[]) => string[] = (codes) => codes,
+    ): ScriptedModel =>
+    (request) => {
+      const turn = turnOf(request);
+      const seasons = [...new Set(segments.map((s) => s.season))];
+      if (turn === 0) {
+        return reply(turn, [
+          ["get_collection", { namespace, id: nativeId }],
+          ...seasons.map((season): [string, ModelToolCall["arguments"]] => [
+            "get_catalog_season",
+            { season },
+          ]),
+        ]);
+      }
+      if (turn === 1 || turn === 2) {
+        const sentBack = request.messages
+          .filter((m) => m.role === "tool")
+          .map((m) => m.content.match(/no_reason_for: ([a-z_, ]+)/)?.[1] ?? "")
+          .join(",")
+          .split(",")
+          .map((code) => code.trim())
+          .filter(Boolean);
+        const codes = [...new Set([...explains(conflictCodes(request)), ...sentBack])];
+        return reply(turn, [
+          [
+            "reject_with_correction",
+            {
+              opinion: OPINION,
+              season: seasons[0],
+              segments,
+              reasons: codes.map((code) => ({
+                code,
+                reason: "合集年份是平台上架年，腾讯视频不给类型；季和集名已逐条核对",
+              })),
+            },
+          ],
+        ]);
+      }
+      return reply(turn, [["reject", { opinion: OPINION }]]);
+    };
+
+  const run = async (
+    model: ScriptedModel,
+    submission: {
+      namespace: "youku" | "tencent";
+      nativeId: string;
+      targetExternalKey: string;
+      segments: SegmentInput[];
+    },
+  ) => {
+    const ctx = await setup(model, {}, reopenedRegistry, {}, reopenedSamplesStub);
+    handles.push(ctx.testDb);
+    const id = await ctx.submit(submission.nativeId, {
+      namespace: submission.namespace,
+      targetExternalKey: submission.targetExternalKey,
+      segments: submission.segments,
+    });
+    await ctx.drain();
+    const cr = await ctx.changeRequest(id);
+    return {
+      cr,
+      outbound: ctx.outbound,
+      gateCodes: conflictCodes(ctx.outbound.modelRequests[0]!),
+      reviewAgent: (cr.evidence as Record<string, any>).reviewAgent,
+      leads: await ctx.testDb.readDb.selectFrom("leads").selectAll().execute(),
+    };
+  };
+
+  const linear = (season: number, episodeEnd: number, targetEpisodeStart = 1): SegmentInput[] => [
+    { season, episodeStart: 1, episodeEnd, targetEpisodeStart, baseline: "tmdb" },
+  ];
+  const carbotS15 = runs(15, [[1, 1, 20]]);
+  const tv2304S14 = runs(14, [[355, 1, 20]]);
+
+  test("优酷 咖宝车神 dated 2025, submitted as season 17: the correction to season 15 carries the explained segment year", async () => {
+    const { gateCodes, reviewAgent, leads } = await run(
+      corrects("youku", "fbbc176828734f08860e", carbotS15),
+      {
+        namespace: "youku",
+        nativeId: "fbbc176828734f08860e",
+        targetExternalKey: "tmdb:tv:96121",
+        segments: linear(17, 20),
+      },
+    );
+    expect(gateCodes).toContain("segment_year_mismatch");
+    expect(gateCodes).not.toContain("year_mismatch");
+    expect(reviewAgent).toMatchObject({
+      verdict: "reject_with_correction",
+      fallback: null,
+      correction: { season: 15, segments: carbotS15 },
+    });
+    expect(leads).toEqual([
+      expect.objectContaining({ native_id: "fbbc176828734f08860e", season: 15 }),
+    ]);
+  });
+
+  test("腾讯视频 咖宝车神 with no media type, season 17 corrected to season 15: both explained conflicts carry", async () => {
+    const { gateCodes, reviewAgent, leads } = await run(
+      corrects("tencent", "mzc00200dbls6xy", carbotS15),
+      {
+        namespace: "tencent",
+        nativeId: "mzc00200dbls6xy",
+        targetExternalKey: "tmdb:tv:96121",
+        segments: linear(17, 20),
+      },
+    );
+    expect(gateCodes).toEqual(
+      expect.arrayContaining(["media_type_missing", "segment_year_mismatch"]),
+    );
+    expect(reviewAgent).toMatchObject({ verdict: "reject_with_correction", fallback: null });
+    expect(leads).toEqual([expect.objectContaining({ native_id: "mzc00200dbls6xy", season: 15 })]);
+  });
+
+  test("腾讯视频 tv 2304 season 14 at the wrong positions: a model that explains only title and year conflicts is told the missing reason and the correction passes", async () => {
+    const { outbound, gateCodes, reviewAgent, leads } = await run(
+      corrects("tencent", "7xjb3eflneei42w", tv2304S14, (codes) =>
+        codes.filter((code) => code.startsWith("title_") || code.startsWith("year_")),
+      ),
+      {
+        namespace: "tencent",
+        nativeId: "7xjb3eflneei42w",
+        targetExternalKey: "tmdb:tv:2304",
+        segments: linear(14, 20, 335),
+      },
+    );
+    expect(gateCodes).toContain("media_type_missing");
+    expect(gateCodes).not.toContain("segment_year_mismatch");
+    // The tool schema and the prompt ask for a reason for the missing media type.
+    const first = outbound.modelRequests[0]!;
+    const schema = first.tools!.find((t) => t.name === "reject_with_correction")!;
+    expect(JSON.stringify(schema.parameters)).toContain("media_type_missing");
+    expect(first.messages[0]!.content).toContain("media_type_missing");
+    // The first conclusion came back naming the reason it lacked.
+    const sentBack = outbound.modelRequests
+      .flatMap((r) => r.messages)
+      .filter((m) => m.role === "tool" && m.content.includes("CODE_CHECK_FAILED"));
+    expect(sentBack[0]?.content).toContain(
+      "correction_failed_step1: media_type_missing; no_reason_for: media_type_missing",
+    );
+    expect(reviewAgent).toMatchObject({
+      verdict: "reject_with_correction",
+      fallback: null,
+      correction: { season: 14, segments: tv2304S14 },
+    });
+    expect(leads).toEqual([expect.objectContaining({ native_id: "7xjb3eflneei42w", season: 14 })]);
+  });
+
+  test("a correction to another season the collection's year does date is still blocked when the submission had no season year conflict", async () => {
+    // Submitted as season 18, the year 2025 names; the correction to season 15 introduces it.
+    const { gateCodes, reviewAgent, leads } = await run(
+      corrects("tencent", "mzc00200dbls6xy", carbotS15),
+      {
+        namespace: "tencent",
+        nativeId: "mzc00200dbls6xy",
+        targetExternalKey: "tmdb:tv:96121",
+        segments: linear(18, 20),
+      },
+    );
+    expect(gateCodes).not.toContain("segment_year_mismatch");
+    expect(reviewAgent).toMatchObject({
+      concluded: "reject_with_correction",
+      fallback: "correction_failed_step2: segment_year_mismatch",
     });
     expect(leads).toEqual([]);
   });
