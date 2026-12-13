@@ -424,6 +424,7 @@ export {
   titleSeasonNumber,
   titleSeasonSuffix,
   titlesWithoutPlacedSeasonNumber,
+  titlesWithoutPlacedSeasonName,
   tmdbSeasonNamePlacement,
   tmdbSeasonStructure,
   verifyAutoMergeEligibilityInTx,

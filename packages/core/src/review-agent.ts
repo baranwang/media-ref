@@ -1911,7 +1911,10 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
           await rejectPlainly(trx, {
             ...reviewAgent,
             verdict: "reject",
-            fallback: `approval_failed: ${error.code}`,
+            // The merge's own refusal, when that left the overlap, says why (#433).
+            fallback: error.mergeBlockReason
+              ? `approval_failed: ${error.code} (merge_blocked: ${error.mergeBlockReason})`
+              : `approval_failed: ${error.code}`,
           });
           return;
         }
