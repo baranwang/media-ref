@@ -19,6 +19,7 @@ import {
   enqueuePendingReviews,
   ensureExplorationAgentUser,
   EXPLORATION_AGENT_USER_ID,
+  iqiyiAdapter,
   tencentAdapter,
   youkuAdapter,
   type AdapterRegistry,
@@ -6181,6 +6182,217 @@ describe("review agent: corrections rejected after the first #384 fix (#384 reop
     expect(reviewAgent).toMatchObject({
       concluded: "reject_with_correction",
       fallback: "correction_failed_step2: segment_year_mismatch",
+    });
+    expect(leads).toEqual([]);
+  });
+});
+
+// 爱奇艺「小猪佩奇 第12季」(8772184898375501, 26 entries of 300 s, all listed 2026-08-03) holds
+// TMDB tv 12225 (小猪佩奇) season 9 out of order (#444). TMDB has seasons 1–9 only, so the submitted
+// season 12 does not exist and no season year conflict can arise at submission. Season 9 premiered
+// in 2025: E1–17 aired 2025-08 to 11, E18–26 in 2026-03; the collection is dated 2026.
+const PEPPA_SEASONS = [
+  { season: 1, count: 52, date: "2004-01-08" },
+  { season: 2, count: 52, date: "2006-01-02" },
+  { season: 3, count: 52, date: "2009-03-23" },
+  { season: 4, count: 52, date: "2011-02-14" },
+  { season: 5, count: 52, date: "2017-03-06" },
+  { season: 6, count: 52, date: "2019-03-04" },
+  { season: 7, count: 52, date: "2021-03-01" },
+  { season: 8, count: 52, date: "2023-03-06" },
+  { season: 9, count: 63, date: "2025-08-04" },
+];
+
+function peppaAirDate(season: number, episode: number): string {
+  if (season !== 9) {
+    return PEPPA_SEASONS[season - 1]!.date;
+  }
+  if (episode <= 17) {
+    return `2025-${String(8 + Math.floor((episode - 1) / 5)).padStart(2, "0")}-04`;
+  }
+  return `2026-03-${String(Math.min(episode - 17, 28)).padStart(2, "0")}`;
+}
+
+function peppaStub(request: ExternalHttpRequest): ExternalHttpResponse {
+  const url = request.url;
+  const show = request.namespace === "tmdb" ? url.match(/\/tv\/12225(?:\/season\/(\d+))?/) : null;
+  if (show?.[1]) {
+    const season = Number(show[1]);
+    return jsonResponse(url, {
+      episodes: Array.from({ length: PEPPA_SEASONS[season - 1]!.count }, (_, i) => ({
+        episode_number: i + 1,
+        name: "",
+        air_date: peppaAirDate(season, i + 1),
+        runtime: 5,
+      })),
+    });
+  }
+  if (show) {
+    return jsonResponse(url, {
+      id: 12225,
+      name: "小猪佩奇",
+      original_name: "Peppa Pig",
+      first_air_date: "2004-01-08",
+      seasons: PEPPA_SEASONS.map(({ season, count, date }) => ({
+        season_number: season,
+        episode_count: count,
+        air_date: date,
+      })),
+      external_ids: { imdb_id: null, tvdb_id: null },
+    });
+  }
+  return httpStub(request);
+}
+
+/** 爱奇艺 小猪佩奇「第12季」, dated 2026 as listed, or by `year`. */
+const peppaRegistry = (year = 2026) =>
+  createAdapterRegistry([
+    {
+      ...iqiyiAdapter,
+      async canonicalize(raw: string) {
+        return raw;
+      },
+      async fetchCollection(id: string) {
+        return {
+          status: "found" as const,
+          info: {
+            namespace: "iqiyi" as const,
+            canonicalId: id,
+            title: "小猪佩奇 第12季",
+            year,
+            mediaType: "tv" as const,
+            featureEpisodeCount: 26,
+            featureEpisodes: Array.from({ length: 26 }, (_, i) => ({
+              index: i + 1,
+              durationSeconds: 300,
+            })),
+          },
+        };
+      },
+    },
+  ]);
+
+// The model's correction of 214c9857, checked title by title against TMDB season 9.
+const PEPPA_S9_CORRECTION = runs(9, [
+  [1, 1, 4],
+  [5, 12, 2],
+  [7, 5],
+  [8, 10, 2],
+  [10, 6, 4],
+  [14, 18, 4],
+  [18, 14, 2],
+  [20, 22],
+  [21, 16, 2],
+  [23, 23, 4],
+]);
+
+describe("review agent: a correction from a season the catalog lacks, dated by a later segment (#444)", () => {
+  const handles: TestDbHandle[] = [];
+
+  afterEach(async () => {
+    while (handles.length > 0) {
+      await handles.pop()!.cleanup();
+    }
+  });
+
+  const OPINION = "平台第12季是爱奇艺自己的季号：集名逐条核对，对应 TMDB 第 9 季";
+  const NATIVE_ID = "8772184898375501";
+
+  /**
+   * Fetches the collection and the corrected season, then rejects with the correction, explaining
+   * every conflict the submission had except `unexplained`, and every code a code check sent back.
+   */
+  const corrects =
+    (segments: CorrectionSegment[], unexplained: string[] = []): ScriptedModel =>
+    (request) => {
+      const turn = turnOf(request);
+      const seasons = [...new Set(segments.map((s) => s.season))];
+      if (turn === 0) {
+        return reply(turn, [
+          ["get_collection", { namespace: "iqiyi", id: NATIVE_ID }],
+          ...seasons.map((season): [string, ModelToolCall["arguments"]] => [
+            "get_catalog_season",
+            { season },
+          ]),
+        ]);
+      }
+      if (turn === 1 || turn === 2) {
+        const sentBack = request.messages
+          .filter((m) => m.role === "tool")
+          .map((m) => m.content.match(/no_reason_for: ([a-z_, ]+)/)?.[1] ?? "")
+          .join(",")
+          .split(",")
+          .map((code) => code.trim())
+          .filter(Boolean);
+        const codes = [
+          ...new Set([...conflictCodes(request), "segment_year_mismatch", ...sentBack]),
+        ].filter((code) => !unexplained.includes(code));
+        return reply(turn, [
+          [
+            "reject_with_correction",
+            {
+              opinion: OPINION,
+              season: seasons[0],
+              segments,
+              reasons: codes.map((code) => ({
+                code,
+                reason: "合集年份是爱奇艺上架年，第 9 季 E18–26 在 2026 年播出；集名已逐条核对",
+              })),
+            },
+          ],
+        ]);
+      }
+      return reply(turn, [["reject", { opinion: OPINION }]]);
+    };
+
+  const run = async (model: ScriptedModel, year?: number) => {
+    const ctx = await setup(model, {}, peppaRegistry(year), {}, peppaStub);
+    handles.push(ctx.testDb);
+    const id = await ctx.submit(NATIVE_ID, {
+      namespace: "iqiyi",
+      targetExternalKey: "tmdb:tv:12225",
+      segments: [
+        { season: 12, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1, baseline: "tmdb" },
+      ],
+    });
+    await ctx.drain();
+    const cr = await ctx.changeRequest(id);
+    return {
+      gateCodes: conflictCodes(ctx.outbound.modelRequests[0]!),
+      reviewAgent: (cr.evidence as Record<string, any>).reviewAgent,
+      leads: await ctx.testDb.readDb.selectFrom("leads").selectAll().execute(),
+    };
+  };
+
+  test("爱奇艺 小猪佩奇 第12季 dated 2026: the correction to season 9, whose E18–21 segment aired in 2026, passes", async () => {
+    const { gateCodes, reviewAgent, leads } = await run(corrects(PEPPA_S9_CORRECTION));
+    expect(gateCodes).toContain("segment_season_not_found");
+    expect(gateCodes).not.toContain("segment_year_mismatch");
+    expect(reviewAgent).toMatchObject({
+      verdict: "reject_with_correction",
+      fallback: null,
+      correction: { season: 9, segments: PEPPA_S9_CORRECTION },
+    });
+    expect(leads).toEqual([expect.objectContaining({ native_id: NATIVE_ID, season: 9 })]);
+  });
+
+  test("a collection dated by season 9's premiere (2025) corrected to season 8 (2023) is still blocked on the season year", async () => {
+    // 2025 starts no segment of the correction: the year names season 9, not the season corrected to.
+    const { reviewAgent, leads } = await run(corrects(runs(8, [[1, 1, 26]])), 2025);
+    expect(reviewAgent).toMatchObject({
+      concluded: "reject_with_correction",
+      fallback: expect.stringMatching(/^correction_failed_step2: .*segment_year_mismatch/),
+    });
+    expect(leads).toEqual([]);
+  });
+
+  test("a correction to season 8 (2023), none of whose episodes aired in 2026, without a reason for the year is blocked and told which reason it lacks", async () => {
+    const { reviewAgent, leads } = await run(
+      corrects(runs(8, [[1, 1, 26]]), ["year_mismatch", "segment_year_mismatch"]),
+    );
+    expect(reviewAgent).toMatchObject({
+      concluded: "reject_with_correction",
+      fallback: expect.stringMatching(/no_reason_for: .*year_mismatch/),
     });
     expect(leads).toEqual([]);
   });
