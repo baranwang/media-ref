@@ -3870,6 +3870,168 @@ describe("catalog-group exploration", () => {
     expect(await mergedInto()).toBeNull();
   });
 
+  // #434: Douban lists 0 集 for a season just started, so only the season its title names places it,
+  // on a series another media holds confirmed (#394). That placement is then the identity evidence:
+  // the entry's guests and the series' cast don't overlap. Earlier seasons' counts are illustrative.
+  const WORLD = {
+    id: 337_644,
+    name: "我合成了全世界",
+    originalName: "我合成了全世界",
+    seasons: [
+      [1, 300, 2025],
+      [2, 320, 2026],
+      [3, 351, 2026],
+    ] satisfies SeriesSeason[],
+  };
+  const world3 = {
+    title: "我合成了全世界第3季",
+    originalTitle: "我合成了全世界第3季",
+    douban: "39034329",
+    entry: { year: 2026, episodes: 0 },
+    series: WORLD,
+    submit: { nativeId: "tv:337644", season: 3 },
+  };
+  const singForYou3 = {
+    title: "有你的恋歌 第三季",
+    originalTitle: "有你的恋歌 第三季",
+    douban: "38931734",
+    entry: { year: 2026, episodes: 0 },
+    series: {
+      id: 281_511,
+      name: "有你的恋歌",
+      originalName: "有你的恋歌",
+      seasons: [
+        [1, 16, 2024],
+        [2, 16, 2025],
+        [3, 18, 2026],
+      ] satisfies SeriesSeason[],
+    },
+    submit: { nativeId: "tv:281511", season: 3 },
+  };
+
+  test.each([
+    ["我合成了全世界第3季", world3],
+    ["有你的恋歌 第三季", singForYou3],
+  ])(
+    "an entry of unknown count on its title's season of the parent's series passes the identity check (#434): %s",
+    async (_, sample) => {
+      const { testDb, mediaId, parentId, toolReplies, mergedInto, runJobs } =
+        await setupNumberedSeason({ ...sample, parent: true });
+
+      expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+      expect(toolReplies).toEqual([]);
+      expect(await mergedInto()).toBe(parentId);
+      expect(await externalIds(testDb, mediaId)).toEqual([]);
+    },
+  );
+
+  test("an entry of unknown count without the parent, its season or its year is not submitted (#434)", async () => {
+    // 全球死考…第三季 (Douban 2026-09, 主角「夜林」) is another work than tv:342276 (主角「叶林」, S3
+    // 2026-11-26), which no media holds: its title's season alone is no evidence.
+    const sameTitle = await setupNumberedSeason({
+      title: "全球死考：刚下刑场你让我去考试第三季",
+      originalTitle: "全球死考：刚下刑场你让我去考试第三季",
+      douban: "37000434",
+      entry: { year: 2026, episodes: 0 },
+      series: {
+        id: 342_276,
+        name: "全球死考：刚下刑场你让我去考试",
+        originalName: "全球死考：刚下刑场你让我去考试",
+        seasons: [
+          [1, 280, 2025],
+          [2, 300, 2026],
+          [3, 311, 2026],
+        ],
+      },
+      submit: { nativeId: "tv:342276", season: 3 },
+    });
+    // A title naming no season: S2 and S3 of 2026 can't be told apart.
+    const unnamed = await setupNumberedSeason({
+      ...world3,
+      title: "我合成了全世界",
+      originalTitle: "我合成了全世界",
+      parent: true,
+    });
+    // TMDB's S3 aired in 2026, the entry in 2027.
+    const otherYear = await setupNumberedSeason({
+      ...world3,
+      entry: { year: 2027, episodes: 0 },
+      parent: true,
+    });
+
+    for (const { testDb, mediaId, toolReplies, mergedInto, runJobs } of [
+      sameTitle,
+      unnamed,
+      otherYear,
+    ]) {
+      expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+      expect(toolReplies[0]).toMatchObject({ ok: false, error: "SEASON_NOT_PLACEABLE" });
+      expect(await externalIds(testDb, mediaId)).toEqual([]);
+      expect(await mergedInto()).toBeNull();
+    }
+  });
+
+  test("a same-title series another media holds, with the same season named, stays ambiguous (#434)", async () => {
+    // Illustrative: a second 「我合成了全世界」 in the library whose S3 also aired in 2026.
+    const twin = {
+      id: 337_645,
+      name: "我合成了全世界",
+      originalName: "我合成了全世界",
+      seasons: [
+        [1, 100, 2025],
+        [2, 100, 2026],
+        [3, 100, 2026],
+      ] satisfies SeriesSeason[],
+    };
+    const { testDb, mediaId, toolReplies, mergedInto, runJobs } = await setupNumberedSeason({
+      ...world3,
+      others: [twin],
+      parent: true,
+    });
+    const holder = await testDb.writeDb
+      .insertInto("media")
+      .values({ type: "tv", baseline: "tmdb", title: twin.name, year: 2025, seasons: "[]" })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await testDb.writeDb
+      .insertInto("associations")
+      .values({
+        media_id: holder.id,
+        namespace: "tmdb",
+        native_id: `tv:${twin.id}`,
+        status: "confirmed",
+        is_external_id: true,
+        source: "sync",
+      })
+      .execute();
+
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({
+      ok: false,
+      error: "IDENTITY_CHECK_FAILED",
+      reason: "ambiguous_tmdb_find",
+    });
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+    expect(await mergedInto()).toBeNull();
+  });
+
+  test("an entry of unknown count submitted without its season is no placement evidence (#434)", async () => {
+    const { testDb, mediaId, toolReplies, mergedInto, runJobs } = await setupNumberedSeason({
+      ...world3,
+      submit: { nativeId: "tv:337644" },
+      parent: true,
+    });
+
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({
+      ok: false,
+      error: "IDENTITY_CHECK_FAILED",
+      reason: "insufficient_identity_evidence",
+    });
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+    expect(await mergedInto()).toBeNull();
+  });
+
   // #414: 卧底厨神 (Douban 38482054, 언더커버 셰프: 2026, 10 集) is tv:323204, which a same-title media
   // holds confirmed with tvdb:478177. tv:328951 is named 「重复」, its only alias 卧底厨神, its S1 the
   // same 10 episodes on the same dates, with no IDs or cast of its own. Episode names are illustrative:

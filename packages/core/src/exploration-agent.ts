@@ -2997,6 +2997,19 @@ function createTmdbLookup(
     if (named === null || placeEntrySeason(candidate)?.season !== named) return false;
     return isConfirmedParentOnce(candidate);
   };
+  /**
+   * Whether this per-season entry, its episode count still unknown (0), lands on `candidate`'s
+   * season its title names in the entry's air year, on a series another media already holds
+   * confirmed (#394). The parent's own link stands in for the count no Douban 0 集 can match, so
+   * it is identity evidence like a count match (我合成了全世界第3季 → tv:337644 S3, #434); the
+   * merge into the parent checks the placement again. A same-title show no media holds places
+   * nothing this way: 全球死考…第三季 is not tv:342276's S3 by its title alone.
+   */
+  const namedSeasonPlacesEntry = async (candidate: TmdbIdentityDetails) => {
+    if (ctx.media.type !== "tv" || !candidate.externalIds.tmdb) return false;
+    if (placeEntrySeason(candidate, true)?.rule !== "named_season_unknown_count") return false;
+    return isConfirmedParentOnce(candidate);
+  };
   const submit = async (
     candidate: TmdbIdentityDetails,
     budget = taskBudget,
@@ -3037,7 +3050,9 @@ function createTmdbLookup(
       }
       // A rival the same placement rules reach has the same evidence the submission relied on.
       const rivalRange = entryRange !== null && (await couldHoldEntryRange(other, budget.signal));
-      const rivalPlaced = (seasonPlaced && countPlacesEntry(other)) || rivalRange;
+      const rivalPlaced =
+        (seasonPlaced && (countPlacesEntry(other) || (await namedSeasonPlacesEntry(other)))) ||
+        rivalRange;
       // The submission is the parent's confirmed series and holds the entry on the season its title
       // names. A same-title show none of whose listed seasons holds it by year and count is another
       // show: 无耻之徒 第六季 (2009, 16 集) is UK tv:1906 S6, not US tv:34307, whose S6 is 2016's 12
@@ -3075,6 +3090,7 @@ function createTmdbLookup(
     submit,
     placeEntrySeason,
     countPlacesEntry,
+    namedSeasonPlacesEntry,
     checkEntryRange,
     isConfirmedParent,
   };
@@ -3261,6 +3277,7 @@ async function runTmdbAgentFallback(
         outcome = result;
         return { ok: true };
       }
+      let placedSeason = false;
       if (namedSeason) {
         // The merge places the target's season by these rules; a season they don't reach is a guess.
         // An entry of unknown episode count places by its title's season only on a series another
@@ -3277,9 +3294,11 @@ async function runTmdbAgentFallback(
               "The target's single season does not match that TMDB season by air year and episode count (the same count, or parts of its episodes in the season its title names), nor, with its episode count still unknown (0), by the season its title names in the same air year on a series already in the library. If no season does, call `mark_not_found`.",
           };
         }
+        // Only a count match, or the season its title names on the parent's confirmed series
+        // (#434), is identity evidence; the identity check still decides the rest.
+        placedSeason =
+          lookup.countPlacesEntry(candidate) || (await lookup.namedSeasonPlacesEntry(candidate));
       }
-      // Only a count match is identity evidence; the identity check still decides the rest.
-      const placedSeason = namedSeason && lookup.countPlacesEntry(candidate);
       const result = await lookup.submit(candidate, budget, placedSeason);
       if (!("status" in result))
         return { ok: false, error: "IDENTITY_CHECK_FAILED", reason: result.reason };
