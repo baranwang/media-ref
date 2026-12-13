@@ -4404,6 +4404,34 @@ describe("catalog-group exploration", () => {
       },
       true,
     ],
+    [
+      // Illustrative: the rival's S1 of this year has aired 4 episodes of late, and TMDB lists a
+      // planned S2 for next year, which shows nothing about S1 being over.
+      "the show's later season of the named season is only planned",
+      {
+        ...dadWhere1,
+        entry: { year: 2026, episodes: 20 },
+        series: { ...DAD_WHERE, seasons: [[1, 20, 2026]] satisfies SeriesSeason[] },
+        others: [
+          {
+            ...DAD_WHERE_MBC,
+            seasons: [
+              [1, 4, 2026],
+              [2, 12, 2027],
+            ] satisfies SeriesSeason[],
+            episodes: {
+              1: [
+                ["第1集", "2026-10-27"],
+                ["第2集", "2026-11-03"],
+                ["第3集", "2026-11-10"],
+                ["第4集", "2026-11-17"],
+              ],
+            } as Record<number, Array<[string, string]>>,
+          },
+        ],
+      },
+      true,
+    ],
   ])("a same-title show stays a rival when %s (#446)", async (_, sample, parent) => {
     const { testDb, mediaId, toolReplies, mergedInto, runJobs } = await setupNumberedSeason({
       ...sample,

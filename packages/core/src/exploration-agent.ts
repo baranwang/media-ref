@@ -2871,7 +2871,7 @@ function createTmdbLookup(
    *   S1's 24 episodes (#446);
    * - that season is of the entry's year but over, and counts episodes far from the entry's, by
    *   more than TMDB splitting each episode in parts explains: 爸爸去哪儿 第一季 (12 集) is not the
-   *   Korean tv:57616, whose S1 of 2013 counts 55 and has an S2; 美丽的他 第二季 (4 集) is not
+   *   Korean tv:57616, whose S1 of 2013 counts 55 and has an S2 aired in 2014; 美丽的他 第二季 (4 集) is not
    *   tv:329857, whose S2 of 2023 lists one episode aired years ago (#446).
    * In each case a last season of the entry's year still short of its count rules nothing out
    * unless its last episode aired over a year ago: a season partly aired proves nothing.
@@ -2900,9 +2900,12 @@ function createTmdbLookup(
     const [fewer, more] = [season.episodeCount, entry.episodeCount].sort((a, b) => a - b);
     if (more! < 2 * fewer! || isSplitEpisodeCount(entry.episodeCount, season.episodeCount))
       return false;
-    // A later season, or a last episode over a year ago, shows that season is over.
-    if (regular.some((s) => s.season > season.season) || (season === last && lastShort))
-      return true;
+    // A later season that began airing before this year, or a last episode over a year ago, shows
+    // that season is over: a later season TMDB lists for this year or next may not have aired yet.
+    const laterAired = regular.some(
+      (s) => s.season > season.season && s.airYear != null && s.airYear < ctx.now.getUTCFullYear(),
+    );
+    if (laterAired || (season === last && lastShort)) return true;
     return seasonEndedYearBefore(rival, season.season, signal);
   };
   /**
