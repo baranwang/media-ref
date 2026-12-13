@@ -546,9 +546,13 @@ function catalogEntryOwnSeason(
  * season while TMDB lists that season's episodes undated places there at exactly its count, on a
  * confirmed series (`namedSeasonUndatedCount`, #436).
  *
+ * Two same-year regular seasons at the entry's count go by the season its title (or original
+ * title) names explicitly, when that is one of them (「新西游记 第六季」, 2018, 5 集 → tv:70123's S6,
+ * though S5 is 2018 at 5 too, #448).
+ *
  * Season 0 never matches, a show from another year never matches, and two same-year regular
- * seasons that the episode count can't tell apart place nothing: a wrong season is worse than a
- * flagged one.
+ * seasons that neither the episode count nor the title's season can tell apart place nothing: a
+ * wrong season is worse than a flagged one.
  */
 export function placeCatalogEntrySeason(
   source: SeasonPlacementSide,
@@ -560,7 +564,15 @@ export function placeCatalogEntrySeason(
   const sameYear = target.seasons.filter((s) => s.season > 0 && s.airYear === only.airYear);
   const exact = sameYear.filter((s) => s.episodeCount === only.episodeCount);
   if (exact.length === 1) return { season: exact[0]!.season, rule: "same_year_and_count" };
-  if (exact.length > 0) return null;
+  if (exact.length > 0) {
+    // Same-year seasons the count can't tell apart: the one the title (or original title) names
+    // explicitly, when it is among them (「新西游记 第六季」, 2018, 5 集 → tv:70123's S6 beside S5,
+    // both 2018 at 5, #448).
+    const explicit = entryExplicitSeason(source);
+    return exact.some((s) => s.season === explicit)
+      ? { season: explicit!, rule: "same_year_and_count" }
+      : null;
+  }
   if (sameYear.length === 1 && sameYear[0]!.episodeCount < only.episodeCount)
     return { season: sameYear[0]!.season, rule: "airing_same_year" };
   const named = titleSeasonNumber(source.title);
@@ -1194,6 +1206,9 @@ export function placeCatalogEntrySeasonWithTmdb(
       ? placeBesideTargetEntry(source, onTmdbTarget, tmdbSeasons, targetPlacement)
       : null);
   if (!placement) return none;
+  // Nor the season the target's own entry moves to: a source naming that season too, among
+  // same-year seasons of its count (#448), is the target's own season, not one beside it.
+  if (placement.season === targetPlacement?.season) return none;
   // Nor is the TMDB season the target's own entry stays on, at its own count: a longer entry of
   // that year is another season TMDB doesn't list, or another series (#347).
   if (
