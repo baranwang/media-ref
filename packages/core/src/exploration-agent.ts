@@ -81,6 +81,7 @@ import {
   verifyAndAutoMergeDuplicateMediaInTx,
 } from "./duplicate-merge.ts";
 import {
+  isSplitEpisodeCount,
   placeCatalogEntrySeason,
   placeTargetCatalogEntryOnTmdb,
   resolveCanonicalMediaIdInTx,
@@ -2210,6 +2211,9 @@ function listsSeasonOfYearAndCount(
   );
 }
 
+/** Two TMDB entries listing this many regular seasons of the same years and counts list one show (#447). */
+const MIN_SAME_SEASON_TABLE_SEASONS = 3;
+
 /** A matching season with fewer episodes than this is too common to corroborate identity. */
 const MIN_IDENTITY_SEASON_EPISODES = 4;
 
@@ -2856,27 +2860,74 @@ function createTmdbLookup(
     titleSeasonSuffix(ctx.media.snapshot.originalTitle)?.season ??
     null;
   /**
-   * Whether a same-title `rival` is shown to be another show by the season the entry's title names:
-   * it lists that season, dated in another year than the entry (无耻之徒 第九季 2012 vs US tv:34307
-   * S9 2018, #393), and its last season isn't one of the entry's year still short of its count (a
-   * season partly aired proves nothing). A rival lacking that season isn't ruled out. It is only
-   * asked once the parent's series holds the entry on that season by its own air year, so a year
-   * apart is enough: 超级宝贝JOJO 第二季 (2021) is tv:106142 S2 (2021), not the renamed re-listing
-   * tv:287759, whose S2 aired in 2020 (#414).
+   * Whether a same-title `rival` is shown to be another show by the season the entry's title names.
+   * It is only asked once the parent's series holds the entry on that season by its own air year
+   * and count, and the rival lists every regular season's year and count, none of them the entry's
+   * year and count. The rival is then another show when:
+   * - it lists that season dated in another year than the entry (无耻之徒 第九季 2012 vs US tv:34307
+   *   S9 2018, #393): a year apart is enough, so 超级宝贝JOJO 第二季 (2021) is tv:106142 S2 (2021),
+   *   not the renamed re-listing tv:287759, whose S2 aired in 2020 (#414);
+   * - it lacks that season: 致命女人 第二季 (2021, 10 集) is not tv:263017, a 2022 show with only
+   *   S1's 24 episodes (#446);
+   * - that season is of the entry's year but over, and counts episodes far from the entry's, by
+   *   more than TMDB splitting each episode in parts explains: 爸爸去哪儿 第一季 (12 集) is not the
+   *   Korean tv:57616, whose S1 of 2013 counts 55 and has an S2; 美丽的他 第二季 (4 集) is not
+   *   tv:329857, whose S2 of 2023 lists one episode aired years ago (#446).
+   * In each case a last season of the entry's year still short of its count rules nothing out
+   * unless its last episode aired over a year ago: a season partly aired proves nothing.
    */
-  const namedSeasonRulesOut = (rival: TmdbIdentityDetails) => {
+  const namedSeasonRulesOut = async (rival: TmdbIdentityDetails, signal: AbortSignal) => {
     const named = entrySeasonNumber();
     const own = ctx.media.snapshot.seasons.filter((s) => s.season > 0);
     const entry = own.length === 1 ? own[0]! : null;
     if (named === null || !entry || entry.airYear == null) return false;
     const regular = rival.snapshot.seasons.filter((s) => s.season > 0);
-    const season = regular.find((s) => s.season === named);
-    if (!season || season.airYear == null || season.airYear === entry.airYear) return false;
+    if (regular.length === 0) return false;
     const last = regular.reduce((a, b) => (b.season > a.season ? b : a));
-    return !(
+    const lastShort =
       (last.airYear == null || last.airYear === entry.airYear) &&
-      last.episodeCount < entry.episodeCount
-    );
+      last.episodeCount < entry.episodeCount;
+    if (
+      lastShort &&
+      (last.airYear == null || !(await seasonEndedYearBefore(rival, last.season, signal)))
+    )
+      return false;
+    const season = regular.find((s) => s.season === named);
+    if (!season) return true;
+    if (season.airYear == null) return false;
+    if (season.airYear !== entry.airYear) return true;
+    if (entry.episodeCount <= 0) return false;
+    const [fewer, more] = [season.episodeCount, entry.episodeCount].sort((a, b) => a - b);
+    if (more! < 2 * fewer! || isSplitEpisodeCount(entry.episodeCount, season.episodeCount))
+      return false;
+    // A later season, or a last episode over a year ago, shows that season is over.
+    if (regular.some((s) => s.season > season.season) || (season === last && lastShort))
+      return true;
+    return seasonEndedYearBefore(rival, season.season, signal);
+  };
+  /**
+   * Whether TMDB dates `rival`'s season `season` last episode more than a year before this check,
+   * so that season no longer airs. Episodes TMDB can't list prove nothing.
+   */
+  const seasonEndedYearBefore = async (
+    rival: TmdbIdentityDetails,
+    season: number,
+    signal: AbortSignal,
+  ): Promise<boolean> => {
+    const parsed = parseTmdbNativeId(rival.externalIds.tmdb ?? "");
+    if (!parsed) return false;
+    const episodes = await withinTmdbBudget(taskBudget, () =>
+      gateway.fetchSeasonEpisodes(parsed.id, season, signal),
+    ).catch((error: unknown) => {
+      if (error instanceof Error && error.message === BUDGET_EXCEEDED) throw error;
+      return null;
+    });
+    if (!episodes?.length || episodes.some((e) => e.airDate === null)) return false;
+    const lastAired = episodes.reduce((a, e) => (e.airDate! > a ? e.airDate! : a), "");
+    const yearLater = new Date(`${lastAired.slice(0, 10)}T00:00:00Z`);
+    if (Number.isNaN(yearLater.getTime())) return false;
+    yearLater.setUTCFullYear(yearLater.getUTCFullYear() + 1);
+    return yearLater.getTime() < ctx.now.getTime();
   };
   /** Whether `candidate` is another media's confirmed TMDB ID: the parent series (#271, #394). */
   const isConfirmedParent = async (candidate: TmdbIdentityDetails) => {
@@ -2960,12 +3011,46 @@ function createTmdbLookup(
     return false;
   };
   /**
+   * Whether `rival`, with no cast the candidate doesn't list, lists the candidate's season table:
+   * the same regular seasons, at least three, each of the same air year and episode count. TMDB's
+   * second 《圆桌派》 tv:314567 lists tv:95903's eight seasons year for year and count for count,
+   * its episodes named only 「第N集」 and no cast of its own (#447).
+   */
+  const listsSameSeasonTable = (
+    candidate: TmdbIdentityDetails,
+    rival: TmdbIdentityDetails,
+  ): boolean => {
+    if (
+      rival.cast.length > 0 &&
+      intersectNormalizedNames(rival.cast, candidate.cast) < rival.cast.length
+    )
+      return false;
+    const regular = (d: TmdbIdentityDetails) =>
+      d.snapshot.seasons.filter((s) => s.season > 0).sort((a, b) => a.season - b.season);
+    const [a, b] = [regular(candidate), regular(rival)];
+    return (
+      a.length >= MIN_SAME_SEASON_TABLE_SEASONS &&
+      a.length === b.length &&
+      a.every((s, i) => {
+        const t = b[i]!;
+        return (
+          s.season === t.season &&
+          s.airYear != null &&
+          s.airYear === t.airYear &&
+          s.episodeCount > 0 &&
+          s.episodeCount === t.episodeCount
+        );
+      })
+    );
+  };
+  /**
    * Whether a same-title `rival` is another TMDB entry of the work `candidate` is, which the parent
    * (or a same-title media) already holds confirmed: TMDB users add a show twice and leave the
    * extra entry behind, named 「重复」 (tv:328951 beside tv:323204 《卧底厨神》, #414), or listing a
-   * season episode for episode the same as one of the candidate's. A rival with an IMDb or TVDB ID
-   * of its own, or with cast none of whom the candidate lists, is still another work; without a
-   * confirmed holder of the candidate nothing changes.
+   * season episode for episode the same as one of the candidate's, or listing its whole season
+   * table (#447). A rival with an IMDb or TVDB ID of its own, or with cast none of whom the
+   * candidate lists, is still another work; without a confirmed holder of the candidate nothing
+   * changes.
    */
   const isSameWorkDuplicate = async (
     candidate: TmdbIdentityDetails,
@@ -2980,7 +3065,11 @@ function createTmdbLookup(
     )
       return false;
     if (!(await isConfirmedParentOnce(candidate))) return false;
-    return hasTmdbPlaceholderName(rival) || (await listsSameEpisodes(candidate, rival, signal));
+    return (
+      hasTmdbPlaceholderName(rival) ||
+      listsSameSeasonTable(candidate, rival) ||
+      (await listsSameEpisodes(candidate, rival, signal))
+    );
   };
   /**
    * Whether `candidate` is another media's confirmed TMDB ID (the parent series) and this
@@ -3056,14 +3145,16 @@ function createTmdbLookup(
       // The submission is the parent's confirmed series and holds the entry on the season its title
       // names. A same-title show none of whose listed seasons holds it by year and count is another
       // show: 无耻之徒 第六季 (2009, 16 集) is UK tv:1906 S6, not US tv:34307, whose S6 is 2016's 12
-      // (#393). A rival with any regular season's year or count unlisted, or with a regular season of the entry's year
-      // and count that the placement rules can't pick (two of them), can't be ruled out this way.
+      // (#393), and so is one lacking that season or whose season of that number is over and counts
+      // far other episodes (#446). A rival with any regular season's year or count unlisted, or with
+      // a regular season of the entry's year and count that the placement rules can't pick (two of
+      // them), can't be ruled out this way.
       if (
         parentPlaced &&
         !rivalPlaced &&
         listsAllSeasonYearsAndCounts(other) &&
         !listsSeasonOfYearAndCount(other, [...ctx.media.snapshot.seasons, ...source.seasons]) &&
-        namedSeasonRulesOut(other)
+        (await namedSeasonRulesOut(other, budget.signal))
       ) {
         const rival = evaluateTmdbIdentityMatch(ctx.media, source, finds, other);
         if ("matchedBy" in rival && rival.matchedBy !== "title")

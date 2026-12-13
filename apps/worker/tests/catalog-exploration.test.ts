@@ -3326,6 +3326,8 @@ describe("catalog-group exploration", () => {
     externalIds?: { imdb_id?: string; tvdb_id?: number };
     /** Episode names and air dates by season, which `/tv/{id}/season/{n}` lists. */
     episodes?: Record<number, Array<[name: string, airDate: string]>>;
+    /** Cast names, which the details' credits list. */
+    cast?: string[];
   }
   async function setupNumberedSeason(options: {
     title: string;
@@ -3352,6 +3354,7 @@ describe("catalog-group exploration", () => {
       })),
       external_ids: s.externalIds ?? {},
       alternative_titles: { results: (s.aliases ?? []).map((title) => ({ title })) },
+      credits: { cast: (s.cast ?? []).map((name) => ({ name })) },
     });
     const allSeries = [options.series, ...(options.others ?? [])];
     const hits = allSeries.map(tmdbSeries);
@@ -4208,6 +4211,330 @@ describe("catalog-group exploration", () => {
     expect(await externalIds(testDb, mediaId)).toEqual([]);
     expect(await mergedInto()).toBeNull();
   });
+
+  // #446: the parent's series holds each entry on the season its title names by year and count,
+  // while a same-title show either lacks that season or lists it in the entry's year with a count
+  // far from the entry's, long over. Seasons are as TMDB lists them unless marked illustrative.
+  const WHY_WOMEN_KILL = {
+    id: 87_428,
+    name: "致命女人",
+    originalName: "Why Women Kill",
+    seasons: [
+      [1, 10, 2019],
+      [2, 10, 2021],
+    ] satisfies SeriesSeason[],
+  };
+  // tv:263017: a 2022 Chinese revenge drama of the same name, only S1 of 24 episodes. Its English
+  // alias is illustrative: it makes the show a title match by two titles, as it was.
+  const WHY_WOMEN_KILL_CN = {
+    id: 263_017,
+    name: "致命女人",
+    originalName: "致命女人",
+    aliases: ["Why Women Kill"],
+    seasons: [[1, 24, 2022]] satisfies SeriesSeason[],
+  };
+  const whyWomenKill2 = {
+    title: "致命女人 第二季",
+    originalTitle: "Why Women Kill Season 2",
+    douban: "34859070",
+    entry: { year: 2021, episodes: 10 },
+    series: WHY_WOMEN_KILL,
+    others: [WHY_WOMEN_KILL_CN],
+    submit: { nativeId: "tv:87428", season: 2 },
+  };
+  // Hunan TV's tv:67559 (S1 2013, 12 集; later seasons illustrative) beside MBC's original
+  // tv:57616 「爸爸！我们去哪儿？」, S1 2013 with 55 episodes and S2 2014 with 49. The entry's English
+  // title and the rival's aliases are illustrative, a title match by two titles.
+  const DAD_WHERE = {
+    id: 67_559,
+    name: "爸爸去哪儿",
+    originalName: "爸爸去哪儿",
+    seasons: [
+      [1, 12, 2013],
+      [2, 12, 2014],
+      [3, 12, 2015],
+    ] satisfies SeriesSeason[],
+  };
+  const DAD_WHERE_MBC = {
+    id: 57_616,
+    name: "爸爸！我们去哪儿？",
+    originalName: "아빠! 어디가?",
+    aliases: ["爸爸去哪儿", "Dad! Where Are We Going?"],
+    seasons: [
+      [1, 55, 2013],
+      [2, 49, 2014],
+    ] satisfies SeriesSeason[],
+  };
+  const dadWhere1 = {
+    title: "爸爸去哪儿 第一季",
+    originalTitle: "Dad! Where Are We Going? Season 1",
+    douban: "25742294",
+    entry: { year: 2013, episodes: 12 },
+    series: DAD_WHERE,
+    others: [DAD_WHERE_MBC],
+    submit: { nativeId: "tv:67559", season: 1 },
+  };
+  // tv:138385 S1 2021 / 6, S2 2023 / 4 beside tv:329857 「My Beautiful Man Season 2」, a
+  // fragmentary re-listing of S2 with one episode (its name, date and Chinese alias illustrative).
+  const BEAUTIFUL = {
+    id: 138_385,
+    name: "美丽的他",
+    originalName: "美しい彼",
+    seasons: [
+      [1, 6, 2021],
+      [2, 4, 2023],
+    ] satisfies SeriesSeason[],
+  };
+  const BEAUTIFUL_S2 = {
+    id: 329_857,
+    name: "My Beautiful Man Season 2",
+    originalName: "美しい彼 シーズン2",
+    aliases: ["美丽的他"],
+    seasons: [[2, 1, 2023]] satisfies SeriesSeason[],
+    episodes: { 2: [["第1集", "2023-02-07"]] } as Record<number, Array<[string, string]>>,
+  };
+  const beautiful2 = {
+    title: "美丽的他 第二季",
+    originalTitle: "美しい彼 シーズン2",
+    douban: "36216964",
+    entry: { year: 2023, episodes: 4 },
+    series: BEAUTIFUL,
+    others: [BEAUTIFUL_S2],
+    submit: { nativeId: "tv:138385", season: 2 },
+  };
+
+  test.each([
+    ["致命女人 第二季", whyWomenKill2],
+    ["爸爸去哪儿 第一季", dadWhere1],
+    ["美丽的他 第二季", beautiful2],
+  ])(
+    "a same-title show lacking the named season, or whose season of it is over and far off in count, doesn't block the parent's series (#446): %s",
+    async (_, sample) => {
+      const { testDb, mediaId, parentId, mergedInto, runJobs } = await setupNumberedSeason({
+        ...sample,
+        parent: true,
+      });
+
+      expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+      expect(await mergedInto()).toBe(parentId);
+      expect(await externalIds(testDb, mediaId)).toEqual([]);
+    },
+  );
+
+  test.each<[string, Parameters<typeof setupNumberedSeason>[0], boolean]>([
+    ["no media holds the series", whyWomenKill2, false],
+    ["no media holds the series", dadWhere1, false],
+    ["no media holds the series", beautiful2, false],
+    [
+      // Illustrative: the rival lists a season without its year.
+      "the show lacking the named season lists a season's year unknown",
+      {
+        ...whyWomenKill2,
+        others: [
+          {
+            ...WHY_WOMEN_KILL_CN,
+            seasons: [
+              [1, 24, 2022],
+              [2, 8, null],
+            ] satisfies SeriesSeason[],
+          },
+        ],
+      },
+      true,
+    ],
+    [
+      // Illustrative: the rival lists a season without its count.
+      "the show lacking the named season lists a season's count unknown",
+      {
+        ...whyWomenKill2,
+        others: [
+          {
+            ...WHY_WOMEN_KILL_CN,
+            seasons: [
+              [1, 24, 2022],
+              [2, null, 2023],
+            ] satisfies SeriesSeason[],
+          },
+        ],
+      },
+      true,
+    ],
+    [
+      // Illustrative: the rival's season of the entry's year aired its one episode two weeks ago.
+      "the show's named season of the entry's year may still be airing",
+      {
+        ...beautiful2,
+        entry: { year: 2026, episodes: 4 },
+        series: {
+          ...BEAUTIFUL,
+          seasons: [
+            [1, 6, 2021],
+            [2, 4, 2026],
+          ] satisfies SeriesSeason[],
+        },
+        others: [
+          {
+            ...BEAUTIFUL_S2,
+            seasons: [[2, 1, 2026]] satisfies SeriesSeason[],
+            episodes: { 2: [["第1集", "2026-11-10"]] } as Record<number, Array<[string, string]>>,
+          },
+        ],
+      },
+      true,
+    ],
+    [
+      "TMDB lists no episodes of the show's named season to date its end",
+      { ...beautiful2, others: [{ ...BEAUTIFUL_S2, episodes: {} }] },
+      true,
+    ],
+    [
+      // Illustrative: S1 of 24 episodes could be the entry's 12 split in two parts.
+      "the show's named season of the entry's year counts the entry's episodes in parts",
+      {
+        ...dadWhere1,
+        others: [
+          {
+            ...DAD_WHERE_MBC,
+            seasons: [
+              [1, 24, 2013],
+              [2, 49, 2014],
+            ] satisfies SeriesSeason[],
+          },
+        ],
+      },
+      true,
+    ],
+  ])("a same-title show stays a rival when %s (#446)", async (_, sample, parent) => {
+    const { testDb, mediaId, toolReplies, mergedInto, runJobs } = await setupNumberedSeason({
+      ...sample,
+      parent,
+    });
+
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({
+      ok: false,
+      error: "IDENTITY_CHECK_FAILED",
+      reason: "ambiguous_tmdb_find",
+    });
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+    expect(await mergedInto()).toBeNull();
+  });
+
+  // #447: TMDB lists 《圆桌派》 twice. The parent holds tv:95903; tv:314567 lists the same eight
+  // seasons, year for year and count for count, its episodes named only 「第N集」, with no IDs or cast
+  // of its own. The candidate's cast is illustrative.
+  const ROUND_TABLE_SEASONS: SeriesSeason[] = [
+    [1, 24, 2016],
+    [2, 24, 2017],
+    [3, 24, 2018],
+    [4, 29, 2019],
+    [5, 12, 2021],
+    [6, 12, 2022],
+    [7, 12, 2024],
+    [8, 12, 2025],
+  ];
+  const ROUND_TABLE = {
+    id: 95_903,
+    name: "圆桌派",
+    originalName: "圆桌派",
+    seasons: ROUND_TABLE_SEASONS,
+    cast: ["窦文涛"],
+  };
+  const ROUND_TABLE_DUPLICATE = {
+    id: 314_567,
+    name: "圆桌派",
+    originalName: "圆桌派",
+    seasons: ROUND_TABLE_SEASONS,
+  };
+  const roundTable8 = {
+    title: "圆桌派 第八季",
+    originalTitle: "圆桌派 第八季",
+    douban: "37348320",
+    entry: { year: 2025, episodes: 12 },
+    series: ROUND_TABLE,
+    others: [ROUND_TABLE_DUPLICATE],
+    submit: { nativeId: "tv:95903", season: 8 },
+  };
+
+  test.each([
+    ["without cast", ROUND_TABLE_DUPLICATE],
+    ["with cast the candidate lists", { ...ROUND_TABLE_DUPLICATE, cast: ["窦文涛"] }],
+  ])(
+    "a same-title TMDB entry listing the parent's whole season table is no rival (#447): %s",
+    async (_, duplicate) => {
+      const { testDb, mediaId, parentId, mergedInto, runJobs } = await setupNumberedSeason({
+        ...roundTable8,
+        others: [duplicate],
+        parent: true,
+      });
+
+      expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+      expect(await mergedInto()).toBe(parentId);
+      expect(await externalIds(testDb, mediaId)).toEqual([]);
+    },
+  );
+
+  test.each<[string, Parameters<typeof setupNumberedSeason>[0], boolean]>([
+    ["no media holds the series", roundTable8, false],
+    [
+      "it lists a TVDB ID of its own",
+      { ...roundTable8, others: [{ ...ROUND_TABLE_DUPLICATE, externalIds: { tvdb_id: 999_002 } }] },
+      true,
+    ],
+    [
+      "it lists an IMDb ID of its own",
+      {
+        ...roundTable8,
+        others: [{ ...ROUND_TABLE_DUPLICATE, externalIds: { imdb_id: "tt99990002" } }],
+      },
+      true,
+    ],
+    [
+      "it lists cast the candidate doesn't",
+      { ...roundTable8, others: [{ ...ROUND_TABLE_DUPLICATE, cast: ["窦文涛", "某某某"] }] },
+      true,
+    ],
+    [
+      "only its season of the entry's year matches",
+      {
+        ...roundTable8,
+        others: [
+          {
+            ...ROUND_TABLE_DUPLICATE,
+            seasons: ROUND_TABLE_SEASONS.map(([season, count, year]): SeriesSeason =>
+              season === 8 ? [season, count, year] : [season, (count ?? 0) + 1, year],
+            ),
+          },
+        ],
+      },
+      true,
+    ],
+    [
+      "it lists only some of the parent's seasons",
+      {
+        ...roundTable8,
+        others: [{ ...ROUND_TABLE_DUPLICATE, seasons: ROUND_TABLE_SEASONS.slice(4) }],
+      },
+      true,
+    ],
+  ])(
+    "a same-title TMDB entry with the same season stays a rival when %s (#447)",
+    async (_, sample, parent) => {
+      const { testDb, mediaId, toolReplies, mergedInto, runJobs } = await setupNumberedSeason({
+        ...sample,
+        parent,
+      });
+
+      expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+      expect(toolReplies[0]).toMatchObject({
+        ok: false,
+        error: "IDENTITY_CHECK_FAILED",
+        reason: "ambiguous_tmdb_find",
+      });
+      expect(await externalIds(testDb, mediaId)).toEqual([]);
+      expect(await mergedInto()).toBeNull();
+    },
+  );
 
   // #386: 「干杯酒吧 第九季」 takes the whole series' TMDB ID (tv:141) through the IMDb chain, no
   // model step. Its own entry goes to the season it is, or it would stay the series' season 1
