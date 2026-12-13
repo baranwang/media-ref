@@ -138,7 +138,7 @@ export function derivativeWorkSignal(
     mapped.length > 0
       ? medianDurationSeconds(mapped, 1)
       : longest
-        ? medianDurationSeconds(longest, Math.min(3, longest.length))
+        ? medianDurationSeconds(longest, Math.min(3, mappedEpisodes!))
         : medianDurationSeconds(collection.featureEpisodes);
   const scope =
     mapped.length > 0

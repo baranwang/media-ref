@@ -224,6 +224,18 @@ describe("derivativeWorkSignal (#241)", () => {
     });
   });
 
+  test("a non-linear whole season with fewer than three known durations decides nothing (#432)", () => {
+    const sparse = {
+      title: "国乐无双",
+      featureEpisodes: Array.from({ length: 12 }, (_, i) => ({
+        index: i + 1,
+        title: `第${i + 1}期`,
+        durationSeconds: i < 2 ? 120 : null,
+      })),
+    };
+    expect(derivativeWorkSignal(["国乐无双"], sparse, 3600, null, 12)).toBeNull();
+  });
+
   test("mappedEpisodeCount counts the catalog episodes segments cover, or null when unknown", () => {
     const count = (season: number) => (season === 1 ? 12 : season === 2 ? 0 : null);
     expect(mappedEpisodeCount(wholeSeason, count)).toBe(12);
