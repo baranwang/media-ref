@@ -3329,10 +3329,15 @@ describe("Douban per-season entries TMDB counts differently from their parent (#
         { season: 3, episodeCount: 14, airYear: 2023 },
       ]),
     ).toEqual(none);
-    // Two same-year regular seasons the count can't tell apart.
-    expect(
-      place(HAPPY_S2, HAPPY, [...HAPPY_TMDB, { season: 3, episodeCount: 10, airYear: 2025 }]),
-    ).toEqual(none);
+    // Two same-year regular seasons the count can't tell apart, and a title naming no season.
+    const twins: Season[] = [...HAPPY_TMDB, { season: 3, episodeCount: 10, airYear: 2025 }];
+    expect(place({ ...HAPPY_S2, title: HAPPY.title }, HAPPY, twins)).toEqual(none);
+    // #448: the season the title names picks one of them.
+    expect(place(HAPPY_S2, HAPPY, twins)).toEqual({
+      placement: { season: 2, rule: "same_year_and_count" },
+      seasons: [...HAPPY.seasons, ...twins.slice(1)],
+      targetPlacement: null,
+    });
   });
 
   test("all four 万物生灵 seasons merge onto TMDB S2–S5, short of each Christmas special", async () => {
@@ -3487,10 +3492,10 @@ describe("Douban per-season entries TMDB counts differently from their parent (#
       { title: "快乐的大人", year: 2023, douban: "1000", episodes: 12 },
     ],
     [
-      "two same-year seasons the count can't tell apart",
+      "two same-year seasons the count can't tell apart and a title naming no season",
       HAPPY,
       [...HAPPY_TMDB, { season: 3, episodeCount: 10, airYear: 2025 }],
-      HAPPY_S2,
+      { ...HAPPY_S2, title: HAPPY.title },
     ],
     [
       "only season 0 in the entry's year and count",
