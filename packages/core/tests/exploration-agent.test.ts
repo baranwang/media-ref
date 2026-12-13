@@ -3516,4 +3516,42 @@ describe("season coverage of three catalog stories per platform entry (#443)", (
     const uneven = s3().map((ep, i) => (i === 10 ? { ...ep, runtimeMinutes: 14 } : ep));
     expect(coverage(finaleCollection(key), { episodes: uneven })).toBe("season_finale_unverified");
   });
+
+  test("a last entry a story short of the ones left does not reach the finale", () => {
+    // Ten 7-minute placeholder stories against two broadcasts: 35 minutes runs five, but 28 runs
+    // four, not the five left, however close it comes to a fifth under five stories' runtime.
+    const placeholders: SeasonEpisode[] = Array.from({ length: 10 }, (_, i) => ({
+      episode: i + 1,
+      title: `Episode ${i + 1}`,
+      airDate: i < 5 ? "2026-11-20" : "2026-11-27",
+      runtimeMinutes: 7,
+    }));
+    const info = (minutes: readonly number[]): CollectionInfo => ({
+      namespace: "youku",
+      canonicalId: "placeholder-five-shorts",
+      title: "加菲猫和他的朋友们 第三季",
+      year: 2026,
+      mediaType: "tv",
+      featureEpisodeCount: 2,
+      featureEpisodes: ["猫咪的午后", "月光下的晚餐"].map((title, i) => ({
+        index: i + 1,
+        title,
+        durationSeconds: minutes[i]! * 60,
+        airDate: i === 0 ? "2026-11-20" : "2026-11-27",
+      })),
+    });
+    const check = (minutes: readonly number[]) =>
+      wholeSeasonCoverage(
+        "4606",
+        "加菲猫和他的朋友们",
+        3,
+        2026,
+        placeholders,
+        info(minutes),
+        "tmdb",
+      );
+    expect(check([35, 35])).toBeNull();
+    expect(check([35, 28])).toBe("season_finale_unverified");
+    expect(check([28, 35])).toBe("season_finale_unverified");
+  });
 });

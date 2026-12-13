@@ -506,8 +506,12 @@ function closingRunsRemainingStories(
   return (remaining === 1 || remaining === 2) && runs(closing, remaining);
 }
 
-/** A platform entry k catalog stories long runs this many times k stories' runtime. */
-const STORIES_RUNTIME_RATIO = [0.8, 1.2] as const;
+/**
+ * How far a platform entry k catalog stories long may run from k stories' runtime: a fifth of it,
+ * but always under half a story, so no length fits k − 1 or k + 1 stories as well (35 / 28 minutes
+ * over ten 7-minute stories would otherwise pass as five and five).
+ */
+const storiesRuntimeSlack = (stories: number) => Math.min(stories * 0.2, 0.5);
 
 /**
  * Whether a collection that airs three or more catalog stories per entry reaches the finale (#443):
@@ -544,7 +548,7 @@ function storiesPerEntryFinale(
     return false;
   const runs = (ep: FeatureEpisode, stories: number) => {
     const own = (ep.durationSeconds ?? 0) / 60 / story;
-    return own >= stories * STORIES_RUNTIME_RATIO[0] && own <= stories * STORIES_RUNTIME_RATIO[1];
+    return Math.abs(own - stories) < storiesRuntimeSlack(stories);
   };
   const ordered = entries.toSorted((a, b) => a.index - b.index);
   const remaining = count - k * (n - 1);
