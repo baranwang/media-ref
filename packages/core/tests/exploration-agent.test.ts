@@ -3159,3 +3159,295 @@ describe("season coverage of one story per entry named in another script (#412)"
     }
   });
 });
+
+// #442: TMDB names 妻子的浪漫旅行 (tmdb:tv:97199) S8's episodes 「第一章：家庭日」 … 「第十一章：…」, then
+// 「第十二章（上）（中）（下）：…」, each a day after Mango TV 860862 airs 「第1期：…」 … 「第12期上 / 中 / 下：…」
+// (ccf70e32). Titles, dates and runtimes are TMDB's and the collection's as reviewed.
+describe("season coverage of a catalog naming installments as chapters (#442)", () => {
+  const key = "mgtv:860862";
+  const s8: SeasonEpisode[] = [
+    ["第一章：家庭日", "04-09", 84],
+    ["第二章：老公的浪漫", "04-15", 90],
+    ["第三章：旅途第一课 慌乱也是风景", "04-23", 89],
+    ["第四章：精彩又荒诞", "04-30", 86],
+    ["第五章：电车“迷”情", "05-07", 93],
+    ["第六章：分开旅行", "05-14", 95],
+    ["第七章：爱在破冰时", "05-21", 90],
+    ["第八章：爱的避风港", "05-28", 87],
+    ["第九章：孤独北半球", "06-04", 82],
+    ["第十章：迷失地铁", "06-11", 110],
+    ["第十一章：向左右 向右走", "06-18", 90],
+    ["第十二章（上）：寻妻记", "06-25", 86],
+    ["第十二章（中）：婚姻关键词", "07-02", 88],
+    ["第十二章（下）：爱的存档", "07-09", null],
+  ].map(([title, day, runtime], i) => ({
+    episode: i + 1,
+    title: title as string,
+    airDate: `2026-${day}`,
+    ...(runtime ? { runtimeMinutes: runtime as number } : {}),
+  }));
+  const coverage = (info: CollectionInfo, baseline: "tmdb" | "douban" = "tmdb") =>
+    wholeSeasonCoverage("97199", "妻子的浪漫旅行", 8, 2026, s8, info, baseline);
+
+  test("the sample", () => {
+    const labels = finaleCollection(key).featureEpisodes.map((ep) => ep.longTitle);
+    expect(labels).toHaveLength(14);
+    expect(labels.slice(-3)).toEqual([
+      "第12期上：夫妻团浪漫放天灯",
+      "第12期中：夫妻团制作惊喜晚餐",
+      "第12期下：丈夫团办展告白妻子",
+    ]);
+  });
+
+  test.each(["tmdb", "douban"] as const)(
+    "the collection reaches 第十二章（下） (%s)",
+    (baseline) => {
+      expect(coverage(finaleCollection(key), baseline)).toBeNull();
+    },
+  );
+
+  test("a collection stopping at 第12期中 does not", () => {
+    const short = finaleCollection(key, {
+      map: (row) => (String(row[1]).startsWith("第12期下") ? null : row),
+    });
+    expect(coverage(short)).toBe("season_finale_unverified");
+    expect(coverage(short, "douban")).toBe("season_finale_unverified");
+  });
+
+  test("another season's collection, aired a year before, does not", () => {
+    const earlier = finaleCollection(key, {
+      title: "妻子的浪漫旅行2025",
+      map: ([label, longTitle, duration, airDate]) => [
+        label!,
+        longTitle!,
+        duration!,
+        String(airDate).replace("2026", "2025"),
+      ],
+    });
+    expect(coverage(earlier)).toBe("season_finale_unverified");
+    expect(coverage(earlier, "douban")).toBe("season_finale_unverified");
+  });
+
+  test("a catalog numbering halves as 第N集 does not line up with 第N期 by number", () => {
+    // 28 halves 「第N集：…」 a few days apart: 第13集 on has no 第13期 to air with.
+    const halves: SeasonEpisode[] = Array.from({ length: 28 }, (_, i) => ({
+      episode: i + 1,
+      title: `第${i + 1}集：旅行片段${i + 1}`,
+      airDate: new Date(Date.parse("2026-04-09") + i * 3.5 * 86_400_000).toISOString().slice(0, 10),
+    }));
+    expect(
+      wholeSeasonCoverage("97199", "妻子的浪漫旅行", 8, 2026, halves, finaleCollection(key)),
+    ).toBe("season_finale_unverified");
+  });
+});
+
+// #443: TMDB counts each 7-minute short of 加菲猫和他的朋友们 (tmdb:tv:4606) S3 as an episode, 54 in
+// all, 1990-09-15 to 11-17 (Star Struck, E52, misdated 1991); Youku 5374675a204749cbad43 lists the
+// 18 broadcasts of three shorts, 22–23 minutes each, every one dated 2019-02-02 (its upload) and
+// labelled in Chinese with its first short only (8681b1b0, counted on Douban). Titles and dates are
+// TMDB's zh-CN and en-US lists as reviewed.
+describe("season coverage of three catalog stories per platform entry (#443)", () => {
+  const key = "youku:5374675a204749cbad43";
+  const zh = [
+    "加菲猫开飞机",
+    "邦尼的兔子来了",
+    "加菲猫拯救地球",
+    "太空飞行员",
+    "外地来的公鸡",
+    "灰姑娘加菲猫",
+    "船上旅行",
+    "恐怖的仓谷",
+    "摔断腿",
+    "讲两遍的故事",
+    "奥森去度假了",
+    "婚礼的钟声",
+    "洗澡",
+    "动画片的秘密",
+    "西部是怎样消失的",
+    "宾其的遭遇",
+    "奥森餐厅",
+    "这集我不是主角",
+    "巴迪熊归来",
+    "农场里的莎士比亚",
+    "猫和狗的区别",
+    "加菲猫变成国王",
+    "宾虚",
+    "海市蜃楼",
+    "阿巴克尔猎犬",
+    "幻想成真",
+    "都市牛仔",
+    "欧迪和三只猫的故事",
+    "飞向未来",
+    "加菲心爱的床",
+    "拉萨格纳伯爵",
+    "神秘的客人",
+    "不捉老鼠的猫",
+    "猫罪犯",
+    "法律之鹰",
+    "仙人掌的传说",
+    "DJ师乔恩",
+    "粮食盗贼",
+    "五分钟限制",
+    "世界真奇妙",
+    "奥森奖",
+    "加菲锻炼法",
+    "又肥又小的东西",
+    "罗宾猪",
+    "替补兔子",
+    "捡棍子",
+    "奥森奇遇记",
+    "只给猫看",
+    "可能犯错误",
+    "钻井",
+    "贤人",
+    "明星罢演",
+    "迷乱的选举",
+    "肮脏的生意",
+  ];
+  const en = [
+    "Skyway Robbery",
+    "The Bunny Rabbits Is Coming",
+    "Close Encounters Of The Garfield Kind",
+    "Astrocat",
+    "Cock-a-Doodle Duel",
+    "Cinderella Cat",
+    "Ship Shape",
+    "Barn of Fear II",
+    "Break a Leg",
+    "Twice Told Tale",
+    "Orson Goes on Vacation",
+    "Wedding Bell Blues",
+    "Clean Sweep",
+    "Secrets of the Animated Cartoon",
+    "How the West Was Lost",
+    "Binky Gets Cancelled...Again!",
+    "Orson's Diner",
+    "Flat Tired",
+    "Return of the Buddy Bears",
+    "Much Ado About Lanolin",
+    "Reigning Cats and Dogs",
+    "Fit for a King",
+    "Ben Hog",
+    "Dessert in the Desert",
+    "The Hound of the Arbuckles",
+    "Read Alert",
+    "Urban Arbuckle",
+    "Odielocks and the Three Cats",
+    "Quack to the Future",
+    "Beddy Buy",
+    "Count Lasagna",
+    "Mystery Guest",
+    "Rodent Rampage",
+    "Feline Felon",
+    "The Legal Eagle",
+    "The Cactus Saga",
+    "D.J. Jon",
+    "Cornfinger",
+    "Five Minute Warning",
+    "Wonderful World",
+    "Orson Awards",
+    "The Garfield Workout",
+    "All Things Fat and Small",
+    "Robin Hog",
+    "Hare Replacement",
+    "Stick to It",
+    "Orson in Wonderland",
+    "For Cats Only",
+    "Mistakes Will Happen",
+    "The Well Dweller",
+    "The Wise Man",
+    "Star Struck",
+    "Election Daze",
+    "Dirty Business",
+  ];
+  /** TMDB's air dates: six shorts a Saturday from 09-15, three on 11-03 and 11-10, six on 11-17. */
+  const dates = [
+    ...["09-15", "09-22", "09-29", "10-06", "10-13", "10-20", "10-27"].flatMap((d) =>
+      Array<string>(6).fill(d),
+    ),
+    ...Array<string>(3).fill("11-03"),
+    ...Array<string>(3).fill("11-10"),
+    ...Array<string>(6).fill("11-17"),
+  ].map((d, i) => (i === 51 ? `1991-${d}` : `1990-${d}`));
+  const s3 = (titles: readonly string[] = zh, runtimeMinutes = 7): SeasonEpisode[] =>
+    titles.map((title, i) => ({ episode: i + 1, title, airDate: dates[i]!, runtimeMinutes }));
+  const coverage = (
+    info: CollectionInfo,
+    {
+      baseline = "douban",
+      episodes = s3(),
+    }: { baseline?: "tmdb" | "douban"; episodes?: SeasonEpisode[] } = {},
+  ) => wholeSeasonCoverage("4606", "加菲猫和他的朋友们", 3, 1990, episodes, info, baseline);
+
+  test("the samples", () => {
+    expect(zh).toHaveLength(54);
+    expect(en).toHaveLength(54);
+    expect(dates.slice(48)).toEqual([
+      "1990-11-17",
+      "1990-11-17",
+      "1990-11-17",
+      "1991-11-17",
+      "1990-11-17",
+      "1990-11-17",
+    ]);
+    const labels = finaleCollection(key).featureEpisodes.map((ep) => ep.title);
+    expect(labels).toHaveLength(18);
+    // Entry i names short 3i − 2 where TMDB's Chinese title is the platform's.
+    expect([labels[13], labels[16], labels[17]]).toEqual([zh[39], zh[48], zh[51]]);
+  });
+
+  test.each(["douban", "tmdb"] as const)(
+    "Youku's collection reaches the finale (%s)",
+    (baseline) => {
+      expect(coverage(finaleCollection(key), { baseline })).toBeNull();
+    },
+  );
+
+  test("a catalog naming the shorts in English only matches by count and length", () => {
+    expect(coverage(finaleCollection(key), { episodes: s3(en) })).toBeNull();
+  });
+
+  test("seventeen entries do not", () => {
+    const short = finaleCollection(key, { map: (row) => (row[0] === "明星罢演" ? null : row) });
+    expect(coverage(short)).toBe("season_finale_unverified");
+    expect(coverage(short, { baseline: "tmdb" })).toBe("season_finale_unverified");
+    expect(coverage(short, { episodes: s3(en) })).toBe("season_finale_unverified");
+  });
+
+  test("entries one short long do not", () => {
+    const single = finaleCollection(key, { map: ([label, , airDate]) => [label!, 420, airDate!] });
+    expect(coverage(single)).toBe("season_finale_unverified");
+    expect(coverage(single, { baseline: "tmdb" })).toBe("season_finale_unverified");
+    expect(coverage(single, { episodes: s3(en) })).toBe("season_finale_unverified");
+  });
+
+  test("a last entry naming E49 rather than one of the last three does not", () => {
+    const off = finaleCollection(key, {
+      map: (row) => (row[0] === "明星罢演" ? ["可能犯错误", row[1]!, row[2]!] : row),
+    });
+    expect(coverage(off)).toBe("season_finale_unverified");
+    expect(coverage(off, { baseline: "tmdb" })).toBe("season_finale_unverified");
+  });
+
+  test("an earlier entry naming a short other than its first does not", () => {
+    // Entry 14 labelled 「加菲锻炼法」, E42: not the first of E40–E42.
+    const off = finaleCollection(key, {
+      map: (row) => (row[0] === "世界真奇妙" ? ["加菲锻炼法", row[1]!, row[2]!] : row),
+    });
+    expect(coverage(off)).toBe("season_finale_unverified");
+  });
+
+  test("dates long after the season count as uploads only where the title names it", () => {
+    const untitled = finaleCollection(key, { title: "加菲猫和他的朋友们" });
+    expect(coverage(untitled)).toBe("season_finale_unverified");
+    expect(coverage(finaleCollection(key, { title: "加菲猫和他的朋友们 第二季" }))).toBe(
+      "season_finale_unverified",
+    );
+    expect(coverage(untitled, { baseline: "tmdb" })).toBeNull();
+  });
+
+  test("shorts of uneven length leave the stories each entry holds unknown", () => {
+    const uneven = s3().map((ep, i) => (i === 10 ? { ...ep, runtimeMinutes: 14 } : ep));
+    expect(coverage(finaleCollection(key), { episodes: uneven })).toBe("season_finale_unverified");
+  });
+});
