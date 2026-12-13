@@ -3446,6 +3446,72 @@ describe("season coverage of three catalog stories per platform entry (#443)", (
     expect(coverage(untitled, { baseline: "tmdb" })).toBeNull();
   });
 
+  test("a catalog whose finale has yet to air does not reach it by count and length", () => {
+    // Placeholder titles, the last three scheduled after the check (2026-12-11), against two
+    // broadcasts of three shorts each labelled in Chinese.
+    const day = [
+      "2026-11-27",
+      "2026-11-27",
+      "2026-11-27",
+      "2026-12-18",
+      "2026-12-18",
+      "2026-12-18",
+    ];
+    const placeholders = (airDates: readonly string[]): SeasonEpisode[] =>
+      airDates.map((airDate, i) => ({
+        episode: i + 1,
+        title: `Episode ${i + 1}`,
+        airDate,
+        runtimeMinutes: 7,
+      }));
+    const info = (airDates: readonly string[]): CollectionInfo => ({
+      namespace: "youku",
+      canonicalId: "placeholder-shorts",
+      title: "加菲猫和他的朋友们 第三季",
+      year: 2026,
+      mediaType: "tv",
+      featureEpisodeCount: 2,
+      featureEpisodes: ["猫咪的午后", "月光下的晚餐"].map((title, i) => ({
+        index: i + 1,
+        title,
+        durationSeconds: 21 * 60,
+        airDate: airDates[i]!,
+      })),
+    });
+    const upcoming = info(["2026-11-27", "2026-11-27"]);
+    expect(
+      wholeSeasonCoverage(
+        "4606",
+        "加菲猫和他的朋友们",
+        3,
+        2026,
+        placeholders(day),
+        upcoming,
+        "tmdb",
+      ),
+    ).toBe("season_finale_unverified");
+    // Once the finale has aired, counts and lengths suffice.
+    const aired = [
+      "2026-11-20",
+      "2026-11-20",
+      "2026-11-20",
+      "2026-11-27",
+      "2026-11-27",
+      "2026-11-27",
+    ];
+    expect(
+      wholeSeasonCoverage(
+        "4606",
+        "加菲猫和他的朋友们",
+        3,
+        2026,
+        placeholders(aired),
+        info(["2026-11-20", "2026-11-27"]),
+        "tmdb",
+      ),
+    ).toBeNull();
+  });
+
   test("shorts of uneven length leave the stories each entry holds unknown", () => {
     const uneven = s3().map((ep, i) => (i === 10 ? { ...ep, runtimeMinutes: 14 } : ep));
     expect(coverage(finaleCollection(key), { episodes: uneven })).toBe("season_finale_unverified");

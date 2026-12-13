@@ -868,13 +868,20 @@ function matchesSeasonEpisodes(
           ),
         ),
     );
-  // Three or more stories per entry: whole-season claims only, on a collection not labelled 第N期
-  // (#443).
+  // A finale aired before the check: a season still airing may yet add episodes past the count,
+  // and counts and lengths alone cannot tell.
+  const finaleAired =
+    !!finale?.airDate &&
+    !!catalog.checkedAt &&
+    finale.airDate.slice(0, 10) < catalog.checkedAt.slice(0, 10);
+  // Three or more stories per entry: whole-season claims only, on a collection not labelled 第N期,
+  // whose finale has aired (#443).
   const manyStories =
     scope.prefixEnd === null &&
     scope.season !== 0 &&
     completeCatalog &&
     regular.length === byEpisode.length &&
+    finaleAired &&
     labeledEpisodes.size === 0 &&
     storiesPerEntryFinale(
       regular,
@@ -890,10 +897,7 @@ function matchesSeasonEpisodes(
     scope.season !== 0 &&
     completeCatalog &&
     regular.length === byEpisode.length &&
-    // A finale aired before the check: a season still airing may yet add episodes past the count.
-    !!finale?.airDate &&
-    !!catalog.checkedAt &&
-    finale.airDate.slice(0, 10) < catalog.checkedAt.slice(0, 10) &&
+    finaleAired &&
     labeledEpisodes.size === 0 &&
     countedFinale(
       regular,
