@@ -2400,13 +2400,19 @@ export async function placeLaterSeasonCatalogEntryOnOwnTmdbSeriesInTx(
 ): Promise<CatalogEntrySeasonPlacement | null> {
   const media = await trx
     .selectFrom("media")
-    .select(["id", "type", "baseline", "seasons", "title"])
+    .select(["id", "type", "baseline", "seasons", "title", "original_title"])
     .where("id", "=", input.mediaId)
     .executeTakeFirst();
   if (!media || media.type !== "tv") return null;
   const { tmdb } = input;
   const placement = placeOwnCatalogEntryOnTmdbSeries(
-    { baseline: media.baseline, seasons: parseMediaSeasonsJson(media.seasons), title: media.title },
+    {
+      baseline: media.baseline,
+      seasons: parseMediaSeasonsJson(media.seasons),
+      title: media.title,
+      // An original title naming another season leaves the entry where it is.
+      originalTitle: media.original_title,
+    },
     tmdb.seasons,
     tmdb.seasonNames ? { names: tmdb.seasonNames, seriesTitles: tmdb.titles ?? [] } : null,
     // The media has just taken the series' TMDB ID, confirmed, in this transaction (#435).
