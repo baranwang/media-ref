@@ -10,7 +10,7 @@ import {
   numberedPart,
   type EpisodeInstallment,
 } from "./adapters/variety.ts";
-import { titleSeasonNumber } from "./duplicate-merge-policy.ts";
+import { parseSmallNumeral, titleSeasonNumber } from "./duplicate-merge-policy.ts";
 import type { CatalogEvidence, EvidenceGateConflict } from "./evidence-gate.ts";
 import type { TmdbGateway } from "./tmdb.ts";
 
@@ -268,6 +268,48 @@ function catalogInstallment(title: string, platformLabelled: boolean) {
     : null;
 }
 
+/**
+ * A catalog title naming its installment as a chapter, in Chinese numerals or before a name, the
+ * way TMDB names 妻子的浪漫旅行 S8: 「第一章：家庭日」 … 「第十二章（下）：爱的存档」 against Mango TV's
+ * 「第12期下：…」 (#442). Read so only against a collection labelled 第N期, and only where the dates
+ * agree (`looseCatalogInstallments`).
+ */
+const LOOSE_CATALOG_INSTALLMENT_PATTERN =
+  /^第\s*([0-9一二三四五六七八九十]{1,3})\s*[章期集]\s*(?:([上中下])|[（(]\s*([上中下])\s*[)）])?\s*(?=$|[:：\s])/u;
+
+/** How far a platform's entry may air from the catalog's date for the same broadcast. */
+const SAME_BROADCAST_DAYS = 7;
+
+/**
+ * The installments of catalog episodes titled 第N章 / 第N期 / 第N集 with Chinese numerals or a name
+ * after them (LOOSE_CATALOG_INSTALLMENT_PATTERN), which `catalogInstallment` leaves unread (#442).
+ * Every such episode must be dated and air within days of a platform entry of the installment it
+ * names, so a catalog numbering halves (第1集 … 第24集 against 第1期上 … 第12期下) or another season's
+ * collection does not line up by number alone. Empty when any one does not: the titles then decide
+ * as before.
+ */
+function looseCatalogInstallments(
+  regular: readonly SeasonEpisode[],
+  periodDates: ReadonlyMap<number, readonly (string | null | undefined)[]>,
+): Map<number, { number: number; part: string }> {
+  const read = new Map<number, { number: number; part: string }>();
+  for (const { episode, title, airDate } of regular) {
+    if (!title || catalogInstallment(title, true)) continue;
+    const match = title.normalize("NFKC").trim().match(LOOSE_CATALOG_INSTALLMENT_PATTERN);
+    if (!match) continue;
+    const number = parseSmallNumeral(match[1]!);
+    if (!number) return new Map();
+    const at = airDate ? Date.parse(airDate.slice(0, 10)) : NaN;
+    const near = (periodDates.get(number) ?? []).some(
+      (date) =>
+        !!date && Math.abs(Date.parse(date.slice(0, 10)) - at) <= SAME_BROADCAST_DAYS * 86_400_000,
+    );
+    if (Number.isNaN(at) || !near) return new Map();
+    read.set(episode, { number, part: match[2] ?? match[3] ?? "" });
+  }
+  return read;
+}
+
 /** Characters that tell apart stories otherwise named alike: 上篇 / 下篇, 前篇 / 后篇, (1) / (2). */
 const STORY_DISTINGUISHER = /[上中下前后\p{N}一二三四五六七八九十百零〇两]/u;
 
@@ -464,6 +506,71 @@ function closingRunsRemainingStories(
   return (remaining === 1 || remaining === 2) && runs(closing, remaining);
 }
 
+/**
+ * Whether a collection that airs three or more catalog stories per entry reaches the finale (#443):
+ * TMDB counts each 7-minute short of 加菲猫和他的朋友们 S3 as an episode (54), Youku lists the
+ * 23-minute broadcast of three (18), labelled with its first short only. Counts say how many
+ * stories each entry holds: k = catalog count / entries, at least three, and within one of k per
+ * entry overall; every catalog story listed with a runtime, all alike. Entry i then holds stories
+ * k(i−1)+1 to ki, the last entry the ones left, and each must run its own stories' summed runtime
+ * to within less than half the shortest of them, so no length fits a story more or fewer. Names
+ * must anchor the placement: a label naming a catalog story must name its entry's first one (any
+ * of the last entry's), the last entry must name one of its own, and at least one earlier entry
+ * its first. A catalog naming no story in the platform's script proves nothing here; nor does a
+ * collection one entry short, of single stories, or whose last entry names a story from before
+ * its own.
+ */
+function storiesPerEntryFinale(
+  regular: readonly SeasonEpisode[],
+  entries: readonly FeatureEpisode[],
+  storyNames: (entry: FeatureEpisode) => readonly string[],
+  positions: (name: string) => readonly number[],
+): boolean {
+  const n = entries.length;
+  const count = regular.length;
+  if (n < 2) return false;
+  const k = Math.round(count / n);
+  if (k < 3 || Math.abs(count - k * n) > 1) return false;
+  const story = median(regular.flatMap((ep) => (ep.runtimeMinutes ? [ep.runtimeMinutes] : [])));
+  if (
+    !story ||
+    regular.some(
+      (ep) => !ep.runtimeMinutes || Math.abs(ep.runtimeMinutes - story) > story * UNIFORM_STORY,
+    )
+  )
+    return false;
+  const ordered = entries.toSorted((a, b) => a.index - b.index);
+  // Each entry against the stories it holds, not k times the season's typical story: 32 minutes
+  // fits E6–E9 at 8 minutes each but leaves out a 7-minute E10.
+  const runsOwnStories = (ep: FeatureEpisode, i: number) => {
+    const group = regular.slice(k * i, i === n - 1 ? count : k * (i + 1));
+    const minutes = group.map((s) => s.runtimeMinutes!);
+    const total = minutes.reduce((sum, m) => sum + m, 0);
+    return (
+      group.length > 0 &&
+      !!ep.durationSeconds &&
+      Math.abs(ep.durationSeconds / 60 - total) < Math.min(...minutes) / 2
+    );
+  };
+  if (!ordered.every(runsOwnStories)) return false;
+  let alignedEarlier = 0;
+  let closingNamed = false;
+  for (const [i, ep] of ordered.entries()) {
+    const first = k * i;
+    const last = i === n - 1;
+    for (const name of storyNames(ep)) {
+      const at = positions(name);
+      if (at.length === 0) continue;
+      if (last) {
+        if (at.some((p) => p < first)) return false;
+        closingNamed = true;
+      } else if (at.includes(first)) alignedEarlier++;
+      else return false;
+    }
+  }
+  return closingNamed && alignedEarlier > 0;
+}
+
 /** A platform entry one catalog episode long runs this many times its runtime. */
 const ONE_EPISODE_RUNTIME_RATIO = [0.8, 1.25] as const;
 
@@ -656,6 +763,9 @@ function matchesSeasonEpisodes(
   let coversBroadcasts = true;
   let matchedEpisode = 0;
   let finalePeriod: number | null = null;
+  const looseInstallments = platformLabelled
+    ? looseCatalogInstallments(regular, periodDates)
+    : new Map<number, { number: number; part: string }>();
   for (const ep of regular) {
     const title = subtitle(ep.title ?? "", info.title);
     if (title) {
@@ -667,7 +777,8 @@ function matchesSeasonEpisodes(
       for (const other of clashes) other.episode = null;
       catalogTitles.push({ name: title, part, episode: clashes.length ? null : ep.episode });
     }
-    const installment = catalogInstallment(ep.title ?? "", platformLabelled);
+    const installment =
+      catalogInstallment(ep.title ?? "", platformLabelled) ?? looseInstallments.get(ep.episode);
     if (!installment) continue;
     const { number, part } = installment;
     const parts = periods.get(number);
@@ -755,6 +866,27 @@ function matchesSeasonEpisodes(
           ),
         ),
     );
+  // A finale aired before the check: a season still airing may yet add episodes past the count,
+  // and counts and lengths alone cannot tell.
+  const finaleAired =
+    !!finale?.airDate &&
+    !!catalog.checkedAt &&
+    finale.airDate.slice(0, 10) < catalog.checkedAt.slice(0, 10);
+  // Three or more stories per entry: whole-season claims only, on a collection not labelled 第N期,
+  // whose finale has aired (#443).
+  const manyStories =
+    scope.prefixEnd === null &&
+    scope.season !== 0 &&
+    completeCatalog &&
+    regular.length === byEpisode.length &&
+    finaleAired &&
+    labeledEpisodes.size === 0 &&
+    storiesPerEntryFinale(
+      regular,
+      featureEpisodes.filter((ep) => !isVarietyExtraEpisode(ep)),
+      (ep) => storyNames([ep.title, ep.longTitle]),
+      catalogPositions,
+    );
   // One story per entry (or per pair of halves) the catalog names in another script: whole-season
   // claims only, by counts and lengths (#412).
   const byCount =
@@ -762,10 +894,7 @@ function matchesSeasonEpisodes(
     scope.season !== 0 &&
     completeCatalog &&
     regular.length === byEpisode.length &&
-    // A finale aired before the check: a season still airing may yet add episodes past the count.
-    !!finale?.airDate &&
-    !!catalog.checkedAt &&
-    finale.airDate.slice(0, 10) < catalog.checkedAt.slice(0, 10) &&
+    finaleAired &&
     labeledEpisodes.size === 0 &&
     countedFinale(
       regular,
@@ -781,12 +910,14 @@ function matchesSeasonEpisodes(
     matchedEpisode: Math.max(matchedEpisode, matchedTitleEpisode),
     finalePeriod,
     byCount,
+    manyStories,
     datedParts,
     reachesFinale:
       allSpecials ||
       titleMatchesFinale ||
       (coversBroadcasts && finalePeriod !== null) ||
       twoStories ||
+      manyStories ||
       byCount,
   };
 }
@@ -976,9 +1107,6 @@ function listLeavesFinaleUnnamed(
   return named.at(-1) == null && !named.some((n) => n !== null && n.number > scope.count);
 }
 
-/** How far a platform's entry may air from the catalog's date for the same broadcast. */
-const SAME_BROADCAST_DAYS = 7;
-
 /** Air dates of the collection's broadcasts in scope (extras left out), earliest first. */
 function broadcastDates(info: CollectionInfo, scope: CoverageScope): string[] {
   return info.featureEpisodes
@@ -1106,17 +1234,27 @@ export function seasonCoverageConflict(
       episodes = aired;
       scope = { ...scope, count: aired.length };
     }
-    const { finale, matchedEpisode, finalePeriod, reachesFinale, byCount, datedParts } =
-      matchesSeasonEpisodes(info, episodes, scope, catalog);
+    const {
+      finale,
+      matchedEpisode,
+      finalePeriod,
+      reachesFinale,
+      byCount,
+      manyStories,
+      datedParts,
+    } = matchesSeasonEpisodes(info, episodes, scope, catalog);
     if (scope.prefixEnd === null) {
       const airYear = catalog.seasons.find((s) => s.season === scope.season)?.airYear ?? null;
       // The season number came from another numbering, so the collection must show it is this
       // season: its broadcast (not an extra cut such as 纯享版) premiering in the season's year,
       // and a finale found in the episode list airing within days of the collection's entry, so
       // another season with the same installments is not taken for it.
-      // A collection counted against the season (#412) names the season in its title; dates the
-      // platform gave it long after the season aired are uploads, so they need not match.
-      const uploaded = byCount && uploadedAfterSeason(info, scope, episodes);
+      // A collection counted against the season (#412), or matched to it three stories or more an
+      // entry with its title naming the season (#443), is this season; dates the platform gave it
+      // long after the season aired are uploads, so they need not match.
+      const uploaded =
+        (byCount || (manyStories && titleSeasonNumber(info.title) === scope.season)) &&
+        uploadedAfterSeason(info, scope, episodes);
       const sameSeason =
         sameBaseline ||
         (!isVarietyExtraCollection(info.title) && (premieresIn(info, scope, airYear) || uploaded));
