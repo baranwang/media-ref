@@ -1061,7 +1061,7 @@ function collectCollectionFetchedIds(
 }
 
 /** Air year of the segment's first episode, else the season premiere year. */
-function segmentStartYear(
+export function segmentStartYear(
   catalog: CatalogEvidence,
   segment: Pick<NormalizedSegment, "season" | "episodeStart">,
 ): number | null {

@@ -351,6 +351,21 @@ function parseJsonArray<T>(raw: unknown): T[] {
   return [];
 }
 
+/**
+ * Whether the review agent approved this request and explained its `title_mismatch` (#445): the
+ * request itself then says the collection and the catalog entry are one work under two titles.
+ */
+function reviewAgentApprovedTitleMismatch(evidence: JsonObject | null): boolean {
+  const review = parseJsonObject(evidence?.reviewAgent);
+  if (!review || review.verdict !== "approve" || !Array.isArray(review.reasons)) return false;
+  return review.reasons.some((raw) => {
+    const r = parseJsonObject(raw);
+    return (
+      r?.code === "title_mismatch" && typeof r.reason === "string" && r.reason.trim().length > 0
+    );
+  });
+}
+
 function parseJsonObject(raw: unknown): JsonObject | null {
   if (raw === null || raw === undefined) {
     return null;
@@ -2586,7 +2601,9 @@ export async function approveChangeRequestInTransaction(
       let allMerged = candidateOtherIds.length > 0;
 
       const rawEvidence = input.evidence !== undefined ? input.evidence : cr.evidence;
-      const collectionEvidenceRaw = parseJsonObject(parseJsonObject(rawEvidence)?.collection);
+      const parsedEvidence = parseJsonObject(rawEvidence);
+      const collectionEvidenceRaw = parseJsonObject(parsedEvidence?.collection);
+      const bridgesTitles = reviewAgentApprovedTitleMismatch(parsedEvidence);
       const collectionTitles = collectionEvidenceRaw
         ? [
             collectionEvidenceRaw.title,
@@ -2655,6 +2672,14 @@ export async function approveChangeRequestInTransaction(
             })
           ) {
             extraTitlesByMediaId.set(otherId, collectionTitles);
+            // The other media holds this very collection and the target this very catalog entry:
+            // the approved request bridges them, so each side also goes by the other's titles
+            // (#445). Type, year and external IDs are still checked by the merge.
+            if (bridgesTitles && targetExtra.length > 0) {
+              const bridged = [...targetExtra, ...collectionTitles];
+              extraTitlesByMediaId.set(mediaId, bridged);
+              extraTitlesByMediaId.set(otherId, bridged);
+            }
           }
         }
 
