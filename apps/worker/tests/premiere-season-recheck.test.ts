@@ -323,6 +323,71 @@ describe("the season re-check places a Douban entry by its premiere (ADR 0009)",
     ]);
   });
 
+  test("a series confirmed after a check queues it again, and the premiere then moves it", async () => {
+    const { db, mediaId, entry } = await setup({
+      baseline: "tmdb",
+      seasons: SEASONS.map(({ season, episodeCount, airYear }) => ({
+        season,
+        episodeCount,
+        airYear,
+      })),
+      segmentBaseline: "douban",
+    });
+    const disputed = db
+      .updateTable("associations")
+      .where("media_id", "=", mediaId)
+      .where("is_external_id", "=", true);
+    await disputed.set({ needs_review: true }).execute();
+    expect(await sweep(db)).toBe(1);
+    expect((await state(db, mediaId, entry)).segments).toMatchObject([{ season: 1 }]);
+    await disputed.set({ needs_review: false }).execute();
+    expect(await sweep(db, new Date("2026-12-14T00:26:00Z"))).toBe(1);
+    expect((await state(db, mediaId, entry)).segments).toEqual([
+      { season: 2, episode_start: 1, episode_end: 10, baseline: "tmdb" },
+    ]);
+  });
+
+  test("media holding two entries of its season is not moved by one of them", async () => {
+    const { db, mediaId, entry } = await setup({
+      baseline: "douban",
+      seasons: [{ season: 1, episodeCount: 20, airYear: 2025 }],
+      segmentBaseline: "douban",
+    });
+    const other = (
+      await db
+        .insertInto("associations")
+        .values({
+          media_id: mediaId,
+          namespace: "douban",
+          native_id: "90100002",
+          status: "confirmed",
+        })
+        .returning("id")
+        .executeTakeFirstOrThrow()
+    ).id;
+    await db
+      .insertInto("segments")
+      .values({
+        association_id: other,
+        season: 1,
+        episode_start: 11,
+        episode_end: 20,
+        target_episode_start: 1,
+        baseline: "douban",
+      })
+      .execute();
+    await sweep(db);
+    const media = await db
+      .selectFrom("media")
+      .select("baseline")
+      .where("id", "=", mediaId)
+      .executeTakeFirstOrThrow();
+    expect(media.baseline).toBe("douban");
+    expect((await state(db, mediaId, entry)).segments).toEqual([
+      { season: 1, episode_start: 1, episode_end: 10, baseline: "douban" },
+    ]);
+  });
+
   test("an entry left in Douban's baseline on TMDB-baseline media moves to its premiere season", async () => {
     const { db, mediaId, entry } = await setup({
       baseline: "tmdb",
@@ -339,7 +404,7 @@ describe("the season re-check places a Douban entry by its premiere (ADR 0009)",
     expect(job.result).toMatchObject({
       outcome: "moved",
       placed: { season: 2, rule: "premiere_date" },
-      seriesTmdbId: `tv:${SERIES_ID}`,
+      mediaTmdbId: `tv:${SERIES_ID}`,
     });
     const revision = await db
       .selectFrom("association_revisions")

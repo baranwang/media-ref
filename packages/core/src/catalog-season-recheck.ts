@@ -111,12 +111,14 @@ function catalogSeasonInputs(db: Db, lockSeries = false) {
     || ':' || coalesce(a.current_revision_id::text, 'none')
     || ':' || a.media_id::text
     || ':' || md5(coalesce(coordinates.positions, '') || '|' || m.baseline::text || '|' || m.seasons::text)`;
-  const seriesId = sql<`tv:${string}` | null>`case when not coordinates.other_baseline then (
+  // Every entry, in another baseline too: a Douban entry's premiere places it on that series
+  // (ADR 0009), so a series confirmed later must queue the check again.
+  const seriesId = sql<`tv:${string}` | null>`(
     select case when t.status = 'confirmed' and not t.needs_review
       and t.native_id ~ '^tv:[1-9][0-9]*$' then t.native_id end
     from associations t where t.media_id = m.id and t.is_external_id and t.namespace = 'tmdb'
     ${lockSeries ? sql`for share` : sql``}
-  ) end`;
+  )`;
   const regularSeasons = sql<number>`(select count(*)::int from jsonb_array_elements(m.seasons) as e
     where (e->>'season')::int > 0)`;
   return db
@@ -138,8 +140,8 @@ function catalogSeasonInputs(db: Db, lockSeries = false) {
  * Douban/Bangumi-baseline media that lists more than one regular season or holds its series' TMDB
  * ID, segments in its baseline (the job reads the entry's title, year and episode count). The job rows are the record, as in
  * the review-rules re-check: the key covers the association's revision, media and segments and
- * the media's baseline and season list. For entries in that baseline the latest job also records
- * the confirmed TMDB series ID, including an explicit null. Older jobs without this field get one
+ * the media's baseline and season list. The latest job also records the confirmed TMDB series ID,
+ * including an explicit null. Older jobs without this field get one
  * more check. Compare only the latest job so removing or restoring a previous ID counts too. A
  * failed check is retried a week later. Locked associations are left out (ADR 0004 §3).
  */
@@ -345,20 +347,6 @@ export interface CatalogSeasonRecheckJobOptions {
   resolveCatalogEntry?: (key: string) => Promise<ResolveCatalogTargetResult>;
 }
 
-/** The TMDB series media holds, confirmed and undisputed (`tv:N`), as `catalogSeasonInputs` reads it. */
-async function heldSeriesId(db: Db, mediaId: string): Promise<`tv:${string}` | null> {
-  const row = await db
-    .selectFrom("associations")
-    .select("native_id")
-    .where("media_id", "=", mediaId)
-    .where("is_external_id", "=", true)
-    .where("namespace", "=", "tmdb")
-    .where("status", "=", "confirmed")
-    .where("needs_review", "=", false)
-    .executeTakeFirst();
-  return row && /^tv:[1-9]\d*$/.test(row.native_id) ? (row.native_id as `tv:${string}`) : null;
-}
-
 export function createCatalogSeasonRecheckJobHandler(
   options: CatalogSeasonRecheckJobOptions = {},
 ): JobHandler {
@@ -465,34 +453,40 @@ export function createCatalogSeasonRecheckJobHandler(
     const mediaSeasons = parseMediaSeasonsJson(row.seasons);
     // Media built from this one entry, still on its own season 1: on a series it holds, it moves
     // as a whole onto the series (ADR 0009).
+    // Only the media's one catalog entry stands for it: with several, each covers a part of its
+    // season, and moving the whole media by one of them would misplace the others.
+    const catalogEntries = await ctx.db
+      .selectFrom("associations")
+      .select((eb) => eb.fn.countAll<number>().as("count"))
+      .where("media_id", "=", row.media_id)
+      .where("is_external_id", "=", false)
+      .where("namespace", "in", [...ENTRY_NAMESPACES])
+      .where("status", "!=", "delisted")
+      .executeTakeFirstOrThrow();
     const ownEntry =
       (mediaBaseline === "douban" || mediaBaseline === "bangumi") &&
       current.baseline === mediaBaseline &&
       current.season === 1 &&
-      mediaSeasons.filter((s) => s.season > 0).length === 1;
+      mediaSeasons.filter((s) => s.season > 0).length === 1 &&
+      Number(catalogEntries.count) === 1;
     const premiereDates = namespace === "douban" ? (resolved.target.premiereDates ?? []) : [];
     // Media holding its series' TMDB ID lists TMDB's seasons (#386). An entry naming no season in
     // the media's own baseline may be one season's TMDB name (#347): read those names. A Douban
     // entry's premiere reads the series' episodes (ADR 0009).
     const tmdbId = row.media_tmdb_id;
-    // An entry in another baseline records no series ID (the year and count rules don't need it):
-    // a Douban entry's premiere on TMDB-baseline media reads it here (ADR 0009).
-    const seriesId =
-      tmdbId ??
-      (premiereDates.length > 0 && mediaBaseline === "tmdb"
-        ? await heldSeriesId(ctx.db, row.media_id)
-        : null);
-    let tmdb: RecordedEntryMediaTmdb | null = tmdbId ? { names: null } : null;
+    // The year and count rules read the series only for an entry in the media's own baseline.
+    let tmdb: RecordedEntryMediaTmdb | null =
+      tmdbId && current.baseline === mediaBaseline ? { names: null } : null;
     let series: TmdbMediaFetchResult | null = null;
     let premiere: CatalogEntryPremiere | null = null;
     const premiereApplies = premiereDates.length > 0 && (ownEntry || mediaBaseline === "tmdb");
     const wantsNames = tmdb !== null && titleSeasonNumber(entry.title) === null;
-    if (seriesId && (wantsNames || premiereApplies || (ownEntry && tmdbId))) {
+    if (tmdbId && (wantsNames || premiereApplies || ownEntry)) {
       try {
         const gateway = options.tmdbGateway ?? createTmdbGateway(ctx.outbound, options.tmdbConfig);
-        const tvId = seriesId.slice("tv:".length);
+        const tvId = tmdbId.slice("tv:".length);
         const fetched = await gateway.fetchMediaSnapshotAndExternalIds("tv", tvId);
-        if (fetched?.externalIds.tmdb === seriesId) {
+        if (fetched?.externalIds.tmdb === tmdbId) {
           series = fetched;
           if (tmdb && fetched.seasonNames)
             tmdb = {
@@ -533,7 +527,7 @@ export function createCatalogSeasonRecheckJobHandler(
       was: current,
       mediaBaseline,
       ...(tmdbId ? { mediaTmdbId: tmdbId } : {}),
-      ...(premiere ? { premiere, seriesTmdbId: seriesId } : {}),
+      ...(premiere ? { premiere } : {}),
     };
 
     // A refused premiere places nothing now, but its inputs (the title, Douban's dates and filing)
