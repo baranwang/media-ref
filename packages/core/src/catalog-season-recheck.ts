@@ -536,8 +536,30 @@ export function createCatalogSeasonRecheckJobHandler(
       ...(premiere ? { premiere, seriesTmdbId: seriesId } : {}),
     };
 
+    // A refused premiere places nothing now, but its inputs (the title, Douban's dates and filing)
+    // aren't in the check key: fail it, so the sweep checks it again in a week (ADR 0009 §2).
+    const refusedPremiere = (refused: { reason: string; details: Record<string, unknown> }) =>
+      ({
+        status: "failed",
+        errorMessage: `catalog_season_recheck_premiere_refused: ${refused.reason} ${JSON.stringify(refused.details)}`,
+      }) as const;
+
     if (ownEntry && tmdbId) {
       if (!series) return done({ outcome: "kept", reason: "series_not_on_tmdb", ...evidence });
+      // The entry's own title, dates and filing decide, as they would on the move below.
+      const ownPremiere = premiere
+        ? placeCatalogEntryByPremiere(
+            {
+              baseline: namespace,
+              seasons: [entrySeason],
+              title: entry.title,
+              originalTitle: snapshot.originalTitle,
+            },
+            series.snapshot.seasons,
+            premiere,
+          )
+        : null;
+      if (ownPremiere && "refused" in ownPremiere) return refusedPremiere(ownPremiere.refused);
       const structure = {
         ...tmdbSeasonStructure(series),
         ...(premiere ? { entryPremieres: { [row.media_id]: premiere } } : {}),
@@ -585,8 +607,7 @@ export function createCatalogSeasonRecheckJobHandler(
             premiere,
           )
         : null;
-    if (byPremiere && "refused" in byPremiere)
-      return done({ outcome: "kept", reason: byPremiere.refused.reason, ...evidence });
+    if (byPremiere && "refused" in byPremiere) return refusedPremiere(byPremiere.refused);
     if (
       byPremiere &&
       current.baseline === mediaBaseline &&

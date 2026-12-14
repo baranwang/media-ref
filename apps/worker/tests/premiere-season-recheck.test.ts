@@ -108,8 +108,7 @@ function queueBatch(bodies: JobQueueMessage[], timestamp: Date): MessageBatch<Jo
   };
 }
 
-async function sweep(db: Db) {
-  const clock = new Date("2026-12-14T00:11:00Z");
+async function sweep(db: Db, clock = new Date("2026-12-14T00:11:00Z")) {
   const emitted: JobQueueMessage[] = [];
   const worker = createBackgroundWorker({
     db,
@@ -243,8 +242,9 @@ describe("the season re-check places a Douban entry by its premiere (ADR 0009)",
       .execute();
     const job = await db
       .selectFrom("background_jobs")
-      .select(["status", "result"])
+      .select(["status", "result", "error_message"])
       .where("job_type", "=", CATALOG_SEASON_RECHECK_JOB_TYPE)
+      .orderBy("created_at")
       .executeTakeFirstOrThrow();
     return { media, segments, job };
   }
@@ -277,7 +277,12 @@ describe("the season re-check places a Douban entry by its premiere (ADR 0009)",
     expect(segments).toEqual([
       { season: 1, episode_start: 1, episode_end: 10, baseline: "douban" },
     ]);
-    expect(job.result).toMatchObject({ outcome: "kept", reason: "no_later_season" });
+    // Failed, not completed: the sweep checks it again a week later, the title perhaps corrected.
+    expect(job).toMatchObject({
+      status: "failed",
+      error_message: expect.stringContaining("premiere_title_season_conflict"),
+    });
+    expect(await sweep(db, new Date("2026-12-22T00:11:00Z"))).toBe(1);
   });
 
   test("Douban filing that season under another subject leaves it where it is", async () => {
@@ -288,10 +293,16 @@ describe("the season re-check places a Douban entry by its premiere (ADR 0009)",
     expect(segments).toEqual([
       { season: 1, episode_start: 1, episode_end: 10, baseline: "douban" },
     ]);
-    expect(job.result).toMatchObject({
-      outcome: "kept",
-      premiere: { season: 2, imdbConflict: "90100099" },
+    expect(job).toMatchObject({
+      status: "failed",
+      error_message: expect.stringContaining('premiere_imdb_conflict {"season":2'),
     });
+    // Once Douban files the season under the entry itself, the next sweep a week on moves it.
+    imdbSubject = ENTRY_ID;
+    expect(await sweep(db, new Date("2026-12-22T00:11:00Z"))).toBe(1);
+    expect((await state(db, mediaId, entry)).segments).toEqual([
+      { season: 2, episode_start: 1, episode_end: 10, baseline: "tmdb" },
+    ]);
   });
 
   test("an entry left in Douban's baseline on TMDB-baseline media moves to its premiere season", async () => {
