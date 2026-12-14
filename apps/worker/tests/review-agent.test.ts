@@ -6303,14 +6303,18 @@ describe("review agent: a correction from a season the catalog lacks, dated by a
    * every conflict the submission had except `unexplained`, and every code a code check sent back.
    */
   const corrects =
-    (segments: CorrectionSegment[], unexplained: string[] = []): ScriptedModel =>
+    (
+      segments: CorrectionSegment[],
+      unexplained: string[] = [],
+      { alsoFetched = [] as number[] } = {},
+    ): ScriptedModel =>
     (request) => {
       const turn = turnOf(request);
       const seasons = [...new Set(segments.map((s) => s.season))];
       if (turn === 0) {
         return reply(turn, [
           ["get_collection", { namespace: "iqiyi", id: NATIVE_ID }],
-          ...seasons.map((season): [string, ModelToolCall["arguments"]] => [
+          ...[...seasons, ...alsoFetched].map((season): [string, ModelToolCall["arguments"]] => [
             "get_catalog_season",
             { season },
           ]),
@@ -6384,6 +6388,27 @@ describe("review agent: a correction from a season the catalog lacks, dated by a
       fallback: expect.stringMatching(/^correction_failed_step2: .*segment_year_mismatch/),
     });
     expect(leads).toEqual([]);
+  });
+
+  test("a collection dated 2026 corrected to season 8 (2023) with every conflict explained is blocked once the session read season 9 airing in 2026 (#454)", async () => {
+    // 2026 matches no season premiere, but season 9 E18–26 aired then and no season 8 episode did:
+    // the year is season 9's airing, not an upload year, so the season year conflict stands.
+    const { reviewAgent, leads } = await run(
+      corrects(runs(8, [[1, 1, 26]]), [], { alsoFetched: [9] }),
+    );
+    expect(reviewAgent).toMatchObject({
+      concluded: "reject_with_correction",
+      fallback: expect.stringMatching(/^correction_failed_step2: .*segment_year_mismatch/),
+    });
+    expect(leads).toEqual([]);
+  });
+
+  test("the correction to season 9 still passes when the session also read season 8", async () => {
+    const { reviewAgent, leads } = await run(
+      corrects(PEPPA_S9_CORRECTION, [], { alsoFetched: [8] }),
+    );
+    expect(reviewAgent).toMatchObject({ verdict: "reject_with_correction", fallback: null });
+    expect(leads).toEqual([expect.objectContaining({ native_id: NATIVE_ID, season: 9 })]);
   });
 
   test("a correction to season 8 (2023), none of whose episodes aired in 2026, without a reason for the year is blocked and told which reason it lacks", async () => {
