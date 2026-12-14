@@ -593,7 +593,7 @@ function createUnguardedEvidenceCheck(options: EvidenceCheckJobOptions): JobHand
     // before the commit's transaction.
     const approvalTmdbSeasons = () =>
       inJobPhase("fetch_tmdb_seasons", () =>
-        fetchApprovalTargetTmdbSeasons(ctx.db, changeRequest, tmdbGateway),
+        fetchApprovalTargetTmdbSeasons(ctx.db, changeRequest, tmdbGateway, ctx.outbound),
       );
     const episodes = createEpisodeEvidence(tmdbGateway, catalogResult.target.evidence, ctx.now);
     catalogEvidence =

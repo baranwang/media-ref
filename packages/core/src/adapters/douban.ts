@@ -81,6 +81,23 @@ function parseDoubanYear(record: Record<string, unknown>): number | null {
   return parseFourDigitYear(record.card_subtitle);
 }
 
+/**
+ * Full premiere dates in `pubdate` order (「2023-07-14(中国大陆)」 → 2023-07-14). 「2023-08(中国大陆)」
+ * and 「2024-12-14(中国大陆·探班期)」 alike name a date only when it is a whole, real calendar day;
+ * a month alone says nothing about which episode it is.
+ */
+export function parseDoubanPremiereDates(record: Record<string, unknown>): string[] {
+  if (!Array.isArray(record.pubdate)) return [];
+  const dates = record.pubdate.flatMap((entry) => {
+    const m = typeof entry === "string" ? /^\s*(\d{4})-(\d{2})-(\d{2})(?!\d)/.exec(entry) : null;
+    if (!m) return [];
+    const date = `${m[1]}-${m[2]}-${m[3]}`;
+    const parsed = new Date(`${date}T00:00:00Z`);
+    return !Number.isNaN(parsed.getTime()) && parsed.toISOString().startsWith(date) ? [date] : [];
+  });
+  return [...new Set(dates)];
+}
+
 function parseImdbId(raw: unknown): string | null {
   if (typeof raw !== "string") {
     return null;
@@ -295,6 +312,7 @@ export async function fetchDoubanCollection(
 
   const externalIds = extractDoubanExternalIds(record);
   const listedPlatforms = parseListedPlatforms(record);
+  const premiereDates = mediaType === "tv" ? parseDoubanPremiereDates(record) : [];
   const runtimeMinutes =
     mediaType === "movie" && Array.isArray(record.durations)
       ? parseRuntimeMinutes(record.durations)
@@ -315,6 +333,7 @@ export async function fetchDoubanCollection(
       ...(externalIds ? { externalIds } : {}),
       ...(listedPlatforms ? { listedPlatforms } : {}),
       ...(runtimeMinutes !== null ? { runtimeMinutes } : {}),
+      ...(premiereDates.length > 0 ? { premiereDates } : {}),
       ...collectionCredits({
         cast: personNames(record.actors),
         directors: personNames(record.directors),

@@ -85,6 +85,12 @@ export interface CollectionInfo {
    */
   runtimeMinutes?: number;
   /**
+   * Douban only: the entry's premiere dates (`YYYY-MM-DD`) in the order its `pubdate` lists them,
+   * one per region; dates given only to the year or month are left out. They place a per-season
+   * entry on its TMDB series' season (ADR 0009).
+   */
+  premiereDates?: readonly string[];
+  /**
    * Who the platform's own page credits, for the agents to check the work's identity against the
    * catalog's credits (#376): leading cast in billing order, directors, and a short synopsis. Read
    * only from responses the adapter already fetches; never used by the Evidence Gate.

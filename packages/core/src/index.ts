@@ -15,6 +15,7 @@ export {
   parseBangumiInput,
   parseBilibiliInput,
   parseDoubanInput,
+  parseDoubanPremiereDates,
   parseIqiyiInput,
   parseMgtvInput,
   parseTencentInput,
@@ -412,6 +413,8 @@ export {
   isSplitEpisodeCount,
   namedSeasonCountMismatch,
   parseMediaSeasonsJson,
+  heldEntryPremiere,
+  placeCatalogEntryByPremiere,
   placeCatalogEntryInEpisodeGap,
   placeCatalogEntrySeason,
   placeCatalogEntrySeasonWithTmdb,
@@ -437,6 +440,7 @@ export {
   type MergeCandidateAssociation,
   type MergeCandidateExternalId,
   type MergeCandidateMediaSnapshot,
+  type PremierePlacementResult,
   type SeasonEpisodeAirDates,
   type TmdbCatalogEntryPlacement,
   type TmdbSeasonEpisodes,
@@ -444,6 +448,17 @@ export {
   type TmdbSeasonStructure,
   type VerifyAutoMergeEligibilityInput,
 } from "./duplicate-merge-policy.ts";
+export {
+  fetchSeriesEpisodeAirDates,
+  findCatalogEntryPremiere,
+  locateCatalogEntryPremiere,
+  MAX_PREMIERE_SEASONS,
+  premiereEntryOf,
+  withCatalogEntryPremieres,
+  type CatalogEntryPremiere,
+  type PremiereDeps,
+  type SeriesEpisodeAirDates,
+} from "./catalog-entry-premiere.ts";
 export {
   convergeDuplicateMedia,
   DUPLICATE_CONVERGENCE_SYNC_KEY,

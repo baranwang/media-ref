@@ -35,6 +35,7 @@ import {
   type Conflict,
 } from "./external-id-conflict.ts";
 import type { OutboundClient } from "./outbound.ts";
+import { premiereEntryOf, withCatalogEntryPremieres } from "./catalog-entry-premiere.ts";
 import {
   createTmdbGateway,
   TmdbGatewayError,
@@ -561,6 +562,8 @@ async function recheckConflict(
   c: Conflict,
   input: VerifyAndAutoMergeDuplicateInput,
   gateway: TmdbGateway | undefined,
+  /** For the premiere of the Douban entry the merge places (ADR 0009); none without it. */
+  outbound?: OutboundClient,
 ) {
   const anchor = await loadConflictAnchor(db, c);
   if (!anchor) return blocked("stale_merge_evidence");
@@ -589,6 +592,16 @@ async function recheckConflict(
   }
 
   const evidence = buildCatalogTargetSnapshotFromTmdb(fetched);
+  // Whichever of the two is one Douban entry is placed by its premiere on the series (ADR 0009).
+  let seriesSeasons = tmdbSeasonStructure(fetched);
+  if (outbound && fetched.type === "tv") {
+    const entries = (
+      await Promise.all([c.mediaId, c.other].map((id) => premiereEntryOf(db, id)))
+    ).filter((e) => e !== null);
+    seriesSeasons =
+      (await withCatalogEntryPremieres(seriesSeasons, entries, { tmdb: gateway, outbound })) ??
+      seriesSeasons;
+  }
   /**
    * Whether the catalog entry corroborates `snap`. The entry holding a saved 年番 range is checked
    * as exploration checked it: its year against its first episode's air year, not the whole
@@ -612,7 +625,7 @@ async function recheckConflict(
     catalogEntryPlacement: c.catalogEntryPlacement,
     // The series the anchor's TMDB ID names: the target places the entry on its seasons when it
     // holds that ID, though its own seasons don't list them yet (#262).
-    targetTmdbSeasons: tmdbSeasonStructure(fetched),
+    targetTmdbSeasons: seriesSeasons,
     extraTitlesByMediaId: new Map([
       [c.mediaId, [evidence.snapshot.title, evidence.snapshot.originalTitle]],
     ]),
@@ -1097,7 +1110,7 @@ export async function convergeDuplicateMedia(
   for (const candidate of candidatePairs) {
     const input = { ...candidate, actorUserId, now };
     const outcome = candidate.conflict
-      ? await recheckConflict(db, candidate.conflict, input, gateway)
+      ? await recheckConflict(db, candidate.conflict, input, gateway, options.outbound)
       : await verifyAndAutoMergeDuplicateMedia(db, { ...options, ...input });
 
     if (outcome.merged) {

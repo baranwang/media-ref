@@ -2814,11 +2814,16 @@ describe("Duplicate media creation prevention & auto-merge (#99)", () => {
         },
       });
       await worker.scheduled(createScheduledController(new Date("2026-11-26T10:00:00Z")));
+      // The Douban entry's premiere is read too (ADR 0009); Douban failing here leaves the merge
+      // to the other placement rules.
       expect(outbound.httpRequests).toEqual([
         expect.objectContaining({
           url: expect.stringContaining("https://tmdb.test/3/tv/203483"),
           headers: expect.objectContaining({ authorization: "Bearer configured-token" }),
         }),
+        ...(mode === "withdrawn"
+          ? []
+          : [expect.objectContaining({ url: expect.stringContaining("/subject/35235320") })]),
       ]);
       expect(
         await db

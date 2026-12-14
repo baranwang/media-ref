@@ -1811,7 +1811,7 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
       if ((d.concluded?.verdict !== "approve" && !d.endorsed) || d.fallback !== null) continue;
       tmdbSeasonsById.set(
         d.member.cr.id,
-        await fetchApprovalTargetTmdbSeasons(ctx.db, d.member.cr, tmdbGateway),
+        await fetchApprovalTargetTmdbSeasons(ctx.db, d.member.cr, tmdbGateway, ctx.outbound),
       );
     }
 
