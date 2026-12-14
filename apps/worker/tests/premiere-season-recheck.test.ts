@@ -286,6 +286,40 @@ describe("the season re-check places a Douban entry by its premiere (ADR 0009)",
     });
   });
 
+  test("a locked association on the media fails the check, and the sweep moves it once unlocked", async () => {
+    const { db, mediaId, entry } = await ownEntry();
+    const variant = await db
+      .insertInto("variants")
+      .values({ media_id: mediaId, platform: "tencent", description: "原声" })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await db
+      .insertInto("associations")
+      .values({
+        media_id: mediaId,
+        namespace: "tencent",
+        native_id: "mzc90100",
+        variant_id: variant.id,
+        status: "confirmed",
+        locked: true,
+      })
+      .execute();
+    expect(await sweep(db)).toBe(1);
+    const blocked = await state(db, mediaId, entry);
+    expect(blocked.media.baseline).toBe("douban");
+    expect(blocked.job).toMatchObject({ status: "failed", error_message: "association_locked" });
+    await db
+      .updateTable("associations")
+      .set({ locked: false })
+      .where("media_id", "=", mediaId)
+      .where("namespace", "=", "tencent")
+      .execute();
+    expect(await sweep(db, new Date("2026-12-22T00:11:00Z"))).toBe(1);
+    expect((await state(db, mediaId, entry)).segments).toEqual([
+      { season: 2, episode_start: 1, episode_end: 10, baseline: "tmdb" },
+    ]);
+  });
+
   test("a title naming another season leaves it where it is", async () => {
     entryTitle = "某剧 第三季";
     const { db, mediaId, entry } = await ownEntry();

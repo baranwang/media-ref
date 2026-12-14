@@ -571,6 +571,16 @@ export function createCatalogSeasonRecheckJobHandler(
           .executeTakeFirst();
         if (latest?.check_key !== row.check_key || latest.media_tmdb_id !== tmdbId)
           return "changed";
+        // The move leaves media with a locked association as it is (ADR 0004 §3), which says
+        // nothing about its season: tell it apart, so the check is tried again.
+        const locked = await trx
+          .selectFrom("associations")
+          .select("id")
+          .where("media_id", "=", row.media_id)
+          .where("is_external_id", "=", false)
+          .where("locked", "=", true)
+          .executeTakeFirst();
+        if (locked) return "locked";
         return placeLaterSeasonCatalogEntryOnOwnTmdbSeriesInTx(trx, {
           mediaId: row.media_id,
           tmdb: structure,
@@ -583,6 +593,8 @@ export function createCatalogSeasonRecheckJobHandler(
         });
       });
       if (placed === "changed") return done({ outcome: "kept", reason: "MEDIA_CHANGED" });
+      // Unlocking changes nothing in the check key: fail it, so the sweep tries again in a week.
+      if (placed === "locked") return { status: "failed", errorMessage: "association_locked" };
       if (!placed) return done({ outcome: "kept", reason: "no_later_season", ...evidence });
       return done({
         outcome: "moved_onto_series",
