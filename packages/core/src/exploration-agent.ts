@@ -41,6 +41,7 @@ import {
   type Tier3Adapter,
 } from "./adapters/index.ts";
 import { lastAiredEpisode, seasonCoverageConflict } from "./season-coverage.ts";
+import { withCatalogEntryPremieres } from "./catalog-entry-premiere.ts";
 import {
   checkWholeSeasonAlternative,
   createEpisodeEvidence,
@@ -2400,6 +2401,23 @@ async function writeTmdbExternalIdsInTx(
   const namespace = "tmdb";
   const sourceIds = source.externalIds;
   const catalogEntryPlacement = entryRange ? { mediaId: ctx.media.id, ...entryRange } : null;
+  // Where the explored Douban entry premiered on the series, for its merge into a holder of the
+  // series or its own placement on it (ADR 0009). A verified 年番 range decides on its own.
+  const doubanSources = source.catalogSources.filter((c) => c.namespace === "douban");
+  let seriesSeasons = tmdbSeasonStructure(entry);
+  if (
+    !entryRange &&
+    entry.type === "tv" &&
+    ctx.media.baseline === "douban" &&
+    doubanSources.length === 1 &&
+    (!budget || !budget.expired())
+  )
+    seriesSeasons =
+      (await withCatalogEntryPremieres(
+        seriesSeasons,
+        [{ mediaId: ctx.media.id, doubanId: doubanSources[0]!.id }],
+        { tmdb: ctx.tmdbGateway, outbound: ctx.outbound, signal: budget?.signal },
+      )) ?? seriesSeasons;
   const submitted = {
     namespace,
     status: "submitted",
@@ -2568,7 +2586,7 @@ async function writeTmdbExternalIdsInTx(
           acquireMergeLocks: false,
           catalogEntryPlacement,
           // A holder of this series' TMDB ID places the entry on the series' seasons (#262).
-          targetTmdbSeasons: tmdbSeasonStructure(entry),
+          targetTmdbSeasons: seriesSeasons,
           now: ctx.now,
         });
 
@@ -2628,7 +2646,7 @@ async function writeTmdbExternalIdsInTx(
     } else if (entry.type === "tv") {
       await placeLaterSeasonCatalogEntryOnOwnTmdbSeriesInTx(trx, {
         mediaId,
-        tmdb: tmdbSeasonStructure(entry),
+        tmdb: seriesSeasons,
         actorUserId: EXPLORATION_AGENT_USER_ID,
         now: ctx.now,
       });

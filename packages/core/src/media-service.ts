@@ -70,6 +70,7 @@ import { enqueueJob, EVIDENCE_CHECK_JOB_TYPE } from "./jobs.ts";
 import { MAX_LEAD_VARIANT_DESCRIPTION_LENGTH } from "./leads.ts";
 import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES, tryAdvisoryLockOrThrow } from "./locks.ts";
 import type { OutboundClient } from "./outbound.ts";
+import { premiereEntryOf, withCatalogEntryPremieres } from "./catalog-entry-premiere.ts";
 import { enforceSubmissionQuotaInTx, type SubmissionQuotaConfig } from "./quota.ts";
 import {
   createTmdbGateway,
@@ -1471,6 +1472,8 @@ export async function fetchApprovalTargetTmdbSeasons(
   db: DbExecutor,
   cr: { mediaId: string | null; targetExternalKey: string; namespace: string; nativeId: string },
   gateway: TmdbGateway,
+  /** For the premiere of the Douban entry the merge places (ADR 0009); none without it. */
+  outbound?: OutboundClient,
 ): Promise<TmdbSeasonStructure | null> {
   if (!isCatalogNamespace(cr.namespace)) return null;
   const target = parseTargetKey(cr.targetExternalKey);
@@ -1482,7 +1485,7 @@ export async function fetchApprovalTargetTmdbSeasons(
   if (!mediaId) return null;
   const heldElsewhere = await db
     .selectFrom("associations")
-    .select("id")
+    .select("media_id")
     .where("is_external_id", "=", false)
     .where("namespace", "=", cr.namespace)
     .where("native_id", "=", cr.nativeId)
@@ -1502,7 +1505,16 @@ export async function fetchApprovalTargetTmdbSeasons(
   if (!held || !tmdb) return null;
   try {
     const fetched = await gateway.fetchMediaSnapshotAndExternalIds(tmdb.type, tmdb.id);
-    return fetched?.externalIds.tmdb === held.native_id ? tmdbSeasonStructure(fetched) : null;
+    if (fetched?.externalIds.tmdb !== held.native_id) return null;
+    const structure = tmdbSeasonStructure(fetched);
+    // The duplicate that holds the request's Douban entry is the one the merge places.
+    const entry =
+      outbound && cr.namespace === "douban" && tmdb.type === "tv"
+        ? await premiereEntryOf(db, heldElsewhere.media_id)
+        : null;
+    return entry?.doubanId === cr.nativeId
+      ? await withCatalogEntryPremieres(structure, [entry], { tmdb: gateway, outbound: outbound! })
+      : structure;
   } catch {
     return null;
   }
@@ -1628,6 +1640,7 @@ export async function approveChangeRequest(
       input.catalogConfig?.tmdbGateway ??
         input.tmdbGateway ??
         createTmdbGateway(outbound, input.catalogConfig?.tmdb ?? input.tmdbConfig),
+      outbound,
     ));
 
   return dbWrite.transaction().execute((trx) =>

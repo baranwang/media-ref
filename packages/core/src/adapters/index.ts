@@ -19,7 +19,7 @@ export {
   type BangumiSubjectMetadataResult,
 } from "./bangumi.ts";
 export { bilibiliAdapter, parseBilibiliInput } from "./bilibili.ts";
-export { doubanAdapter, parseDoubanInput } from "./douban.ts";
+export { doubanAdapter, parseDoubanInput, parseDoubanPremiereDates } from "./douban.ts";
 export { iqiyiAdapter, parseIqiyiInput } from "./iqiyi.ts";
 export { mgtvAdapter, parseMgtvInput } from "./mgtv.ts";
 export { parseTencentInput, tencentAdapter } from "./tencent.ts";

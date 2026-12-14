@@ -319,4 +319,70 @@ describe("approval merges a catalog duplicate on the TMDB seasons its media hold
     ).toEqual({ status: "needs_review" });
     expect(parentId).toBeTruthy();
   });
+
+  // ADR 0009: the orphan's premiere places it where its title and counts can't.
+  const premiereGateway = (calls: string[]): TmdbGateway => ({
+    ...gatewayFor(SKETCH, calls),
+    async fetchSeasonEpisodes(tvId, season) {
+      calls.push(`season:${tvId}:${season}`);
+      const first = { 1: "2024-10-12", 2: "2025-10-11", 3: "2026-12-11" }[season];
+      return first ? [{ episode: 1, title: null, airDate: first }] : null;
+    },
+    async fetchEpisodeImdbId() {
+      return null;
+    },
+  });
+  const premiereOutbound = createFakeOutboundClient({
+    fetchExternal(request) {
+      if (request.url.includes("frodo.douban.com/api/v2/subject/38645712"))
+        return {
+          status: 200,
+          headers: {},
+          url: request.url,
+          body: JSON.stringify({
+            id: "38645712",
+            title: "喜人奇妙夜",
+            is_tv: true,
+            year: "2026",
+            episodes_count: 0,
+            pubdate: ["2026-12-11(中国大陆)"],
+          }),
+        };
+      throw new Error(`Unexpected outbound URL: ${request.url}`);
+    },
+  });
+
+  test("an orphan whose title names no season merges onto the season it premiered on", async () => {
+    const { db, parentId, orphanId, crId, reviewerUserId } = await seed({
+      orphanTitle: "喜人奇妙夜",
+    });
+    const calls: string[] = [];
+    await approveChangeRequest(db, premiereOutbound, {
+      changeRequestId: crId,
+      reviewerUserId,
+      tmdbGateway: premiereGateway(calls),
+      now: NOW,
+    });
+    expect(calls).toEqual(expect.arrayContaining([TMDB_ID, "season:257161:3"]));
+    expect(await mergedInto(db, orphanId)).toBe(parentId);
+    expect(await doubanSegments(db, "38645712")).toEqual([
+      { media_id: parentId, season: 3, episode_start: 1, episode_end: null, baseline: "tmdb" },
+    ]);
+  });
+
+  test("a premiere on another season than the title names merges nothing", async () => {
+    const { db, orphanId, crId, reviewerUserId } = await seed({ orphanTitle: "喜人奇妙夜 第二季" });
+    await expect(
+      approveChangeRequest(db, premiereOutbound, {
+        changeRequestId: crId,
+        reviewerUserId,
+        tmdbGateway: premiereGateway([]),
+        now: NOW,
+      }),
+    ).rejects.toMatchObject({
+      code: "SEGMENT_OVERLAP",
+      mergeBlockReason: "premiere_title_season_conflict",
+    });
+    expect(await mergedInto(db, orphanId)).toBeNull();
+  });
 });

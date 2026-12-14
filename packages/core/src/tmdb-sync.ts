@@ -34,6 +34,8 @@ import {
   heldTmdbSeasons,
   holdsCatalogEntryInParts,
   parseMediaSeasonsJson,
+  heldEntryPremiere,
+  placeCatalogEntryByPremiere,
   placeCatalogEntrySeasonWithTmdb,
   placeOwnCatalogEntryOnTmdbSeries,
   preferSourceAssociation,
@@ -2405,19 +2407,27 @@ export async function placeLaterSeasonCatalogEntryOnOwnTmdbSeriesInTx(
     .executeTakeFirst();
   if (!media || media.type !== "tv") return null;
   const { tmdb } = input;
-  const placement = placeOwnCatalogEntryOnTmdbSeries(
-    {
-      baseline: media.baseline,
-      seasons: parseMediaSeasonsJson(media.seasons),
-      title: media.title,
-      // An original title naming another season leaves the entry where it is.
-      originalTitle: media.original_title,
-    },
-    tmdb.seasons,
-    tmdb.seasonNames ? { names: tmdb.seasonNames, seriesTitles: tmdb.titles ?? [] } : null,
-    // The media has just taken the series' TMDB ID, confirmed, in this transaction (#435).
-    true,
-  );
+  const side = {
+    baseline: media.baseline,
+    seasons: parseMediaSeasonsJson(media.seasons),
+    title: media.title,
+    // An original title naming another season leaves the entry where it is.
+    originalTitle: media.original_title,
+  };
+  // Its premiere on the series decides first, a refusal included (ADR 0009). The media has just
+  // taken the series' TMDB ID, confirmed, in this transaction.
+  const premiere = tmdb.entryPremieres?.[media.id];
+  const byPremiere = premiere ? placeCatalogEntryByPremiere(side, tmdb.seasons, premiere) : null;
+  if (byPremiere && "refused" in byPremiere) return null;
+  const placement =
+    byPremiere?.placement ??
+    placeOwnCatalogEntryOnTmdbSeries(
+      side,
+      tmdb.seasons,
+      tmdb.seasonNames ? { names: tmdb.seasonNames, seriesTitles: tmdb.titles ?? [] } : null,
+      // The media has just taken the series' TMDB ID, confirmed, in this transaction (#435).
+      true,
+    );
   if (!placement || placement.season <= 1) return null;
   const moved = await moveOwnCatalogEntryOntoTmdbSeriesInTx(trx, {
     media,
@@ -2554,7 +2564,7 @@ export async function mergeMediaInTx(
   }
 
   const now = input.now ?? new Date();
-  const reason = input.reason?.trim() || null;
+  let reason = input.reason?.trim() || null;
 
   // Lock order step 1 (see above): sorted, so concurrent merges never cross.
   for (const id of [input.sourceMediaId, input.targetMediaId].sort()) {
@@ -2729,11 +2739,19 @@ export async function mergeMediaInTx(
       targetSide,
       heldTmdbSeasons(tmdbIds, input.targetTmdbSeasons),
       heldTmdbSeasonNames(tmdbIds, input.targetTmdbSeasons),
+      heldEntryPremiere(tmdbIds, input.targetTmdbSeasons, source.id),
     );
+    // A refused premiere places nothing (ADR 0009); the eligibility check stops such a merge first.
     placement = placed.placement;
     adoptedSeasons = placed.seasons;
     targetPlacement = placed.targetPlacement;
   }
+
+  // The revisions say which premiere placed the entry (ADR 0009).
+  if (placement?.premiere)
+    reason =
+      `${reason ?? "media_merge"}; premiere_date: ${placement.premiere.date} is S${placement.season}` +
+      ` E1 (TMDB ${placement.premiere.airDate}), ${placement.rule}`;
 
   // Lock order steps 3 and 4: job rows, then request rows, before any request is written. The
   // target's own requests move with its entry (#272): fenced first, rewritten after both fences.

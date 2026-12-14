@@ -103,6 +103,8 @@ export interface CatalogTargetSnapshot {
   externalIds: Partial<Record<ExternalIdNamespace, string>>;
   initialAssociation: CatalogTargetInitialAssociation | null;
   evidence: CatalogEvidence;
+  /** Douban only: the entry's premiere dates, `CollectionInfo.premiereDates` (ADR 0009). */
+  premiereDates?: readonly string[];
 }
 
 export type ResolveCatalogTargetResult =
@@ -521,6 +523,7 @@ function buildCatalogTargetFromAssociationAdapter(
     baseline: selectBaseline(sources),
     snapshot,
     externalIds,
+    ...(info.premiereDates ? { premiereDates: info.premiereDates } : {}),
     initialAssociation: {
       namespace,
       nativeId: info.canonicalId,

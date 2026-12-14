@@ -22,6 +22,7 @@ import type {
 import type { Transaction } from "kysely";
 import { normalizeTitleForComparison } from "./evidence-gate.ts";
 import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
+import type { CatalogEntryPremiere } from "./catalog-entry-premiere.ts";
 import type { TmdbMediaFetchResult } from "./tmdb.ts";
 
 type DbExecutor = Transaction<Database>;
@@ -200,6 +201,12 @@ export interface TmdbSeasonStructure {
   seasonNames?: Readonly<Record<number, string>>;
   /** The series' TMDB titles, which a season name may start with (「大军师司马懿之军师联盟」). */
   titles?: readonly (string | null | undefined)[];
+  /**
+   * Where per-season catalog entries premiered on this series, by the entry's media ID, as
+   * `withCatalogEntryPremieres` located them (ADR 0009). Like the seasons, they count only for a
+   * target holding the series' TMDB ID, confirmed (`heldEntryPremiere`).
+   */
+  entryPremieres?: Readonly<Record<string, CatalogEntryPremiere>>;
 }
 
 /** The season structure, season names and titles of a series fetched from TMDB. */
@@ -393,6 +400,7 @@ export type CatalogEntrySeasonRule =
   | "named_season_unknown_count"
   | "named_season_undated_count"
   | "season_name_adjacent_year"
+  | "premiere_date"
   | "requested";
 
 export interface CatalogEntrySeasonPlacement {
@@ -409,6 +417,13 @@ export interface CatalogEntrySeasonPlacement {
    * 年番 the target numbers on from earlier years in one season (牧神记 年番2 → S1 E53–104, #241).
    */
   episodeOffset?: number;
+  /**
+   * Set when the entry's premiere date placed it (ADR 0009): that date and TMDB's air date of the
+   * season's first episode. `rule` then says how its positions line up by the two counts:
+   * `premiere_date` one to one, or `split_episodes`, `trailing_extra_episode`, `one_episode_fewer`
+   * as those rules map them.
+   */
+  premiere?: { date: string; airDate: string };
 }
 
 /** Below this an episode count is too small for a multiple of it to say anything. */
@@ -1105,6 +1120,92 @@ export function placeOwnCatalogEntryOnTmdbSeries(
     : null;
 }
 
+export type PremierePlacementResult =
+  | { placement: CatalogEntrySeasonPlacement }
+  | { refused: { reason: string; details: Record<string, unknown> } }
+  | null;
+
+/**
+ * Where an entry goes by its premiere date (ADR 0009): the season of its TMDB series whose first
+ * episode aired on that date. Only a premiere on episode 1 decides here: a start further in is left
+ * to the rules that check what comes before it (a 年番's verified range, #241; an episode gap,
+ * #312), and so is a premiere Douban dates before TMDB's (「新西游记 第六季」 premiered a week before
+ * TMDB's S6, on S5 E5, and its title places it). The two counts then say how the entry's positions line up on that season: one to one
+ * (`premiere_date`) when they agree, the entry's count is unknown, or TMDB lists fewer (still
+ * airing); as `trailing_extra_episode` when TMDB counts one more, `split_episodes` when TMDB counts
+ * its episodes in parts, `one_episode_fewer` when TMDB counts exactly one fewer. Any other count
+ * places nothing here.
+ *
+ * Refused, so that nothing places and no other rule is tried, when the season the entry's title or
+ * original title names explicitly (「第六季」, not a bare trailing number) is another one, or Douban
+ * files that season's first episode under another subject (`imdbConflict`). A title's season may
+ * well differ from a start further in: TMDB numbers 「华灯初上」's three parts on in one season, so
+ * 「第二季」 is S1 from E9. Null when the rule doesn't apply: not one catalog entry, a start past
+ * episode 1, a season TMDB doesn't list, or a count that fits none of the above.
+ */
+export function placeCatalogEntryByPremiere(
+  entry: SeasonPlacementSide,
+  tmdbSeasons: readonly SeasonSnapshot[],
+  premiere: CatalogEntryPremiere,
+): PremierePlacementResult {
+  const only = catalogEntryOwnSeason(entry, { baseline: "tmdb", seasons: tmdbSeasons });
+  if (!only) return null;
+  if (premiere.firstEpisode !== 1 || premiere.season <= 0) return null;
+  const details = {
+    season: premiere.season,
+    premiereDate: premiere.premiereDate,
+    airDate: premiere.airDate,
+  };
+  const titleSeason = entryExplicitSeason(entry);
+  if (titleSeason !== null && titleSeason !== premiere.season)
+    return {
+      refused: { reason: "premiere_title_season_conflict", details: { ...details, titleSeason } },
+    };
+  if (premiere.imdbConflict)
+    return {
+      refused: {
+        reason: "premiere_imdb_conflict",
+        details: { ...details, imdbSubject: premiere.imdbConflict },
+      },
+    };
+  const season = tmdbSeasons.find((s) => s.season === premiere.season);
+  if (!season) return null;
+  const counted = premiereCountRule(only.episodeCount, season.episodeCount);
+  if (!counted) return null;
+  return {
+    placement: {
+      season: premiere.season,
+      ...counted,
+      premiere: { date: premiere.premiereDate, airDate: premiere.airDate },
+    },
+  };
+}
+
+/** How an entry of `entryCount` episodes lines up on a season of `seasonCount` it premiered on. */
+function premiereCountRule(
+  entryCount: number,
+  seasonCount: number,
+): Pick<CatalogEntrySeasonPlacement, "rule" | "entryEpisodes"> | null {
+  if (entryCount <= 0 || seasonCount === entryCount) return { rule: "premiere_date" };
+  if (isTrailingExtraEpisodeCount(entryCount, seasonCount))
+    return { rule: "trailing_extra_episode", entryEpisodes: entryCount };
+  if (isSplitEpisodeCount(entryCount, seasonCount))
+    return { rule: "split_episodes", entryEpisodes: entryCount };
+  if (isOneEpisodeFewerCount(entryCount, seasonCount))
+    return { rule: "one_episode_fewer", entryEpisodes: entryCount };
+  return seasonCount < entryCount ? { rule: "premiere_date" } : null;
+}
+
+/** `structure`'s premiere for `mediaId`'s entry when the media's external IDs hold its series' TMDB ID, confirmed. */
+export function heldEntryPremiere(
+  externalIds: readonly { namespace: string; nativeId: string; status: AssociationStatusRow }[],
+  structure: TmdbSeasonStructure | null | undefined,
+  mediaId: string,
+): CatalogEntryPremiere | null {
+  const premiere = structure?.entryPremieres?.[mediaId];
+  return premiere && heldTmdbSeasons(externalIds, structure) ? premiere : null;
+}
+
 export interface TmdbCatalogEntryPlacement {
   placement: CatalogEntrySeasonPlacement | null;
   /** TMDB's seasons, for the target to take; null when it keeps its own. */
@@ -1114,6 +1215,11 @@ export interface TmdbCatalogEntryPlacement {
    * is itself one later season of the series (#272); null when its segments stay.
    */
   targetPlacement: CatalogEntrySeasonPlacement | null;
+  /**
+   * Set when the source's premiere places it nowhere, so no other rule may place it either (ADR
+   * 0009): why, and the premiere's evidence.
+   */
+  refused?: { reason: string; details: Record<string, unknown> };
 }
 
 /**
@@ -1153,12 +1259,17 @@ export interface TmdbCatalogEntryPlacement {
  * 「何百芮的地狱毒白」. Nor is a target that is one Douban/Bangumi entry a season still airing
  * (`airing_same_year`) for a longer entry of its year: its count is the entry's whole count, not
  * the episodes aired so far.
+ *
+ * The source's premiere on TMDB's seasons (`premiere`, ADR 0009) comes before all of that:
+ * `placeCatalogEntryByPremiere` places it, or refuses, and only when it does neither do the rules
+ * above decide. A premiere on the season the target's own entry moves to is refused too.
  */
 export function placeCatalogEntrySeasonWithTmdb(
   source: SeasonPlacementSide,
   target: SeasonPlacementSide,
   tmdbSeasons: readonly SeasonSnapshot[] | null,
   tmdbNames: TmdbSeasonNames | null = null,
+  premiere: CatalogEntryPremiere | null = null,
 ): TmdbCatalogEntryPlacement {
   const none = { placement: null, seasons: null, targetPlacement: null };
   // TMDB's seasons are given only for a target holding that series' TMDB ID, confirmed: the
@@ -1178,11 +1289,27 @@ export function placeCatalogEntrySeasonWithTmdb(
   // A later season's entry whose own season 1 TMDB's S1 happens to match in year and count (#325):
   // its own season 1 is not where the source goes.
   const later = onTmdb && onTmdb.season > 1 ? onTmdb : null;
+  const targetPlacement = extended ? later : onTmdb;
+  const byPremiere = premiere ? placeCatalogEntryByPremiere(source, tmdbSeasons, premiere) : null;
+  if (byPremiere && "refused" in byPremiere) return { ...none, refused: byPremiere.refused };
+  if (byPremiere) {
+    const { placement } = byPremiere;
+    if (targetPlacement?.season === placement.season)
+      return {
+        ...none,
+        refused: {
+          reason: "premiere_season_held_by_target",
+          details: { season: placement.season, premiere: placement.premiere },
+        },
+      };
+    if (extended || targetPlacement) return { placement, seasons: tmdbSeasons, targetPlacement };
+    const beside = besideTargetOwnSeasons(placement, target, tmdbSeasons);
+    if (beside.placement) return beside;
+  }
   // The TMDB season named as the source is, in its year and count (#347), over any other rule.
   const byName = tmdbNames ? tmdbSeasonNamePlacement(source, tmdbSeasons, tmdbNames, true) : null;
   if (own && !later && (!byName || byName.season === own.season))
     return { ...none, placement: own };
-  const targetPlacement = extended ? later : onTmdb;
   if (byName) {
     if (targetPlacement?.season === byName.season) return none;
     if (extended || targetPlacement)
@@ -2310,7 +2437,16 @@ export async function verifyAutoMergeEligibilityInTx(
       },
       heldTmdbSeasons(target.externalIds, input.targetTmdbSeasons),
       tmdbNames,
+      heldEntryPremiere(target.externalIds, input.targetTmdbSeasons, picked.source.id),
     );
+    if (placed.refused)
+      return {
+        eligible: false,
+        blockReason: placed.refused.reason,
+        sourceMediaId: picked.source.id,
+        targetMediaId: target.id,
+        details: placed.refused.details,
+      };
     placement = placed.placement;
     // The merge gives the target TMDB's seasons too: check against them (#262), with the target's
     // own entry already moved onto the TMDB season it is (#272).
@@ -2339,7 +2475,7 @@ export async function verifyAutoMergeEligibilityInTx(
     const secondPart =
       (titleSeasonPart(picked.source.title) ?? titleSeasonPart(picked.source.originalTitle))
         ?.part === 2;
-    if (placement === null || secondPart) {
+    if (!placement?.premiere && (placement === null || secondPart)) {
       const gap = placeCatalogEntryInEpisodeGap(
         picked.source,
         target,
