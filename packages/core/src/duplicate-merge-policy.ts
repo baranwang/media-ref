@@ -563,7 +563,8 @@ function catalogEntryOwnSeason(
  *
  * Two same-year regular seasons at the entry's count go by the season its title (or original
  * title) names explicitly, when that is one of them (「新西游记 第六季」, 2018, 5 集 → tv:70123's S6,
- * though S5 is 2018 at 5 too, #448).
+ * though S5 is 2018 at 5 too, #448), or on a confirmed series by a bare trailing number from 2 on
+ * (「少年有点酷2」, 2017, 12 集 → tv:136049's S2 beside S1, #457).
  *
  * Season 0 never matches, a show from another year never matches, and two same-year regular
  * seasons that neither the episode count nor the title's season can tell apart place nothing: a
@@ -582,10 +583,12 @@ export function placeCatalogEntrySeason(
   if (exact.length > 0) {
     // Same-year seasons the count can't tell apart: the one the title (or original title) names
     // explicitly, when it is among them (「新西游记 第六季」, 2018, 5 集 → tv:70123's S6 beside S5,
-    // both 2018 at 5, #448).
-    const explicit = entryExplicitSeason(source);
-    return exact.some((s) => s.season === explicit)
-      ? { season: explicit!, rule: "same_year_and_count" }
+    // both 2018 at 5, #448). On a series other evidence confirms, a bare trailing number from 2 on
+    // names it too (「少年有点酷2」, 2017, 12 集 → tv:136049's S2 beside S1, both 2017 at 12, #457):
+    // that season's year and count match the entry's, the condition a bare suffix needs (#326).
+    const named = sameCountNamedSeason(source, target.confirmedSeries === true, only.episodeCount);
+    return exact.some((s) => s.season === named)
+      ? { season: named!, rule: "same_year_and_count" }
       : null;
   }
   if (sameYear.length === 1 && sameYear[0]!.episodeCount < only.episodeCount)
@@ -639,6 +642,23 @@ function entryExplicitSeason(source: SeasonPlacementSide): number | null {
     return n === null ? [] : [n];
   });
   return named.length > 0 && named.every((n) => n === named[0]) ? named[0]! : null;
+}
+
+/**
+ * The season that tells same-year seasons of the entry's count apart: the one its title (or
+ * original title) names explicitly (#448), or, on a confirmed series and at least four episodes, a
+ * bare trailing number or roman numeral from 2 on (`entryNamedSeason`, #457). An explicit season
+ * wins over a bare one; null when the titles name different seasons.
+ */
+function sameCountNamedSeason(
+  source: SeasonPlacementSide,
+  confirmedSeries: boolean,
+  episodeCount: number,
+): number | null {
+  const explicit = entryExplicitSeason(source);
+  if (explicit !== null || !confirmedSeries || episodeCount < MIN_SPLIT_ENTRY_EPISODES)
+    return explicit;
+  return entryNamedSeason(source);
 }
 
 /**

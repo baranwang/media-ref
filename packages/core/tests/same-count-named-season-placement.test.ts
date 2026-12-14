@@ -56,12 +56,74 @@ describe("same-year seasons at the entry's count, told apart by the title's seas
 
   test("nothing places where the title can't tell the seasons apart", () => {
     const place = (e: ReturnType<typeof entry>) => placeCatalogEntrySeason(e, tmdb(JOURNEY, true));
-    // No season named, or only a bare trailing number.
+    // No season named.
     expect(place(entry("新西游记", 5, 2018))).toBeNull();
-    expect(place(entry("新西游记6", 5, 2018))).toBeNull();
     // A named season that isn't one of them: S7 is 2019 at 11.
     expect(place(entry("新西游记 第七季", 5, 2018))).toBeNull();
     // Title and original title naming different seasons.
     expect(place(entry("新西游记 第六季", 5, 2018, "新西游记 第五季"))).toBeNull();
+  });
+});
+
+// tmdb:tv:136049 「少年有点酷」: S1 (from 2017-07-03) and S2 (from 2017-08-14) both 12 episodes of 2017.
+const COOL: Season[] = [
+  { season: 1, episodeCount: 12, airYear: 2017 },
+  { season: 2, episodeCount: 12, airYear: 2017 },
+];
+// Douban's 「少年有点酷2」 (35712853): 12 集 of 2017, no premiere date.
+const COOL_2 = entry("少年有点酷2", 12, 2017);
+
+describe("same-year seasons at the entry's count, told apart by a bare trailing number (#457)", () => {
+  test("少年有点酷2 is tv:136049's S2 on the confirmed series, though S1 is 2017 at 12 too", () => {
+    const placed = { season: 2, rule: "same_year_and_count" };
+    expect(placeCatalogEntrySeason(COOL_2, tmdb(COOL, true))).toEqual(placed);
+    // The parent 「少年有点酷」 holds tv:136049, confirmed: the merge places it on S2.
+    expect(
+      placeCatalogEntrySeasonWithTmdb(COOL_2, { ...tmdb(COOL), title: "少年有点酷" }, COOL),
+    ).toMatchObject({ placement: placed });
+    // A roman numeral, or an original title alone ending in the number, names it as well.
+    expect(placeCatalogEntrySeason(entry("少年有点酷Ⅱ", 12, 2017), tmdb(COOL, true))).toEqual(
+      placed,
+    );
+    expect(
+      placeCatalogEntrySeason(entry("少年有点酷", 12, 2017, "Cool Boys 2"), tmdb(COOL, true)),
+    ).toEqual(placed);
+    // So does 「新西游记6」 among tv:70123's S5 and S6.
+    expect(placeCatalogEntrySeason(entry("新西游记6", 5, 2018), tmdb(JOURNEY, true))).toEqual({
+      season: 6,
+      rule: "same_year_and_count",
+    });
+  });
+
+  test("a bare number places nothing it can't vouch for", () => {
+    const place = (e: ReturnType<typeof entry>, seasons = COOL, confirmed = true) =>
+      placeCatalogEntrySeason(e, tmdb(seasons, confirmed));
+    // A series no other evidence confirms: the number alone may be part of the title.
+    expect(place(COOL_2, COOL, false)).toBeNull();
+    // The numbered season isn't among the same-year seasons of the entry's count.
+    expect(
+      place(COOL_2, [
+        ...COOL.slice(0, 1),
+        { season: 2, episodeCount: 12, airYear: 2018 },
+        COOL[0]!,
+      ]),
+    ).toBeNull();
+    expect(place(entry("少年有点酷3", 12, 2017))).toBeNull();
+    // A number that is no season: 0 or 1 never tells S1 from S2, nor does a 4-digit title.
+    expect(place(entry("少年有点酷1", 12, 2017))).toBeNull();
+    expect(place(entry("少年有点酷 2046", 12, 2017))).toBeNull();
+    // Title and original title naming different seasons; an explicit season wins over a bare one.
+    expect(place(entry("少年有点酷2", 12, 2017, "Cool Boys 3"))).toBeNull();
+    expect(place(entry("少年有点酷2", 12, 2017, "少年有点酷 第一季"))).toEqual({
+      season: 1,
+      rule: "same_year_and_count",
+    });
+    // Too few episodes for a bare number to count (#326's floor of four).
+    expect(
+      place(entry("少年有点酷2", 3, 2017), [
+        { season: 1, episodeCount: 3, airYear: 2017 },
+        { season: 2, episodeCount: 3, airYear: 2017 },
+      ]),
+    ).toBeNull();
   });
 });
