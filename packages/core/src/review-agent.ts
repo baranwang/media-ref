@@ -2287,6 +2287,41 @@ function nonOverridableBlocker(conflictCodes: readonly string[]): string | null 
 }
 
 /**
+ * Whether an episode the catalog evidence dates (the session's episode lists, recorded air years)
+ * aired in `year`: any such episode, or only those inside `segment`.
+ */
+function episodeAiredIn(
+  catalog: CatalogEvidence,
+  year: number,
+  segment?: Pick<NormalizedSegment, "season" | "episodeStart" | "episodeEnd">,
+): boolean {
+  const inSegment = (season: number, episode: number) =>
+    !segment ||
+    (season === segment.season &&
+      episode >= segment.episodeStart &&
+      (segment.episodeEnd === null || episode <= segment.episodeEnd));
+  for (const [season, episodes] of Object.entries(catalog.seasonEpisodes ?? {})) {
+    for (const e of episodes) {
+      if (
+        e.airDate &&
+        Number(e.airDate.slice(0, 4)) === year &&
+        inSegment(Number(season), e.episode)
+      ) {
+        return true;
+      }
+    }
+  }
+  for (const [season, years] of Object.entries(catalog.episodeAirYears ?? {})) {
+    for (const [episode, aired] of Object.entries(years)) {
+      if (aired === year && inSegment(Number(season), Number(episode))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * Why code does not follow the model's correction (ADR 0003 §4), or null when it does: Evidence
  * Gate step 2 must pass on it, with the catalog and the collection this session fetched.
  */
@@ -2369,10 +2404,17 @@ async function correctionBlocker(
       (code) => CARRIED_IDENTITY_CONFLICT_CODES.has(code),
     );
   }
-  // A collection year that matches no season of the catalog, or no year, says nothing about the season.
-  const yearUninformative = step1.conflicts.some(
-    (c) => c.code === "year_mismatch" || c.code === "year_missing",
-  );
+  // A collection year that matches no season of the catalog, or no year, says nothing about the season,
+  // unless an episode this session read aired in that year and none of the correction's did: the
+  // year is then another season's (or another part's) airing, not an upload year (小猪佩奇「第12季」
+  // dated 2026 corrected to season 8 of 2023, while season 9 E18–26 aired in 2026: #454).
+  const yearAiredElsewhere =
+    collection.year !== null &&
+    episodeAiredIn(catalog, collection.year) &&
+    !segments.some((s) => episodeAiredIn(catalog, collection.year!, s));
+  const yearUninformative =
+    !yearAiredElsewhere &&
+    step1.conflicts.some((c) => c.code === "year_mismatch" || c.code === "year_missing");
   // A collection year that lands on another season (an upload year, a compilation's or the whole
   // run's premiere: 奇迹少女第五季 dated 2025, season 6's year) is the collection's label too when the
   // submission already had the season year conflict and the model explained it (#384). It is carried
