@@ -137,6 +137,7 @@ describe("the season re-check places a Douban entry by its premiere (ADR 0009)",
     for (const handle of handles.splice(0)) await handle.cleanup();
     imdbSubject = ENTRY_ID;
     entryTitle = "某剧：新篇";
+    SEASONS[1]!.episodeCount = 10;
   });
 
   async function setup(media: {
@@ -222,12 +223,29 @@ describe("the season re-check places a Douban entry by its premiere (ADR 0009)",
     return { db, mediaId, entry };
   }
 
-  const ownEntry = () =>
+  const ownEntry = (storedEpisodes = 10) =>
     setup({
       baseline: "douban",
-      seasons: [{ season: 1, episodeCount: 10, airYear: 2025 }],
+      seasons: [{ season: 1, episodeCount: storedEpisodes, airYear: 2025 }],
       segmentBaseline: "douban",
     });
+
+  test("the move follows the entry's count as Douban lists it now, not the media's stale one", async () => {
+    // Stored while Douban listed no episodes yet; it lists 10 now, TMDB counts S2 in 20 parts.
+    SEASONS[1]!.episodeCount = 20;
+    const { db, mediaId, entry } = await ownEntry(0);
+    expect(await sweep(db)).toBe(1);
+    const segments = await db
+      .selectFrom("segments")
+      .select(["season", "baseline", "non_linear"])
+      .where("association_id", "=", entry)
+      .execute();
+    expect(segments).toEqual([{ season: 2, baseline: "tmdb", non_linear: true }]);
+    expect((await state(db, mediaId, entry)).job.result).toMatchObject({
+      outcome: "moved_onto_series",
+      placed: { season: 2, rule: "split_episodes" },
+    });
+  });
 
   async function state(db: Db, mediaId: string, entry: string) {
     const media = await db

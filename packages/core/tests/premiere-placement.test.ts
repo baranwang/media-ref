@@ -163,6 +163,16 @@ describe("placing by the premiere", () => {
         imdbConflict: "35000000",
       }),
     ).toMatchObject({ refused: { reason: "premiere_imdb_conflict" } });
+    // Two titles naming different seasons contradict the premiere whichever it matches.
+    expect(
+      placeCatalogEntryByPremiere(
+        { ...entry("Example Season 3", 10, 2021), originalTitle: "Example Season 2" },
+        SEASONS,
+        premiere(2),
+      ),
+    ).toMatchObject({
+      refused: { reason: "premiere_title_season_conflict", details: { titleSeason: 3 } },
+    });
     // A bare trailing number is no explicit season: 「深夜食堂3」 premiered on S3 of its own accord.
     expect(
       placeCatalogEntryByPremiere(entry("某剧3", 10, 2021), SEASONS, premiere(2)),

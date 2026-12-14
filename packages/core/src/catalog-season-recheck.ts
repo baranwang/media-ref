@@ -580,6 +580,10 @@ export function createCatalogSeasonRecheckJobHandler(
         return placeLaterSeasonCatalogEntryOnOwnTmdbSeriesInTx(trx, {
           mediaId: row.media_id,
           tmdb: structure,
+          // Placed from the entry as Douban lists it now: the media's stored count may be stale.
+          ...(ownPremiere && "placement" in ownPremiere
+            ? { placement: ownPremiere.placement }
+            : {}),
           actorUserId: null,
           now: ctx.now,
         });

@@ -2396,6 +2396,12 @@ export async function placeLaterSeasonCatalogEntryOnOwnTmdbSeriesInTx(
     mediaId: string;
     /** The series' season structure, season names and titles, as TMDB lists them. */
     tmdb: TmdbSeasonStructure;
+    /**
+     * The placement the caller already decided from the entry as the catalog lists it now, over
+     * the media's stored season (whose episode count may be stale): the season re-check's
+     * premiere (ADR 0009).
+     */
+    placement?: CatalogEntrySeasonPlacement;
     actorUserId: string | null;
     now: Date;
   },
@@ -2416,10 +2422,11 @@ export async function placeLaterSeasonCatalogEntryOnOwnTmdbSeriesInTx(
   };
   // Its premiere on the series decides first, a refusal included (ADR 0009). The media has just
   // taken the series' TMDB ID, confirmed, in this transaction.
-  const premiere = tmdb.entryPremieres?.[media.id];
+  const premiere = input.placement ? undefined : tmdb.entryPremieres?.[media.id];
   const byPremiere = premiere ? placeCatalogEntryByPremiere(side, tmdb.seasons, premiere) : null;
   if (byPremiere && "refused" in byPremiere) return null;
   const placement =
+    input.placement ??
     byPremiere?.placement ??
     placeOwnCatalogEntryOnTmdbSeries(
       side,

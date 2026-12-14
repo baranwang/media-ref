@@ -1136,7 +1136,7 @@ export type PremierePlacementResult =
  * its episodes in parts, `one_episode_fewer` when TMDB counts exactly one fewer. Any other count
  * places nothing here.
  *
- * Refused, so that nothing places and no other rule is tried, when the season the entry's title or
+ * Refused, so that nothing places and no other rule is tried, when a season the entry's title or
  * original title names explicitly (「第六季」, not a bare trailing number) is another one, or Douban
  * files that season's first episode under another subject (`imdbConflict`). A title's season may
  * well differ from a start further in: TMDB numbers 「华灯初上」's three parts on in one season, so
@@ -1156,8 +1156,12 @@ export function placeCatalogEntryByPremiere(
     premiereDate: premiere.premiereDate,
     airDate: premiere.airDate,
   };
-  const titleSeason = entryExplicitSeason(entry);
-  if (titleSeason !== null && titleSeason !== premiere.season)
+  // Each season the title or original title names explicitly must be this one: two titles naming
+  // different seasons contradict at least one of them.
+  const titleSeason = [entry.title, entry.originalTitle]
+    .map((t) => titleSeasonNumber(t))
+    .find((n) => n !== null && n !== premiere.season);
+  if (titleSeason !== undefined)
     return {
       refused: { reason: "premiere_title_season_conflict", details: { ...details, titleSeason } },
     };
