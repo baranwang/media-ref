@@ -655,6 +655,96 @@ function countedFinale(
   );
 }
 
+/** How many days a platform may date a broadcast after or before the catalog: its upload next day. */
+const DATED_BROADCAST_DAYS = 1;
+
+/**
+ * How many days apart a catalog's episodes must air at least for dates alone to place them: no
+ * platform day then lies within DATED_BROADCAST_DAYS of two of them.
+ */
+const DATED_EPISODE_GAP_DAYS = 2 * DATED_BROADCAST_DAYS + 1;
+
+/** How far a day's broadcast may run from the catalog episode's runtime and still be it. */
+const DATED_RUNTIME_SHARE = 0.2;
+
+/**
+ * Whether a collection that names neither the catalog's stories nor its installments holds every
+ * catalog episode by air date, the finale included (#461): TMDB names 极限挑战 S2's episodes by
+ * theme (「欢乐颂」) where iQIYI labels 「第12期(一)」…「第12期(三)」, and names 青春环游记 S5's
+ * 「第12期：…」 where Youku gives editorial titles alone; each episode airs the same day on both.
+ *
+ * Every catalog episode must be dated, at least DATED_EPISODE_GAP_DAYS after the one before, and
+ * one day within DATED_BROADCAST_DAYS of it must hold the platform's broadcast of it: its entries
+ * (extras such as 精编版 left out, the parts (一)(二)(三) of a split installment taken together)
+ * running the episode's runtime to within DATED_RUNTIME_SHARE where the catalog lists it and every
+ * entry its length. Where a length is missing, they must instead all be labelled one installment
+ * and cover it whole (unsplit, or numbered parts unbroken from (一) to at least (二), or 上 and 下),
+ * and the finale's parts must have settled (`partsSettled`): an unlabelled entry of unknown length
+ * may be a 会员版 or a clip, so it never stands for a broadcast. A day labelled with an installment
+ * must be the one the catalog episode names, or its episode number where it names none: a
+ * collection opening a week early, its 第2期 on the catalog's first date, is another numbering. A collection missing the finale's day, a season dated weeks or
+ * a year apart, or a finale day holding only extras or short cuts does not reach the finale.
+ */
+function airDatesReachFinale(
+  regular: readonly SeasonEpisode[],
+  entries: readonly FeatureEpisode[],
+  finaleSettled: (dates: readonly (string | null | undefined)[]) => boolean,
+): boolean {
+  if (regular.length < 2) return false;
+  const dayMs = 86_400_000;
+  const dates = regular.map((ep) => (ep.airDate ? Date.parse(ep.airDate.slice(0, 10)) : NaN));
+  if (
+    dates.some(
+      (at, i) => Number.isNaN(at) || (i > 0 && at - dates[i - 1]! < DATED_EPISODE_GAP_DAYS * dayMs),
+    )
+  )
+    return false;
+  const byDay = new Map<number, FeatureEpisode[]>();
+  for (const entry of entries) {
+    const at = entry.airDate ? Date.parse(entry.airDate.slice(0, 10)) : NaN;
+    if (!Number.isNaN(at)) byDay.set(at, [...(byDay.get(at) ?? []), entry]);
+  }
+  /** The installment an entry's labels name; undefined when its labels name different ones. */
+  const labelled = (entry: FeatureEpisode): { number: number; part: string } | null | undefined => {
+    const named = [entry.title, entry.longTitle].flatMap((label) => {
+      const installment = label ? broadcastInstallment(label) : null;
+      return installment ? [installment] : [];
+    });
+    const keys = new Set(named.map(({ number, part }) => `${number}:${part}`));
+    return keys.size > 1 ? undefined : (named[0] ?? null);
+  };
+  /** The installment number a day's entries are labelled with (null for none); false when no broadcast. */
+  const broadcastOn = (ep: SeasonEpisode, day: readonly FeatureEpisode[], finale: boolean) => {
+    const installments = day.map(labelled);
+    if (installments.includes(undefined)) return false;
+    const numbers = new Set(installments.flatMap((i) => (i ? [i.number] : [])));
+    if (numbers.size > 1) return false;
+    const number = numbers.size ? [...numbers][0]! : null;
+    if (ep.runtimeMinutes && day.every((entry) => entry.durationSeconds)) {
+      const minutes = day.reduce((sum, entry) => sum + entry.durationSeconds!, 0) / 60;
+      return Math.abs(minutes - ep.runtimeMinutes) <= ep.runtimeMinutes * DATED_RUNTIME_SHARE
+        ? number
+        : false;
+    }
+    if (number === null || installments.includes(null)) return false;
+    const parts = new Set(installments.map((i) => i!.part));
+    if (parts.size !== day.length || !coversCatalogPart(parts, "", 0)) return false;
+    return !finale || finaleSettled(day.map((entry) => entry.airDate)) ? number : false;
+  };
+  for (const [i, ep] of regular.entries()) {
+    let number: number | null | false = false;
+    for (const offset of [0, -DATED_BROADCAST_DAYS, DATED_BROADCAST_DAYS]) {
+      const day = byDay.get(dates[i]! + offset * dayMs);
+      number = day ? broadcastOn(ep, day, i === regular.length - 1) : false;
+      if (number !== false) break;
+    }
+    if (number === false) return false;
+    const named = ep.title ? broadcastInstallment(ep.title) : null;
+    if (number !== null && number !== (named?.number ?? ep.episode)) return false;
+  }
+  return true;
+}
+
 function matchesSeasonEpisodes(
   info: CollectionInfo,
   episodes: readonly SeasonEpisode[],
@@ -905,6 +995,20 @@ function matchesSeasonEpisodes(
       info,
       scope.season,
     );
+  // Every catalog episode, the finale included, aired the same day as a broadcast of the collection:
+  // whole-season claims only, on a complete catalog of broadcasts whose finale has aired (#461).
+  const byAirDates =
+    scope.prefixEnd === null &&
+    scope.season !== 0 &&
+    completeCatalog &&
+    regular.length === byEpisode.length &&
+    finaleAired &&
+    !isVarietyExtraCollection(info.title) &&
+    airDatesReachFinale(
+      regular,
+      featureEpisodes.filter((ep) => !isVarietyExtraEpisode(ep)),
+      (dates) => partsSettled(dates, catalog, catalogLatest),
+    );
   return {
     finale,
     matchedEpisode: Math.max(matchedEpisode, matchedTitleEpisode),
@@ -918,7 +1022,8 @@ function matchesSeasonEpisodes(
       (coversBroadcasts && finalePeriod !== null) ||
       twoStories ||
       manyStories ||
-      byCount,
+      byCount ||
+      byAirDates,
   };
 }
 

@@ -3545,3 +3545,216 @@ describe("season coverage of three catalog stories per platform entry (#443)", (
     expect(check(named, labelled([35, 39]))).toBeNull();
   });
 });
+
+// #461: TMDB names 极限挑战 (tmdb:tv:89620) S2's episodes by theme (「与你同行」 … 「欢乐颂」), iQIYI
+// 203906701 labels the same broadcasts 「第1期(一)」 … 「第12期(三)」 with no length, and a 第13期
+// TMDB leaves out (555707fc, counted on Douban); TMDB names 青春环游记 (tmdb:tv:106938) S5's
+// 「第1期：…」 … 「第12期：…」, Youku aafcaf51e96048638306 gives each broadcast an editorial title
+// alone among 春游精编版 and 会员版 cuts (d6ea1681). Neither names what the other does, but each
+// TMDB episode airs the same day as the platform's broadcast of it. Titles, dates and runtimes are
+// TMDB's and the collections' as reviewed.
+describe("season coverage by air dates alone (#461)", () => {
+  const catalog = (rows: readonly (readonly [string, string, number | null])[]): SeasonEpisode[] =>
+    rows.map(([title, airDate, runtime], i) => ({
+      episode: i + 1,
+      title,
+      airDate,
+      ...(runtime ? { runtimeMinutes: runtime } : {}),
+    }));
+  const jixian = catalog([
+    ["与你同行", "2016-04-17", 82],
+    ["真‧三国无双", "2016-04-24", 86],
+    ["说走就走的旅行", "2016-05-01", 86],
+    ["百元的幸福", "2016-05-08", 82],
+    ["花样男子", "2016-05-15", 80],
+    ["纵贯线", "2016-05-22", 82],
+    ["继承者们2", "2016-05-29", 81],
+    ["笑容保卫战", "2016-06-05", 81],
+    ["龟兔赛跑", "2016-06-12", 85],
+    ["暗战", "2016-06-19", 86],
+    ["漫步人生路", "2016-06-26", 86],
+    ["欢乐颂", "2016-07-03", 109],
+  ]);
+  const qinghuan = catalog([
+    ["第1期：刘宪华冲阿Sa比爱心鼻孔", "2024-05-18", 113],
+    ["第2期：黄子弘凡掏红内裤看懵杨迪", "2024-05-25", 112],
+    ["第3期：杨迪学胡歌冲阿Sa放电", "2024-06-01", 111],
+    ["第4期：杨迪唱阿Sa金曲被揍？", "2024-06-08", 107],
+    ["第5期：徐明浩黄子弘凡扭脖学马叫", "2024-06-15", 107],
+    ["第6期：阿Sa贝壳扮相绝美", "2024-06-22", 92],
+    ["第7期：杨迪人脸雕塑看懵苏醒", "2024-06-29", 97],
+    ["第8期：徐明浩27秒独舞帅炸", "2024-07-06", 97],
+    ["第9期：杨迪黄子弘凡拿骰子踢球", "2024-07-13", 101],
+    ["第10期：刘宪华傅园慧反复落水", "2024-07-20", 115],
+    ["第11期：杨迪金晨对跳孔雀舞", "2024-07-27", 116],
+    ["第12期：全员报到青环大学，开启人气王争夺赛", "2024-08-03", 117],
+  ]);
+  const iqiyi = "iqiyi:203906701";
+  const youku = "youku:aafcaf51e96048638306";
+  const jixianCoverage = (
+    info: CollectionInfo,
+    { baseline = "douban", episodes = jixian } = {} as {
+      baseline?: "tmdb" | "douban";
+      episodes?: SeasonEpisode[];
+    },
+  ) => wholeSeasonCoverage("89620", "极限挑战", 2, 2016, episodes, info, baseline);
+  const qinghuanCoverage = (
+    info: CollectionInfo,
+    { baseline = "tmdb", episodes = qinghuan } = {} as {
+      baseline?: "tmdb" | "douban";
+      episodes?: SeasonEpisode[];
+    },
+  ) => wholeSeasonCoverage("106938", "青春环游记", 5, 2024, episodes, info, baseline);
+  /** A date `days` later. */
+  const shifted = (date: unknown, days: number) =>
+    new Date(Date.parse(String(date)) + days * 86_400_000).toISOString().slice(0, 10);
+
+  test("the samples", () => {
+    const jixianEntries = finaleCollection(iqiyi).featureEpisodes;
+    expect(jixianEntries).toHaveLength(27);
+    expect(jixianEntries.slice(22, 25).map((ep) => [ep.title, ep.airDate])).toEqual([
+      ["第12期(一)", "2016-07-03"],
+      ["第12期(二)", "2016-07-03"],
+      ["第12期(三)", "2016-07-03"],
+    ]);
+    expect(jixianEntries.every((ep) => !ep.durationSeconds)).toBe(true);
+    const qinghuanEntries = finaleCollection(youku).featureEpisodes;
+    expect(qinghuanEntries).toHaveLength(36);
+    expect(
+      qinghuanEntries.slice(33).map((ep) => [ep.title, ep.durationSeconds, ep.airDate]),
+    ).toEqual([
+      ["青环大学毕业季！黄子弘凡公开秘密", 7005, "2024-08-03"],
+      ["春游精编版：刘敏涛掉线气疯杨迪，沈腾探班范丞丞笑点密集", 1653, "2024-08-03"],
+      ["会员版：爱看多唠！刘宪华徐明浩手挽手聊天", 1309, "2024-08-05"],
+    ]);
+  });
+
+  test.each(["douban", "tmdb"] as const)("iQIYI's 极限挑战 reaches 欢乐颂 (%s)", (baseline) => {
+    expect(jixianCoverage(finaleCollection(iqiyi), { baseline })).toBeNull();
+  });
+
+  test.each(["tmdb", "douban"] as const)("Youku's 青春环游记 reaches 第12期 (%s)", (baseline) => {
+    expect(qinghuanCoverage(finaleCollection(youku), { baseline })).toBeNull();
+  });
+
+  test("a platform dating each broadcast the day after still lines up", () => {
+    const nextDay = finaleCollection(youku, {
+      map: ([label, seconds, date]) => [label!, seconds!, shifted(date, 1)],
+    });
+    expect(qinghuanCoverage(nextDay)).toBeNull();
+  });
+
+  test("a collection stopping at the penultimate broadcast does not", () => {
+    const iqiyiShort = finaleCollection(iqiyi, {
+      map: (row) => (String(row[0]).startsWith("第12期") ? null : row),
+    });
+    expect(jixianCoverage(iqiyiShort)).toBe("season_finale_unverified");
+    expect(jixianCoverage(iqiyiShort, { baseline: "tmdb" })).toBe("season_finale_unverified");
+    const youkuShort = finaleCollection(youku, {
+      map: (row) => (row[0] === "青环大学毕业季！黄子弘凡公开秘密" ? null : row),
+    });
+    expect(qinghuanCoverage(youkuShort)).toBe("season_finale_unverified");
+    expect(qinghuanCoverage(youkuShort, { baseline: "douban" })).toBe("season_finale_unverified");
+  });
+
+  test("another season's collection, dated a year, a week or two days apart, does not", () => {
+    // A week early puts iQIYI's 第2期 … 第13期 on the catalog's dates: labelled with the wrong
+    // installments, they are another numbering.
+    for (const days of [365, 7, -7, 2]) {
+      const iqiyiOff = finaleCollection(iqiyi, {
+        map: ([label, longTitle, seconds, date]) => [
+          label!,
+          longTitle!,
+          seconds!,
+          shifted(date, days),
+        ],
+      });
+      expect(jixianCoverage(iqiyiOff)).toBe("season_finale_unverified");
+      expect(jixianCoverage(iqiyiOff, { baseline: "tmdb" })).toBe("season_finale_unverified");
+      const youkuOff = finaleCollection(youku, {
+        map: ([label, seconds, date]) => [label!, seconds!, shifted(date, days)],
+      });
+      expect(qinghuanCoverage(youkuOff)).toBe("season_finale_unverified");
+    }
+  });
+
+  test("a finale day holding only extras or short cuts does not", () => {
+    // Youku's finale gone, its 会员版 moved to its day beside the 春游精编版: 22 minutes is no 117.
+    const youkuCuts = finaleCollection(youku, {
+      map: (row) =>
+        row[0] === "青环大学毕业季！黄子弘凡公开秘密"
+          ? null
+          : String(row[0]).startsWith("会员版：爱看多唠")
+            ? [row[0]!, row[1]!, "2024-08-03"]
+            : row,
+    });
+    expect(qinghuanCoverage(youkuCuts)).toBe("season_finale_unverified");
+    // iQIYI's 第12期 put up only as 纯享版 cuts.
+    const iqiyiCuts = finaleCollection(iqiyi, {
+      map: ([label, longTitle, seconds, date]) =>
+        String(label).startsWith("第12期")
+          ? [`纯享版${label}`, `纯享版：${longTitle}`, seconds!, date!]
+          : [label!, longTitle!, seconds!, date!],
+    });
+    expect(jixianCoverage(iqiyiCuts)).toBe("season_finale_unverified");
+  });
+
+  test("a finale broadcast far shorter or longer than the catalog's runtime does not", () => {
+    for (const seconds of [3500, 9000]) {
+      const off = finaleCollection(youku, {
+        map: (row) =>
+          row[0] === "青环大学毕业季！黄子弘凡公开秘密" ? [row[0], seconds, row[2]!] : row,
+      });
+      expect(qinghuanCoverage(off)).toBe("season_finale_unverified");
+    }
+  });
+
+  test("an unlabelled entry of unknown length stands for no broadcast", () => {
+    // Without the finale's runtime, Youku's unlabelled entry could be a cut of any length.
+    const unknown = qinghuan.map((ep) =>
+      ep.episode === 12 ? { ...ep, runtimeMinutes: undefined } : ep,
+    );
+    expect(qinghuanCoverage(finaleCollection(youku), { episodes: unknown })).toBe(
+      "season_finale_unverified",
+    );
+    const undurated = finaleCollection(youku, {
+      map: (row) => (row[0] === "青环大学毕业季！黄子弘凡公开秘密" ? [row[0], null, row[2]!] : row),
+    });
+    expect(qinghuanCoverage(undurated)).toBe("season_finale_unverified");
+  });
+
+  test("labels of unknown length must cover the installment whole, the finale's settled", () => {
+    // A lone 第12期(一) says more parts follow.
+    const lone = finaleCollection(iqiyi, {
+      map: (row) => (/^第12期\((二|三)\)/u.test(String(row[0])) ? null : row),
+    });
+    expect(jixianCoverage(lone)).toBe("season_finale_unverified");
+    // The same season aired within the month before the check: its finale may yet add parts.
+    const days = Math.round((Date.parse("2026-12-06") - Date.parse("2016-07-03")) / 86_400_000);
+    const recent = finaleCollection(iqiyi, {
+      map: ([label, longTitle, seconds, date]) => [
+        label!,
+        longTitle!,
+        seconds!,
+        shifted(date, days),
+      ],
+    });
+    const recentCatalog = jixian.map((ep) => ({ ...ep, airDate: shifted(ep.airDate, days) }));
+    expect(wholeSeasonCoverage("89620", "极限挑战", 2, 2026, recentCatalog, recent, "tmdb")).toBe(
+      "season_finale_unverified",
+    );
+  });
+
+  test("labels running against the catalog's order do not", () => {
+    // 第12期's parts dated with 第11期 and the other way round.
+    const swapped = finaleCollection(iqiyi, {
+      map: ([label, longTitle, seconds, date]) => [
+        label!,
+        longTitle!,
+        seconds!,
+        date === "2016-07-03" ? "2016-06-26" : date === "2016-06-26" ? "2016-07-03" : date!,
+      ],
+    });
+    expect(jixianCoverage(swapped)).toBe("season_finale_unverified");
+  });
+});
