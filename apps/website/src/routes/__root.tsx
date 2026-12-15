@@ -14,7 +14,7 @@ import { AppStoreProvider } from "#/lib/app-store";
 import type { RouterContext } from "#/router";
 import appCss from "../styles.css?url";
 
-import { SITE_URL } from "#/lib/site";
+import { appBannerMeta, SITE_URL } from "#/lib/site";
 const SITE_TITLE = "MediaRef · 这部剧，在哪儿能看？";
 const SITE_DESCRIPTION =
   "MediaRef 汇总 TMDB、豆瓣、Bangumi 等影视条目在哔哩哔哩、腾讯视频、爱奇艺、优酷、芒果 TV 上的播放链接与分集覆盖，一眼看到这部剧在哪儿能看。";
@@ -32,6 +32,7 @@ export const Route = createRootRouteWithContext<RouterContext>()({
       { property: "og:locale", content: "zh_CN" },
       { property: "og:image", content: `${SITE_URL}/og-image.png` },
       { name: "twitter:card", content: "summary_large_image" },
+      appBannerMeta(),
     ],
     links: [
       { rel: "icon", href: "/favicon.svg", type: "image/svg+xml" },

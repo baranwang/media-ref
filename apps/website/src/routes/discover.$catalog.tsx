@@ -23,6 +23,7 @@ import { NamespaceLogo } from "@media-ref/ui/components/brand-logos";
 import { MediaCard, MediaCardSkeleton } from "#/components/media-card";
 import { TopNav } from "#/components/top-nav";
 import { DISCOVERY_CATALOGS, isBrowseSlug } from "#/lib/catalogs";
+import { appBannerMeta, SITE_URL } from "#/lib/site";
 import { trendingQuery } from "#/lib/queries";
 import type { MediaCategory } from "#/lib/types";
 
@@ -42,6 +43,7 @@ export const Route = createFileRoute("/discover/$catalog")({
           meta: [
             { title: `${catalog.title} 热门 · MediaRef` },
             { name: "description", content: catalog.pageSubtitle },
+            appBannerMeta(`${SITE_URL}/discover/${loaderData.slug}`),
           ],
         }
       : {};
