@@ -2423,7 +2423,12 @@ export async function placeLaterSeasonCatalogEntryOnOwnTmdbSeriesInTx(
   // Its premiere on the series decides first, a refusal included (ADR 0009). The media has just
   // taken the series' TMDB ID, confirmed, in this transaction.
   const premiere = input.placement ? undefined : tmdb.entryPremieres?.[media.id];
-  const byPremiere = premiere ? placeCatalogEntryByPremiere(side, tmdb.seasons, premiere) : null;
+  const tmdbNames = tmdb.seasonNames
+    ? { names: tmdb.seasonNames, seriesTitles: tmdb.titles ?? [] }
+    : null;
+  const byPremiere = premiere
+    ? placeCatalogEntryByPremiere(side, tmdb.seasons, premiere, tmdbNames)
+    : null;
   if (byPremiere && "refused" in byPremiere) return null;
   const placement =
     input.placement ??
@@ -2431,7 +2436,7 @@ export async function placeLaterSeasonCatalogEntryOnOwnTmdbSeriesInTx(
     placeOwnCatalogEntryOnTmdbSeries(
       side,
       tmdb.seasons,
-      tmdb.seasonNames ? { names: tmdb.seasonNames, seriesTitles: tmdb.titles ?? [] } : null,
+      tmdbNames,
       // The media has just taken the series' TMDB ID, confirmed, in this transaction (#435).
       true,
     );

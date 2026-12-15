@@ -127,3 +127,69 @@ describe("same-year seasons at the entry's count, told apart by a bare trailing 
     ).toBeNull();
   });
 });
+
+// 「少年有点酷」 (Douban 27068918, 75e95f32): Douban baseline, its own seasons only Douban's S1 (2017,
+// 12 集), holding tmdb:tv:136049 confirmed, whose seasons are named 「第 1 季」「第 2 季」.
+const COOL_PARENT = {
+  baseline: "douban" as const,
+  seasons: [{ season: 1, episodeCount: 12, airYear: 2017 }],
+  title: "少年有点酷",
+  originalTitle: null,
+};
+const COOL_NAMES = { names: { 1: "第 1 季", 2: "第 2 季" }, seriesTitles: ["少年有点酷"] };
+
+describe("a title naming another TMDB season than the parent's own Douban season list (#462)", () => {
+  test("少年有点酷2 merges into 少年有点酷 on tv:136049's S2, not the parent's own S1", () => {
+    // Before #462 the parent's own season list placed it on S1, beside the parent's own entry.
+    expect(placeCatalogEntrySeason(COOL_2, COOL_PARENT)).toEqual({
+      season: 1,
+      rule: "same_year_and_count",
+    });
+    expect(placeCatalogEntrySeasonWithTmdb(COOL_2, COOL_PARENT, COOL, COOL_NAMES)).toEqual({
+      placement: { season: 2, rule: "same_year_and_count" },
+      seasons: COOL,
+      targetPlacement: null,
+    });
+    // An explicit season, or an original title alone ending in the number, does the same.
+    for (const source of [
+      entry("少年有点酷 第二季", 12, 2017),
+      entry("少年有点酷", 12, 2017, "Cool Boys 2"),
+    ])
+      expect(
+        placeCatalogEntrySeasonWithTmdb(source, COOL_PARENT, COOL, COOL_NAMES).placement,
+      ).toEqual({ season: 2, rule: "same_year_and_count" });
+  });
+
+  test("a title that can't tell TMDB's seasons apart keeps the parent's own placement", () => {
+    const place = (source: ReturnType<typeof entry>, seasons = COOL) =>
+      placeCatalogEntrySeasonWithTmdb(source, COOL_PARENT, seasons, COOL_NAMES).placement;
+    // No season named: TMDB's two seasons of 2017 at 12 stay apart only by the parent's own list.
+    expect(place(entry("少年有点酷", 12, 2017))?.season).not.toBe(2);
+    // The named season's year or count isn't the entry's on TMDB: no move to S2.
+    expect(
+      place(COOL_2, [COOL[0]!, { season: 2, episodeCount: 12, airYear: 2018 }])?.season,
+    ).not.toBe(2);
+    expect(
+      place(COOL_2, [COOL[0]!, { season: 2, episodeCount: 10, airYear: 2017 }])?.season,
+    ).not.toBe(2);
+    expect(place(entry("少年有点酷 第二季", 10, 2017))?.season).not.toBe(2);
+    // Too few episodes for a bare number (#326's floor of four).
+    expect(
+      placeCatalogEntrySeasonWithTmdb(
+        entry("少年有点酷2", 3, 2017),
+        { ...COOL_PARENT, seasons: [{ season: 1, episodeCount: 3, airYear: 2017 }] },
+        [
+          { season: 1, episodeCount: 3, airYear: 2017 },
+          { season: 2, episodeCount: 3, airYear: 2017 },
+        ],
+        COOL_NAMES,
+      ).placement?.season,
+    ).not.toBe(2);
+  });
+
+  test("a parent whose own title names S2 leaves no S2 for 少年有点酷2", () => {
+    // The parent is itself Douban's 「少年有点酷2」 entry: its own season 1 is TMDB's S2.
+    const parent = { ...COOL_PARENT, title: "少年有点酷 第二季" };
+    expect(placeCatalogEntrySeasonWithTmdb(COOL_2, parent, COOL, COOL_NAMES).placement).toBeNull();
+  });
+});

@@ -532,6 +532,13 @@ export function createCatalogSeasonRecheckJobHandler(
 
     // A refused premiere places nothing now, but its inputs (the title, Douban's dates and filing)
     // aren't in the check key: fail it, so the sweep checks it again in a week (ADR 0009 §2).
+    // TMDB's season names tell a show renamed at a later season (#464) for the premiere.
+    const seriesNames = series?.seasonNames
+      ? {
+          names: series.seasonNames,
+          seriesTitles: [series.snapshot.title, series.snapshot.originalTitle],
+        }
+      : null;
     const refusedPremiere = (refused: { reason: string; details: Record<string, unknown> }) =>
       ({
         status: "failed",
@@ -551,6 +558,7 @@ export function createCatalogSeasonRecheckJobHandler(
             },
             series.snapshot.seasons,
             premiere,
+            seriesNames,
           )
         : null;
       if (ownPremiere && "refused" in ownPremiere) return refusedPremiere(ownPremiere.refused);
@@ -615,6 +623,7 @@ export function createCatalogSeasonRecheckJobHandler(
             },
             mediaSeasons,
             premiere,
+            seriesNames,
           )
         : null;
     if (byPremiere && "refused" in byPremiere) return refusedPremiere(byPremiere.refused);

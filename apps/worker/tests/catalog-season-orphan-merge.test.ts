@@ -2285,6 +2285,68 @@ describe("Douban per-season entries of a parent whose seasons predate its TMDB I
     ]);
     expect(await seasonsOf(db, parentId)).toEqual(HANADAN_TMDB);
   });
+
+  // #462: 「少年有点酷」 (75e95f32) is Douban-baseline, its own seasons only Douban 27068918's S1
+  // (2017, 12 集), and holds tmdb:tv:136049 confirmed: S1 and S2 both 2017 at 12, named 「第 1 季」
+  // 「第 2 季」. 「少年有点酷2」 (35712853, 2017, 12 集) is S2, not the parent's own S1.
+  const COOL: DoubanParent = {
+    title: "少年有点酷",
+    year: 2017,
+    seasons: [{ season: 1, episodeCount: 12, airYear: 2017 }],
+    tmdb: "tv:136049",
+    douban: [{ id: "27068918", season: 1, episodeEnd: 12 }],
+  };
+  const COOL_TMDB: Season[] = [
+    { season: 1, episodeCount: 12, airYear: 2017 },
+    { season: 2, episodeCount: 12, airYear: 2017 },
+  ];
+
+  test("少年有点酷2 merges onto the TMDB season its trailing number names, beside the parent's S1 (#462)", async () => {
+    const db = await freshDb();
+    const { parentId, orphanId, orphanDouban } = await seedDoubanParent(db, COOL, {
+      title: "少年有点酷2",
+      year: 2017,
+      douban: "35712853",
+      episodes: 12,
+    });
+    expect(
+      await verifyAndAutoMergeDuplicateMedia(db, {
+        mediaIdA: orphanId,
+        mediaIdB: parentId,
+        actorUserId: null,
+        reason: "test_462",
+        targetTmdbSeasons: {
+          nativeId: COOL.tmdb,
+          seasons: COOL_TMDB,
+          seasonNames: { 1: "第 1 季", 2: "第 2 季" },
+          titles: ["少年有点酷"],
+        },
+      }),
+    ).toMatchObject({ merged: true, sourceMediaId: orphanId, targetMediaId: parentId });
+    expect(await segmentsOf(db, orphanDouban)).toMatchObject([
+      { season: 2, episode_start: 1, episode_end: 12, baseline: "douban", needs_review: false },
+    ]);
+    expect(await seasonsOf(db, parentId)).toEqual(COOL_TMDB);
+  });
+
+  test("少年有点酷 with no number still can't tell TMDB's two 2017 seasons apart (#462)", async () => {
+    const db = await freshDb();
+    const { parentId, orphanId } = await seedDoubanParent(db, COOL, {
+      title: "少年有点酷",
+      year: 2017,
+      douban: "1000",
+      episodes: 12,
+    });
+    const result = await verifyAndAutoMergeDuplicateMedia(db, {
+      mediaIdA: orphanId,
+      mediaIdB: parentId,
+      actorUserId: null,
+      reason: "test_462",
+      targetTmdbSeasons: { nativeId: COOL.tmdb, seasons: COOL_TMDB },
+    });
+    expect(result).toMatchObject({ merged: false });
+    expect(await mergedInto(db, orphanId)).toBeNull();
+  });
 });
 
 // #272: the parent is itself one later season's Douban entry. It holds the whole series' TMDB ID,

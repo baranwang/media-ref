@@ -388,3 +388,279 @@ describe("fetching premieres for a merge", () => {
     ).toEqual({ ...STRUCTURE, nativeId: "movie:100" });
   });
 });
+
+// tmdb:tv:108210 「中国好声音」 S11 「中国好声音2022」: 15 episodes on TMDB. E1 「刘德华加盟！梁静茹唱情歌」
+// aired 2022-08-05, weekly on Fridays to E11 on 2022-10-28 (the dates between abridged here);
+// E12 「李荣浩携队员深情合唱」 and E13 「冠军诞生！刘德华金曲串烧引合唱」 are named but undated, E14 and
+// E15 only 「第 14 集」「第 15 集」. Douban's 「中国好声音2022」 (35794141): 13 集 from 2022-08-05.
+const VOICE_S11: [number, string | null, string | null][] = [
+  [1, "2022-08-05", "刘德华加盟！梁静茹唱情歌"],
+  ...[2, 3, 4, 5, 6, 7, 8, 9, 10].map((n): [number, string | null, string | null] => [
+    n,
+    new Date(Date.UTC(2022, 7, 5 + 7 * (n - 1))).toISOString().slice(0, 10),
+    `第${n}期`,
+  ]),
+  [11, "2022-10-28", "第11期"],
+  [12, null, "李荣浩携队员深情合唱"],
+  [13, null, "冠军诞生！刘德华金曲串烧引合唱"],
+  [14, null, "第 14 集"],
+  [15, null, "第 15 集"],
+];
+const VOICE_SEASONS: Season[] = [
+  { season: 10, episodeCount: 13, airYear: 2021 },
+  { season: 11, episodeCount: 15, airYear: 2022 },
+];
+const VOICE_2022 = entry("中国好声音2022", 13, 2022);
+const titledAirDates = (
+  seasons: Record<number, [episode: number, airDate: string | null, title: string | null][]>,
+): SeriesEpisodeAirDates =>
+  new Map(
+    Object.entries(seasons).map(([n, list]) => [
+      Number(n),
+      list.map(([episode, airDate, title]) => ({ episode, airDate, title })),
+    ]),
+  );
+const NOW = Date.parse("2026-12-15T00:00:00Z");
+
+describe("placeholders after a finished season's finale (#464)", () => {
+  const locate = (
+    s11: [number, string | null, string | null][],
+    now = NOW,
+    s12: [number, string | null, string | null][] = [],
+  ) =>
+    locateCatalogEntryPremiere(
+      ["2022-08-05"],
+      titledAirDates({ 10: [[1, "2021-07-30", "第1期"]], 11: s11, 12: s12 }),
+      now,
+    );
+
+  test("中国好声音2022 is tv:108210's S11, its 13 集 TMDB's 15 less two placeholders", () => {
+    const located = locate(VOICE_S11);
+    expect(located).toEqual({
+      season: 11,
+      firstEpisode: 1,
+      premiereDate: "2022-08-05",
+      airDate: "2022-08-05",
+      seasonEpisodes: 13,
+    });
+    expect(placeCatalogEntryByPremiere(VOICE_2022, VOICE_SEASONS, located!)).toEqual({
+      placement: {
+        season: 11,
+        rule: "premiere_date",
+        premiere: { date: "2022-08-05", airDate: "2022-08-05" },
+      },
+    });
+    // The merge into 「中国好声音」 (a117a3a2, holding tv:108210) places it there too.
+    expect(
+      placeCatalogEntrySeasonWithTmdb(
+        VOICE_2022,
+        { baseline: "tmdb", seasons: VOICE_SEASONS, title: "中国好声音" },
+        VOICE_SEASONS,
+        { names: { 10: "中国好声音2021", 11: "中国好声音2022" }, seriesTitles: ["中国好声音"] },
+        located,
+      ).placement,
+    ).toMatchObject({ season: 11, rule: "premiere_date" });
+  });
+
+  test("named or dated episodes at the end are real ones: the count stands", () => {
+    const place = (s11: [number, string | null, string | null][], now = NOW) => {
+      const located = locate(s11, now);
+      return located && placeCatalogEntryByPremiere(VOICE_2022, VOICE_SEASONS, located);
+    };
+    // Without the placeholders' count, 13 on 15 fits no rule.
+    expect(
+      placeCatalogEntryByPremiere(VOICE_2022, VOICE_SEASONS, {
+        season: 11,
+        firstEpisode: 1,
+        premiereDate: "2022-08-05",
+        airDate: "2022-08-05",
+      }),
+    ).toBeNull();
+    // E14 and E15 named.
+    const named = VOICE_S11.map(([n, d, t]): [number, string | null, string | null] =>
+      n > 13 ? [n, d, `决赛夜（${n}）`] : [n, d, t],
+    );
+    expect(locate(named)).not.toHaveProperty("seasonEpisodes");
+    expect(place(named)).toBeNull();
+    // E14 and E15 dated.
+    const dated = VOICE_S11.map(([n, d, t]): [number, string | null, string | null] =>
+      n > 13 ? [n, `2022-11-${n}`, t] : [n, d, t],
+    );
+    expect(place(dated)).toBeNull();
+    // The season still airing (its last dated episode under a year ago, no later season): the
+    // placeholders may be episodes to come.
+    expect(place(VOICE_S11, Date.parse("2022-12-01T00:00:00Z"))).toBeNull();
+    // A later season airing since says it has finished.
+    expect(
+      locate(VOICE_S11, Date.parse("2023-08-01T00:00:00Z"), [[1, "2023-07-28", "第1期"]]),
+    ).toMatchObject({ season: 11, seasonEpisodes: 13 });
+    // Names TMDB didn't send can't tell a placeholder.
+    expect(
+      locateCatalogEntryPremiere(
+        ["2022-08-05"],
+        airDates({ 11: VOICE_S11.map(([n, d]): [number, string | null] => [n, d]) }),
+        NOW,
+      ),
+    ).not.toHaveProperty("seasonEpisodes");
+  });
+
+  test("an entry whose count the placeholders don't explain still places nothing", () => {
+    const located = locate(VOICE_S11)!;
+    // 10 on 13 fits no rule either.
+    expect(
+      placeCatalogEntryByPremiere(entry("中国好声音2022", 10, 2022), VOICE_SEASONS, located),
+    ).toBeNull();
+  });
+});
+
+// tmdb:tv:103863 《中国新说唱》: S1 「中国有嘻哈」 (2017, 12), S2 「中国新说唱2018」 (2018, 13), E1
+// 2018-07-14. Douban's 「中国新说唱 第一季」 (27186315): 13 集 from 2018-07-14, the show's first
+// season under its new name.
+const RAP_SEASONS: Season[] = [
+  { season: 1, episodeCount: 12, airYear: 2017 },
+  { season: 2, episodeCount: 13, airYear: 2018 },
+  { season: 3, episodeCount: 12, airYear: 2019 },
+];
+const RAP_NAMES = {
+  names: { 1: "中国有嘻哈", 2: "中国新说唱2018", 3: "中国新说唱2019" },
+  seriesTitles: ["中国新说唱", "The Rap of China"],
+};
+const RAP_PREMIERE = {
+  season: 2,
+  firstEpisode: 1,
+  premiereDate: "2018-07-14",
+  airDate: "2018-07-14",
+};
+
+describe("a show renamed at a later season numbers its seasons anew (#464)", () => {
+  const RAP_1 = entry("中国新说唱 第一季", 13, 2018);
+
+  test("中国新说唱 第一季 is tv:103863's S2 「中国新说唱2018」, after S1 「中国有嘻哈」", () => {
+    expect(placeCatalogEntryByPremiere(RAP_1, RAP_SEASONS, RAP_PREMIERE, RAP_NAMES)).toEqual({
+      placement: {
+        season: 2,
+        rule: "premiere_date",
+        premiere: { date: "2018-07-14", airDate: "2018-07-14" },
+      },
+    });
+    // The merge into 「中国有嘻哈」 (740d2e75, holding tv:103863).
+    expect(
+      placeCatalogEntrySeasonWithTmdb(
+        RAP_1,
+        { baseline: "tmdb", seasons: RAP_SEASONS, title: "中国有嘻哈" },
+        RAP_SEASONS,
+        RAP_NAMES,
+        RAP_PREMIERE,
+      ).placement,
+    ).toMatchObject({ season: 2, rule: "premiere_date" });
+    // 「第二季」 is S3 by the same count.
+    expect(
+      placeCatalogEntryByPremiere(
+        entry("中国新说唱 第二季", 12, 2019),
+        RAP_SEASONS,
+        { ...RAP_PREMIERE, season: 3, premiereDate: "2019-07-13", airDate: "2019-07-13" },
+        RAP_NAMES,
+      ),
+    ).toMatchObject({ placement: { season: 3 } });
+  });
+
+  test("a title season the names don't explain is still refused", () => {
+    const refused = (
+      e: ReturnType<typeof entry>,
+      names: typeof RAP_NAMES | null,
+      seasons = RAP_SEASONS,
+    ) => placeCatalogEntryByPremiere(e, seasons, RAP_PREMIERE, names);
+    // No season names to show a rename.
+    expect(refused(RAP_1, null)).toMatchObject({
+      refused: { reason: "premiere_title_season_conflict" },
+    });
+    // Counted from the rename, S2 is 「第一季」, not 「第三季」.
+    expect(refused(entry("中国新说唱 第三季", 13, 2018), RAP_NAMES)).toMatchObject({
+      refused: { reason: "premiere_title_season_conflict", details: { titleSeason: 3 } },
+    });
+    // Generic season names show no rename (「新西游记 第六季」-like titles).
+    expect(
+      refused(RAP_1, {
+        names: { 1: "第 1 季", 2: "中国新说唱2018", 3: "第 3 季" },
+        seriesTitles: ["中国新说唱"],
+      }),
+    ).toMatchObject({ refused: { reason: "premiere_title_season_conflict" } });
+    expect(
+      refused(entry("新西游记 第五季", 13, 2018), {
+        names: { 1: "第 1 季", 2: "第 2 季", 3: "第 3 季" },
+        seriesTitles: ["新西游记"],
+      }),
+    ).toMatchObject({ refused: { reason: "premiere_title_season_conflict" } });
+    // The title's name already on S1: no rename, 第一季 is S1.
+    expect(
+      refused(RAP_1, {
+        names: { 1: "中国新说唱2017", 2: "中国新说唱2018", 3: "中国新说唱2019" },
+        seriesTitles: ["中国新说唱"],
+      }),
+    ).toMatchObject({ refused: { reason: "premiere_title_season_conflict" } });
+    // Another show's name altogether (a namesake premiering the same day).
+    expect(refused(entry("说唱新世代 第一季", 13, 2018), RAP_NAMES)).toMatchObject({
+      refused: { reason: "premiere_title_season_conflict" },
+    });
+  });
+});
+
+describe("premieres the exploration gate relies on (#463)", () => {
+  test("笑有新生2026 (count unknown) is tv:306845's S2 「2026」, whose E1 aired on its premiere", () => {
+    expect(
+      placeCatalogEntryByPremiere(
+        entry("笑有新生2026", 0, 2026),
+        [
+          { season: 1, episodeCount: 10, airYear: 2025 },
+          { season: 2, episodeCount: 6, airYear: 2026 },
+        ],
+        { season: 2, firstEpisode: 1, premiereDate: "2026-11-07", airDate: "2026-11-07" },
+      ),
+    ).toMatchObject({ placement: { season: 2, rule: "premiere_date" } });
+  });
+
+  test("创造营2020 (10 期) is tv:102964's S3 「创造营2020」, 19 上/下 parts from its premiere", () => {
+    expect(
+      placeCatalogEntryByPremiere(
+        entry("创造营2020", 10, 2020),
+        [{ season: 3, episodeCount: 19, airYear: 2020 }],
+        { season: 3, firstEpisode: 1, premiereDate: "2020-05-02", airDate: "2020-05-02" },
+      ),
+    ).toMatchObject({ placement: { season: 3, rule: "split_episodes", entryEpisodes: 10 } });
+  });
+});
+
+test("the merge's premiere carries the season's count without placeholders (#464)", async () => {
+  const tmdb = {
+    async fetchSeasonEpisodes(_tvId: string, season: number) {
+      return season === 11
+        ? VOICE_S11.map(([episode, airDate, title]) => ({ episode, airDate, title }))
+        : [{ episode: 1, title: "第1期", airDate: "2021-07-30" }];
+    },
+    async fetchEpisodeImdbId() {
+      return null;
+    },
+  } as unknown as TmdbGateway;
+  const outbound = createFakeOutboundClient({
+    fetchExternal(request) {
+      if (request.url.includes("/subject/35794141"))
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            title: "中国好声音2022",
+            is_tv: true,
+            pubdate: ["2022-08-05(中国大陆)"],
+          }),
+          url: request.url,
+        };
+      throw new Error(`unexpected ${request.url}`);
+    },
+  });
+  const structure = await withCatalogEntryPremieres(
+    { nativeId: "tv:108210", seasons: VOICE_SEASONS },
+    [{ mediaId: "ab85ef71", doubanId: "35794141" }],
+    { tmdb, outbound },
+  );
+  expect(structure?.entryPremieres?.ab85ef71).toMatchObject({ season: 11, seasonEpisodes: 13 });
+});
