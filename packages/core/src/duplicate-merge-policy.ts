@@ -1154,10 +1154,13 @@ export type PremierePlacementResult =
  * (`premiere_date`) when they agree, the entry's count is unknown, or TMDB lists fewer (still
  * airing); as `trailing_extra_episode` when TMDB counts one more, `split_episodes` when TMDB counts
  * its episodes in parts, `one_episode_fewer` when TMDB counts exactly one fewer. Any other count
- * places nothing here.
+ * places nothing here. A count off only by placeholders TMDB lists after a finished season's finale
+ * is compared without them (`CatalogEntryPremiere.seasonEpisodes`, #464).
  *
  * Refused, so that nothing places and no other rule is tried, when a season the entry's title or
- * original title names explicitly (「第六季」, not a bare trailing number) is another one, or Douban
+ * original title names explicitly (「第六季」, not a bare trailing number) is another one, counted
+ * from the season the show took its title's name when TMDB's season names show a rename
+ * (`renamedSeasonNumber`, #464: 「中国新说唱 第一季」 is S2 「中国新说唱2018」 after 「中国有嘻哈」), or Douban
  * files that season's first episode under another subject (`imdbConflict`). A title's season may
  * well differ from a start further in: TMDB numbers 「华灯初上」's three parts on in one season, so
  * 「第二季」 is S1 from E9. Null when the rule doesn't apply: not one catalog entry, a start past
@@ -1167,6 +1170,7 @@ export function placeCatalogEntryByPremiere(
   entry: SeasonPlacementSide,
   tmdbSeasons: readonly SeasonSnapshot[],
   premiere: CatalogEntryPremiere,
+  tmdbNames: TmdbSeasonNames | null = null,
 ): PremierePlacementResult {
   const only = catalogEntryOwnSeason(entry, { baseline: "tmdb", seasons: tmdbSeasons });
   if (!only) return null;
@@ -1177,10 +1181,17 @@ export function placeCatalogEntryByPremiere(
     airDate: premiere.airDate,
   };
   // Each season the title or original title names explicitly must be this one: two titles naming
-  // different seasons contradict at least one of them.
-  const titleSeason = [entry.title, entry.originalTitle]
-    .map((t) => titleSeasonNumber(t))
-    .find((n) => n !== null && n !== premiere.season);
+  // different seasons contradict at least one of them. A show renamed at a later season numbers
+  // its seasons anew from there, as TMDB's season names show (#464): 「中国新说唱 第一季」 is
+  // tv:103863's S2 「中国新说唱2018」, after S1 「中国有嘻哈」.
+  const titleSeason = [entry.title, entry.originalTitle].flatMap((t) => {
+    const n = titleSeasonNumber(t);
+    return n === null ||
+      n === premiere.season ||
+      renamedSeasonNumber(t, premiere.season, tmdbSeasons, tmdbNames) === n
+      ? []
+      : [n];
+  })[0];
   if (titleSeason !== undefined)
     return {
       refused: { reason: "premiere_title_season_conflict", details: { ...details, titleSeason } },
@@ -1194,7 +1205,16 @@ export function placeCatalogEntryByPremiere(
     };
   const season = tmdbSeasons.find((s) => s.season === premiere.season);
   if (!season) return null;
-  const counted = premiereCountRule(only.episodeCount, season.episodeCount);
+  // TMDB may list placeholders after a finished season's finale (「第 14 集」, undated): the count
+  // without them lines up the entry's episodes when the whole count doesn't (#464).
+  const withoutPlaceholders = premiere.seasonEpisodes;
+  const counted =
+    premiereCountRule(only.episodeCount, season.episodeCount) ??
+    (withoutPlaceholders !== undefined &&
+    withoutPlaceholders > 0 &&
+    withoutPlaceholders < season.episodeCount
+      ? premiereCountRule(only.episodeCount, withoutPlaceholders)
+      : null);
   if (!counted) return null;
   return {
     placement: {
@@ -1203,6 +1223,42 @@ export function placeCatalogEntryByPremiere(
       premiere: { date: premiere.premiereDate, airDate: premiere.airDate },
     },
   };
+}
+
+/**
+ * The season number `title` names counted from the season its show took that name (#464), when
+ * TMDB's season names show the show renamed: the title without its explicit season
+ * (「中国新说唱 第一季」 → 「中国新说唱」) begins the name of a season k > 1 (「中国新说唱2018」) and of
+ * none before it, and every season before k has a name of its own (「中国有嘻哈」) that doesn't.
+ * Season `season` is then the title's season `season - k + 1`. Null when the names show no rename:
+ * generic names (「第 2 季」) say nothing, nor does a title naming no season explicitly.
+ */
+function renamedSeasonNumber(
+  title: string | null | undefined,
+  season: number,
+  tmdbSeasons: readonly SeasonSnapshot[],
+  tmdbNames: TmdbSeasonNames | null,
+): number | null {
+  const suffix = titleSeasonSuffix(title);
+  if (!tmdbNames || !suffix?.explicit) return null;
+  const base = normalizeTitleForComparison(suffix.base);
+  if (base.length < 2) return null;
+  const regular = tmdbSeasons
+    .filter((s) => s.season > 0)
+    .map((s) => s.season)
+    .toSorted((a, b) => a - b);
+  const nameOf = (n: number) => {
+    const name = tmdbNames.names[n];
+    return name ? normalizeTitleForComparison(name) : "";
+  };
+  const renamedAt = regular.find((n) => nameOf(n).startsWith(base));
+  if (renamedAt === undefined || renamedAt <= 1 || renamedAt > season) return null;
+  const before = regular.filter((n) => n < renamedAt);
+  const namedOtherwise = before.every((n) => {
+    const name = tmdbNames.names[n];
+    return name !== undefined && seasonNameKeys(name, []).length > 0;
+  });
+  return before.length === renamedAt - 1 && namedOtherwise ? season - renamedAt + 1 : null;
 }
 
 /** How an entry of `entryCount` episodes lines up on a season of `seasonCount` it premiered on. */
@@ -1255,7 +1311,9 @@ export interface TmdbCatalogEntryPlacement {
  *
  * The target's own seasons are tried first. TMDB's structure is used when they place nothing and
  * it agrees with every season the target lists, so the target only gains seasons; it then returns
- * those `seasons` for the target to take, as TMDB sync would. The same rules apply on it: no
+ * those `seasons` for the target to take, as TMDB sync would. So it is, too, when the source's
+ * title names another season TMDB lists at its year and count (`namesOtherTmdbSeason`, #462):
+ * 「少年有点酷2」 is tv:136049's S2, not the S1 its parent's own Douban season list offers. The same rules apply on it: no
  * season 0, no other year, no count that fits no season.
  *
  * TMDB may contradict the target's seasons only when the target is itself one later season's
@@ -1314,7 +1372,9 @@ export function placeCatalogEntrySeasonWithTmdb(
   // its own season 1 is not where the source goes.
   const later = onTmdb && onTmdb.season > 1 ? onTmdb : null;
   const targetPlacement = extended ? later : onTmdb;
-  const byPremiere = premiere ? placeCatalogEntryByPremiere(source, tmdbSeasons, premiere) : null;
+  const byPremiere = premiere
+    ? placeCatalogEntryByPremiere(source, tmdbSeasons, premiere, tmdbNames)
+    : null;
   if (byPremiere && "refused" in byPremiere) return { ...none, refused: byPremiere.refused };
   if (byPremiere) {
     const { placement } = byPremiere;
@@ -1332,7 +1392,12 @@ export function placeCatalogEntrySeasonWithTmdb(
   }
   // The TMDB season named as the source is, in its year and count (#347), over any other rule.
   const byName = tmdbNames ? tmdbSeasonNamePlacement(source, tmdbSeasons, tmdbNames, true) : null;
-  if (own && !later && (!byName || byName.season === own.season))
+  if (
+    own &&
+    !later &&
+    (!byName || byName.season === own.season) &&
+    !namesOtherTmdbSeason(source, own.season, tmdbSeasons)
+  )
     return { ...none, placement: own };
   if (byName) {
     if (targetPlacement?.season === byName.season) return none;
@@ -1378,6 +1443,27 @@ export function placeCatalogEntrySeasonWithTmdb(
     placement.rule === "named_season_undated_count"
     ? besideTargetOwnSeasons(placement, target, tmdbSeasons)
     : none;
+}
+
+/**
+ * Whether the source's title names a season other than `ownSeason` that TMDB lists in the entry's
+ * air year at exactly its episode count (#462): 「少年有点酷2」 (2017, 12 集) merging into
+ * 「少年有点酷」, whose own Douban seasons list only S1 (2017, 12), is tv:136049's S2 (2017, 12), not
+ * the S1 its parent's own season list places it on. The season is the one its title (or original
+ * title) names explicitly, or by a bare trailing number from 2 on (`sameCountNamedSeason`, #457):
+ * TMDB's seasons are those of the series the target holds, confirmed. TMDB's seasons then decide.
+ */
+function namesOtherTmdbSeason(
+  source: SeasonPlacementSide,
+  ownSeason: number,
+  tmdbSeasons: readonly SeasonSnapshot[],
+): boolean {
+  const only = catalogEntryOwnSeason(source, { baseline: "tmdb", seasons: tmdbSeasons });
+  if (!only || only.airYear == null || only.episodeCount <= 0) return false;
+  const named = sameCountNamedSeason(source, true, only.episodeCount);
+  if (named === null || named === ownSeason) return false;
+  const tmdb = tmdbSeasons.find((s) => s.season === named && s.season > 0);
+  return tmdb?.airYear === only.airYear && tmdb.episodeCount === only.episodeCount;
 }
 
 /**

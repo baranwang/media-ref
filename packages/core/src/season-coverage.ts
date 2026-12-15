@@ -1274,7 +1274,7 @@ function uploadedAfterSeason(
 const FINISHED_SEASON_DAYS = 365;
 
 /** An episode TMDB lists with nothing but its number: no air date, no name beyond 第 N 集 / Episode N. */
-function isPlaceholderEpisode(ep: SeasonEpisode): boolean {
+export function isPlaceholderEpisode(ep: SeasonEpisode): boolean {
   if (ep.airDate !== null) return false;
   const title = (ep.title ?? "").normalize("NFKC").trim();
   return title === "" || /^(?:第\s*\d+\s*集|(?:episode|ep?)\s*\.?\s*\d+)$/iu.test(title);

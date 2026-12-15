@@ -41,7 +41,12 @@ import {
   type Tier3Adapter,
 } from "./adapters/index.ts";
 import { lastAiredEpisode, seasonCoverageConflict } from "./season-coverage.ts";
-import { withCatalogEntryPremieres } from "./catalog-entry-premiere.ts";
+import {
+  fetchSeriesEpisodeAirDates,
+  findCatalogEntryPremiere,
+  withCatalogEntryPremieres,
+} from "./catalog-entry-premiere.ts";
+import { parseDoubanPremiereDates } from "./adapters/douban.ts";
 import {
   checkWholeSeasonAlternative,
   createEpisodeEvidence,
@@ -83,7 +88,9 @@ import {
 } from "./duplicate-merge.ts";
 import {
   isSplitEpisodeCount,
+  placeCatalogEntryByPremiere,
   placeCatalogEntrySeason,
+  type PremierePlacementResult,
   placeTargetCatalogEntryOnTmdb,
   resolveCanonicalMediaIdInTx,
   titleSeasonNumber,
@@ -1957,6 +1964,8 @@ interface TmdbLookupSourceContext {
   cast: string[];
   seasons: Array<{ airYear?: number | null; episodeCount: number | null }>;
   catalogSources: Array<{ namespace: "douban" | "bangumi"; id: string }>;
+  /** The Douban entry's premiere dates (`CollectionInfo.premiereDates`, ADR 0009), when one is linked. */
+  premiereDates?: readonly string[];
 }
 
 const UNCONFIGURED_MODEL_PATTERN =
@@ -1996,6 +2005,7 @@ async function loadDoubanSubjectSummary(
   imdbId: string | null;
   year: number | null;
   episodeCount: number | null;
+  premiereDates: string[];
 } | null> {
   try {
     const res = await fetchDoubanFrodo(outbound, `/subject/${subjectId}`, { kind: "catalog" });
@@ -2036,6 +2046,7 @@ async function loadDoubanSubjectSummary(
       imdbId,
       year: Number.isInteger(rawYear) && rawYear > 1800 ? rawYear : null,
       episodeCount: Number.isInteger(rawEps) && rawEps > 0 ? rawEps : null,
+      premiereDates: parseDoubanPremiereDates(d),
     };
   } catch {
     return null;
@@ -2072,6 +2083,7 @@ async function loadTmdbLookupSourceContext(
   );
 
   const catalogSources: Array<{ namespace: "douban" | "bangumi"; id: string }> = [];
+  const premiereDates: string[] = [];
   for (const row of catalogRows) {
     const ns = row.namespace === "douban" || row.namespace === "bangumi" ? row.namespace : null;
     if (!ns) continue;
@@ -2099,6 +2111,7 @@ async function loadTmdbLookupSourceContext(
         imdbId ??= douban.imdbId;
         sourceYear ??= douban.year;
         seasons.push({ airYear: douban.year, episodeCount: douban.episodeCount });
+        if (ctx.media.type === "tv") premiereDates.push(...douban.premiereDates);
       }
     }
   }
@@ -2113,6 +2126,8 @@ async function loadTmdbLookupSourceContext(
     cast: [...new Set(cast)],
     seasons,
     catalogSources,
+    // Only one entry's dates say where that entry premiered.
+    ...(catalogSources.length === 1 && premiereDates.length > 0 ? { premiereDates } : {}),
   };
 }
 
@@ -2781,6 +2796,80 @@ function createTmdbLookup(
     );
   };
   /**
+   * Where this per-season Douban entry's premiere places it on `candidate` (ADR 0009, #463): the
+   * season whose first episode aired on the entry's premiere date, as the merge into the series'
+   * holder will place it (`placeCatalogEntryByPremiere`), a refusal included. 「笑有新生2026」 (0 集,
+   * from 2026-11-07) is tv:306845's S2 「2026」, whose E1 aired that day; 「创造营2020」 (10 期, from
+   * 2020-05-02) is tv:102964's S3, 19 上/下 parts from that day. Like the merge, only on a series
+   * another media holds confirmed (`confirmedSeries`): a premiere says which season, never whether
+   * it is this show. Null when the entry has no full premiere date, nothing matches an episode 1, or
+   * TMDB can't be read; the other rules then decide.
+   */
+  const premierePlacements = new Map<string, Promise<PremierePlacementResult>>();
+  const placeEntryByPremiere = (
+    candidate: TmdbIdentityDetails,
+    confirmedSeries: boolean,
+    signal: AbortSignal,
+  ): Promise<PremierePlacementResult> => {
+    const key = candidate.externalIds.tmdb ?? "";
+    const parsed = parseTmdbNativeId(key);
+    const doubanSources = source.catalogSources.filter((c) => c.namespace === "douban");
+    const dates = source.premiereDates ?? [];
+    if (
+      !confirmedSeries ||
+      ctx.media.type !== "tv" ||
+      ctx.media.baseline !== "douban" ||
+      parsed?.type !== "tv" ||
+      doubanSources.length !== 1 ||
+      dates.length === 0
+    )
+      return Promise.resolve(null);
+    const cached = premierePlacements.get(key);
+    if (cached) return cached;
+    const placed = (async (): Promise<PremierePlacementResult> => {
+      try {
+        const premiere = await withinTmdbBudget(taskBudget, async () => {
+          const episodes = await fetchSeriesEpisodeAirDates(
+            gateway,
+            parsed.id,
+            candidate.snapshot.seasons.map((s) => s.season),
+            signal,
+          );
+          return episodes
+            ? findCatalogEntryPremiere(
+                { doubanId: doubanSources[0]!.id, dates },
+                { tvId: parsed.id, episodes },
+                { tmdb: gateway, outbound: ctx.outbound, signal },
+              )
+            : null;
+        });
+        if (!premiere) return null;
+        return placeCatalogEntryByPremiere(
+          {
+            baseline: ctx.media.baseline,
+            seasons: ctx.media.snapshot.seasons,
+            title: ctx.media.snapshot.title,
+            originalTitle: ctx.media.snapshot.originalTitle,
+          },
+          candidate.snapshot.seasons,
+          premiere,
+          candidate.seasonNames
+            ? {
+                names: candidate.seasonNames,
+                seriesTitles: [candidate.snapshot.title, candidate.snapshot.originalTitle],
+              }
+            : null,
+        );
+      } catch (error) {
+        if (error instanceof Error && error.message === BUDGET_EXCEEDED) throw error;
+        // TMDB unread: the other rules decide, as in the merge.
+        return null;
+      }
+    })();
+    premierePlacements.set(key, placed);
+    return placed;
+  };
+  /**
    * Whether the placement on `candidate` is episode-count evidence of identity: the same count, or
    * the entry's episodes in parts. A season still airing (`airing_same_year`) matches any count
    * below the entry's, even an empty season, so it proves nothing about identity. Like a matching
@@ -3201,6 +3290,7 @@ function createTmdbLookup(
     candidates,
     submit,
     placeEntrySeason,
+    placeEntryByPremiere,
     countPlacesEntry,
     namedSeasonPlacesEntry,
     checkEntryRange,
@@ -3284,7 +3374,7 @@ async function runTmdbAgentFallback(
           "You link a media entry in MediaRef to its exact TMDB entry (`tv:<id>` or `movie:<id>`).",
           'Search TMDB (including original title, Traditional/Simplified variants, English aliases), inspect Douban/Bangumi entries or use web search to find the exact TMDB URL/ID, then ALWAYS call `get_catalog_entry(source="tmdb", id=...)` to inspect the candidate before submitting.',
           "Verify a reciprocal external ID or a title from the linked catalogs (including TMDB translations and aliases) supported by independent titles, credits or a matching season's air year and episode count. Inspect competing hits before relying on titles. If uncertain, call `mark_not_found`.",
-          "A target that is one season of a series (a Douban/Bangumi entry such as 「X 第二季」 with a single season) belongs to the TMDB series when TMDB has no separate entry for it: submit the series ID with `season` set to the matching TMDB season. That season must air the same year and either have the same episode count or a count TMDB's splitting explains: each episode listed in parts (上/下), so an integer multiple of the target's count or about twice it ±1 (12 期 listed as 23 parts). An episode count of 0 means Douban doesn't list the count yet (a season just started), not a mismatch: when the title names the season (「第3季」, 「第三季」, a trailing 「3」) and that TMDB season airs in the same year, submit it with `season`; code accepts it when the TMDB series is already linked to another media in the library. Never submit a series for a spin-off or special (特别篇, 衍生), for a season 0 special, or for a same-title show from another year.",
+          "A target that is one season of a series (a Douban/Bangumi entry such as 「X 第二季」 with a single season) belongs to the TMDB series when TMDB has no separate entry for it: submit the series ID with `season` set to the matching TMDB season. That season must air the same year and either have the same episode count or a count TMDB's splitting explains: each episode listed in parts (上/下), so an integer multiple of the target's count or about twice it ±1 (12 期 listed as 23 parts). An episode count of 0 means Douban doesn't list the count yet (a season just started), not a mismatch: when the title names the season (「第3季」, 「第三季」, a trailing 「3」) and that TMDB season airs in the same year, submit it with `season`; code accepts it when the TMDB series is already linked to another media in the library. The target's premiere date (Douban's 首播) is evidence too: when the TMDB series is already linked to another media in the library and the first episode of one of its seasons aired on that date, submit that season with `season` even if the counts differ, as when TMDB lists each 期 in parts (「第1期（上）」「第1期（下）」…, 10 期 as 19 episodes) or names the season by its year (「2026」) while Douban's count is still 0; code checks the date, and refuses it when the title names another season. Never submit a series for a spin-off or special (特别篇, 衍生), for a season 0 special, or for a same-title show from another year.",
           "A yearly part (年番2, 年番3 …) of a show TMDB lists as one long season numbered on across years (牧神记 年番2 is 第53-104集 of TMDB S1, 115 episodes from 2024) is that show, not a show TMDB lacks: when titles, credits and story confirm the same work, submit the series ID with `season` and `episodeStart` set to the TMDB episode the part starts at (53), found from its aliases (第53-104集), the earlier parts' episode counts or web search. Code checks that TMDB's episode episodeStart of that season first aired in the part's year. Do not call `mark_not_found` because the TMDB season's year or episode count differs from the part's. A spin-off with its own title (牧神记之延康变法) is still another work.",
         ].join("\n"),
       },
@@ -3394,16 +3484,33 @@ async function runTmdbAgentFallback(
         // The merge places the target's season by these rules; a season they don't reach is a guess.
         // An entry of unknown episode count places by its title's season only on a series another
         // media already holds (#394): the merge into that media checks it again.
-        const placement = lookup.placeEntrySeason(
+        const confirmedSeries = await lookup.isConfirmedParent(candidate);
+        // The entry's premiere on the series decides first, as in the merge (ADR 0009, #463): a
+        // refusal (its title names another season, or Douban files that season elsewhere) is final.
+        const byPremiere = await lookup.placeEntryByPremiere(
           candidate,
-          await lookup.isConfirmedParent(candidate),
+          confirmedSeries,
+          budget.signal,
         );
+        if (budget.expired())
+          return { ok: false, error: "TIME_UP", message: "Session budget expired." };
+        if (byPremiere && "refused" in byPremiere) {
+          return {
+            ok: false,
+            error: "SEASON_NOT_PLACEABLE",
+            message: `The target's premiere date places it on TMDB season ${String(byPremiere.refused.details.season)}, but ${byPremiere.refused.reason === "premiere_imdb_conflict" ? "Douban files that season's first episode under another subject" : "its title names another season"}. If no season fits, call \`mark_not_found\`.`,
+            reason: byPremiere.refused.reason,
+          };
+        }
+        const placement = byPremiere
+          ? byPremiere.placement
+          : lookup.placeEntrySeason(candidate, confirmedSeries);
         if (placement === null || placement.season !== args.season) {
           return {
             ok: false,
             error: "SEASON_NOT_PLACEABLE",
             message:
-              "The target's single season does not match that TMDB season by air year and episode count (the same count, or parts of its episodes in the season its title names), nor, with its episode count still unknown (0), by the season its title names in the same air year on a series already in the library. If no season does, call `mark_not_found`.",
+              "The target's single season does not match that TMDB season by its premiere date (the date that season's episode 1 aired, on a series already in the library), by air year and episode count (the same count, or parts of its episodes in the season its title names), nor, with its episode count still unknown (0), by the season its title names in the same air year on a series already in the library. If no season does, call `mark_not_found`.",
           };
         }
         // Only a count match, or the season its title names on the parent's confirmed series

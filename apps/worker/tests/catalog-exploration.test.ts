@@ -2380,6 +2380,282 @@ describe("catalog-group exploration", () => {
     expect(await externalIds(testDb, mediaId)).toEqual([]);
   });
 
+  // #463: the exploration gate places a Douban entry by its premiere (ADR 0009), as the merge does.
+  // 「笑有新生2026」 (39121871, 0 集, from 2026-11-07) is tv:306845's S2 「2026」, whose E1 aired that
+  // day; 「创造营2020」 (34456006, 10 期, from 2020-05-02) is tv:102964's S3 「创造营2020」, 19 parts
+  // 「第1期（上）」… from that day. Neither count, year nor title places them by the older rules.
+  interface PremiereGateCase {
+    doubanId: string;
+    title: string;
+    year: number;
+    episodes: number;
+    pubdate: string[];
+    cast: string[];
+    /** TMDB's cast, when it differs from Douban's. */
+    tmdbCast?: string[];
+    tvId: number;
+    seriesName: string;
+    /** TMDB's seasons: number, name, air date, and each episode's name and air date. */
+    seasons: Array<{ season: number; name: string; episodes: Array<[string, string | null]> }>;
+    submitSeason: number;
+  }
+  const XIAOYOU: PremiereGateCase = {
+    doubanId: "39121871",
+    title: "笑有新生2026",
+    year: 2026,
+    episodes: 0,
+    pubdate: ["2026-11-07(中国大陆)"],
+    cast: ["叶童", "沈腾", "贾冰"],
+    tvId: 306845,
+    seriesName: "笑有新生",
+    seasons: [
+      {
+        season: 1,
+        name: "第 1 季",
+        episodes: Array.from({ length: 10 }, (_, i): [string, string | null] => [
+          `第${i + 1}期`,
+          new Date(Date.UTC(2025, 10, 29 + 7 * i)).toISOString().slice(0, 10),
+        ]),
+      },
+      {
+        season: 2,
+        name: "2026",
+        episodes: [
+          ["第1期：于洋放飞自我模仿猩猩", "2026-11-07"],
+          ["第2期", "2026-11-14"],
+          ["第3期", "2026-11-21"],
+        ],
+      },
+    ],
+    submitSeason: 2,
+  };
+  const CHUANG_PARTS = Array.from({ length: 9 }, (_, i) => i + 1).flatMap(
+    (n): Array<[string, string | null]> => [
+      [`第${n}期（上）`, new Date(Date.UTC(2020, 4, 2 + 7 * (n - 1))).toISOString().slice(0, 10)],
+      [`第${n}期（下）`, new Date(Date.UTC(2020, 4, 3 + 7 * (n - 1))).toISOString().slice(0, 10)],
+    ],
+  );
+  const CHUANG: PremiereGateCase = {
+    doubanId: "34456006",
+    title: "创造营2020",
+    year: 2020,
+    episodes: 10,
+    pubdate: ["2020-05-02(中国大陆)"],
+    cast: ["黄子韬", "鹿晗", "毛不易"],
+    tvId: 102964,
+    seriesName: "创造营2019",
+    seasons: [
+      {
+        season: 1,
+        name: "创造营2019",
+        episodes: Array.from({ length: 12 }, (_, i): [string, string | null] => [
+          `第${i + 1}期`,
+          new Date(Date.UTC(2019, 3, 6 + 7 * i)).toISOString().slice(0, 10),
+        ]),
+      },
+      {
+        season: 3,
+        name: "创造营2020",
+        episodes: [...CHUANG_PARTS, ["第10期：硬糖少女303成团之夜", "2020-07-04"]],
+      },
+    ],
+    submitSeason: 3,
+  };
+
+  async function setupPremiereGate(c: PremiereGateCase, options: { parent: boolean }) {
+    const toolReplies: unknown[] = [];
+    let systemPrompt = "";
+    const ctx = await setup({
+      baseline: "douban",
+      type: "tv",
+      title: c.title,
+      originalTitle: null,
+      year: c.year,
+      seasons: [{ season: 1, episodeCount: c.episodes, airYear: c.year }],
+      externalIds: [],
+      doubanAssociation: c.doubanId,
+      explorationAgent: { maxDurationMs: 10 * 60_000, clockMs: () => T0.getTime() },
+      extraHttpStub(request) {
+        const url = new URL(request.url);
+        if (url.hostname === "frodo.douban.com" && url.pathname.endsWith(`/subject/${c.doubanId}`))
+          return json(request.url, {
+            title: c.title,
+            year: String(c.year),
+            is_tv: true,
+            subtype: "tv",
+            episodes_count: c.episodes,
+            pubdate: c.pubdate,
+            actors: c.cast.map((name) => ({ name })),
+          });
+        if (request.namespace !== "tmdb") return null;
+        if (url.pathname.endsWith("/search/tv")) return json(request.url, { results: [] });
+        const episodeIds = new RegExp(`/tv/${c.tvId}/season/\\d+/episode/\\d+/external_ids$`);
+        if (episodeIds.test(url.pathname)) return json(request.url, { imdb_id: null });
+        const season = new RegExp(`/tv/${c.tvId}/season/(\\d+)$`).exec(url.pathname);
+        if (season) {
+          const listed = c.seasons.find((s) => s.season === Number(season[1]));
+          return json(request.url, {
+            episodes: (listed?.episodes ?? []).map(([name, airDate], i) => ({
+              episode_number: i + 1,
+              name,
+              air_date: airDate,
+            })),
+          });
+        }
+        if (url.pathname.endsWith(`/tv/${c.tvId}`))
+          return json(request.url, {
+            id: c.tvId,
+            name: c.seriesName,
+            original_name: c.seriesName,
+            first_air_date: c.seasons[0]!.episodes[0]![1],
+            seasons: c.seasons.map((s) => ({
+              season_number: s.season,
+              name: s.name,
+              episode_count: s.episodes.length,
+              air_date: s.episodes[0]![1],
+            })),
+            credits: { cast: (c.tmdbCast ?? c.cast).map((name) => ({ name })) },
+            external_ids: {},
+          });
+        return null;
+      },
+      invokeModel(request) {
+        const last = request.messages.at(-1);
+        if (last?.role === "tool") toolReplies.push(JSON.parse(last.content));
+        if (!systemPrompt) systemPrompt = String(request.messages[0]?.content);
+        return toolReplies.length === 0
+          ? callTool("submit_tmdb_id", { nativeId: `tv:${c.tvId}`, season: c.submitSeason })
+          : callTool("mark_not_found", { reason: "not placeable" });
+      },
+    });
+    if (!options.parent) return { ...ctx, toolReplies, parentId: null, prompt: () => systemPrompt };
+    const parent = await ctx.testDb.writeDb
+      .insertInto("media")
+      .values({
+        type: "tv",
+        baseline: "tmdb",
+        title: c.seriesName,
+        year: Number(c.seasons[0]!.episodes[0]![1]!.slice(0, 4)),
+        seasons: JSON.stringify(
+          c.seasons.map((s) => ({
+            season: s.season,
+            episodeCount: s.episodes.length,
+            airYear: Number(s.episodes[0]![1]!.slice(0, 4)),
+          })),
+        ),
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await ctx.testDb.writeDb
+      .insertInto("associations")
+      .values({
+        media_id: parent.id,
+        namespace: "tmdb",
+        native_id: `tv:${c.tvId}`,
+        status: "confirmed",
+        is_external_id: true,
+        source: "agent",
+      })
+      .execute();
+    const entry = await ctx.testDb.writeDb
+      .selectFrom("associations")
+      .select("id")
+      .where("media_id", "=", ctx.mediaId)
+      .where("namespace", "=", "douban")
+      .executeTakeFirstOrThrow();
+    await ctx.testDb.writeDb
+      .insertInto("segments")
+      .values({
+        association_id: entry.id,
+        season: 1,
+        episode_start: 1,
+        episode_end: c.episodes > 0 ? c.episodes : null,
+        target_episode_start: 1,
+        baseline: "douban",
+      })
+      .execute();
+    return { ...ctx, toolReplies, parentId: parent.id, prompt: () => systemPrompt };
+  }
+
+  test.each([
+    ["笑有新生2026", XIAOYOU],
+    ["创造营2020", CHUANG],
+  ])(
+    "%s passes the season gate by its premiere on the parent's series (#463)",
+    async (_title, c) => {
+      const { testDb, mediaId, runJobs, toolReplies, parentId, prompt } = await setupPremiereGate(
+        c,
+        { parent: true },
+      );
+      expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+      expect(prompt()).toContain("premiere date");
+      // The submission concluded the session: no refusal came back to the model.
+      expect(toolReplies).toEqual([]);
+      const row = await testDb.readDb
+        .selectFrom("media")
+        .select("merged_into_media_id")
+        .where("id", "=", mediaId)
+        .executeTakeFirstOrThrow();
+      expect(row.merged_into_media_id).toBe(parentId);
+      const segments = await testDb.readDb
+        .selectFrom("segments")
+        .innerJoin("associations", "associations.id", "segments.association_id")
+        .select(["segments.season", "segments.episode_start", "segments.baseline"])
+        .where("associations.namespace", "=", "douban")
+        .where("associations.native_id", "=", c.doubanId)
+        .execute();
+      expect(segments).toEqual([{ season: c.submitSeason, episode_start: 1, baseline: "tmdb" }]);
+    },
+  );
+
+  test("a premiere places nothing on a series no media holds (#463)", async () => {
+    const { testDb, mediaId, runJobs, toolReplies } = await setupPremiereGate(XIAOYOU, {
+      parent: false,
+    });
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({ ok: false, error: "SEASON_NOT_PLACEABLE" });
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+  });
+
+  test("a premiere on another season than the submitted one, or on none, is no placement (#463)", async () => {
+    // Submitted as S1: the premiere is S2's E1.
+    const other = await setupPremiereGate({ ...XIAOYOU, submitSeason: 1 }, { parent: true });
+    expect(await other.runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(other.toolReplies[0]).toMatchObject({ ok: false, error: "SEASON_NOT_PLACEABLE" });
+    // A premiere no episode 1 aired on, with no count or name to go by either.
+    const none = await setupPremiereGate(
+      { ...XIAOYOU, pubdate: ["2026-11-14(中国大陆)"] },
+      { parent: true },
+    );
+    expect(await none.runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(none.toolReplies[0]).toMatchObject({ ok: false, error: "SEASON_NOT_PLACEABLE" });
+  });
+
+  test("a same-title show premiering that day is still judged on identity (#463)", async () => {
+    // The premiere places the entry, but places nothing about whether it is this show.
+    const { testDb, mediaId, runJobs, toolReplies } = await setupPremiereGate(
+      { ...XIAOYOU, tmdbCast: ["另一位演员", "又一位演员"] },
+      { parent: true },
+    );
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({ ok: false, error: "IDENTITY_CHECK_FAILED" });
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+  });
+
+  test("a title naming another season than the premiere's is refused (#463)", async () => {
+    // The premiere is S2's E1, the title says 第三季.
+    const { runJobs, toolReplies } = await setupPremiereGate(
+      { ...XIAOYOU, title: "笑有新生 第三季" },
+      { parent: true },
+    );
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({
+      ok: false,
+      error: "SEASON_NOT_PLACEABLE",
+      reason: "premiere_title_season_conflict",
+    });
+  });
+
   // #435: TMDB names two same-year, same-count seasons 「第 5 季 夏篇」 and 「第 5 季 秋冬篇」
   // (tv:202396 「晚酌的流派」); Douban writes the second 「晚酌的流派5：秋・冬篇」. Only the season
   // number and subtitle together tell the two apart.
