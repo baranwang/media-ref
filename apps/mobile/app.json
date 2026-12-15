@@ -16,6 +16,10 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "org.mediaref.app",
+      "associatedDomains": [
+        "applinks:mediaref.org",
+        "applinks:www.mediaref.org"
+      ],
       "icon": "./assets/app.icon",
       "config": {
         "usesNonExemptEncryption": false

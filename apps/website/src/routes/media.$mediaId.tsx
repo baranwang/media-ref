@@ -55,6 +55,7 @@ import {
 } from "#/lib/format";
 import { LONG_SERIES_SEASONS } from "#/lib/mappers";
 import { mediaSeo } from "#/lib/media-seo";
+import { appBannerMeta } from "#/lib/site";
 import { mergedMediaRedirectTarget, parseMergedFromParam } from "#/lib/merged-media";
 import { associationRevisionsQuery, mediaDetailQuery } from "#/lib/queries";
 import type { CoverageSegment, PlatformVariantRow } from "#/lib/types";
@@ -111,6 +112,7 @@ export const Route = createFileRoute("/media/$mediaId")({
         { property: "og:description", content: seo.description },
         { property: "og:url", content: seo.url },
         { property: "og:type", content: seo.ogType },
+        appBannerMeta(seo.url),
         ...(seo.image
           ? [
               { property: "og:image", content: seo.image },

@@ -1,0 +1,15 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": ["T26HL649TA.org.mediaref.app"],
+        "components": [
+          { "/": "/", "comment": "Home: the app's Discover tab" },
+          { "/": "/media/*", "comment": "A media page" },
+          { "/": "/discover/*", "comment": "A catalog's trending list" },
+          { "/": "/wanted", "comment": "Titles waiting for contributions" }
+        ]
+      }
+    ]
+  }
+}
