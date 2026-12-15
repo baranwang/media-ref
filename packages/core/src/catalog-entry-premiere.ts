@@ -14,6 +14,7 @@ import { fetchDoubanCollection } from "./adapters/douban.ts";
 import { lookupDoubanSubjectByImdb } from "./discovery/candidates.ts";
 import { parseMediaSeasonsJson, type TmdbSeasonStructure } from "./duplicate-merge-policy.ts";
 import type { OutboundClient } from "./outbound.ts";
+import { isPlaceholderEpisode } from "./season-coverage.ts";
 import type { TmdbGateway } from "./tmdb.ts";
 
 /** Where a per-season entry starts on its series, as its premiere date places it. */
@@ -29,15 +30,26 @@ export interface CatalogEntryPremiere {
    * another subject than the entry: Douban files the season elsewhere, and nothing places.
    */
   imdbConflict?: string;
+  /**
+   * TMDB's episode count of that season without the placeholders it lists after a finished
+   * season's finale (#464): 「中国好声音2022」 is tv:108210's S11, 15 episodes on TMDB, the last two
+   * only 「第 14 集」「第 15 集」 with no air date, so 13. Set only when TMDB lists such placeholders.
+   */
+  seasonEpisodes?: number;
 }
 
-/** A TMDB series' regular seasons: each episode's number and air date. */
+/**
+ * A TMDB series' regular seasons: each episode's number, air date and, when fetched, its name
+ * (`title`: null when TMDB names none; absent when not fetched).
+ */
 export type SeriesEpisodeAirDates = ReadonlyMap<
   number,
-  readonly { episode: number; airDate: string | null }[]
+  readonly { episode: number; airDate: string | null; title?: string | null }[]
 >;
 
 const DAY_MS = 86_400_000;
+/** A season whose last dated episode aired this long ago has finished: nothing more is coming. */
+const FINISHED_SEASON_DAYS = 365;
 /** A premiere and an episode this far apart or closer are one airing, told in two time zones. */
 const PREMIERE_TOLERANCE_DAYS = 1;
 /** A series with more regular seasons than this is not read episode by episode. */
@@ -53,6 +65,7 @@ export const MAX_PREMIERE_SEASONS = 40;
 export function locateCatalogEntryPremiere(
   dates: readonly string[],
   episodes: SeriesEpisodeAirDates,
+  now: number = Date.now(),
 ): Omit<CatalogEntryPremiere, "imdbConflict"> | null {
   for (const date of dates) {
     const day = Date.parse(`${date}T00:00:00Z`);
@@ -69,14 +82,54 @@ export function locateCatalogEntryPremiere(
     if (hits.length === 0) continue;
     if (new Set(hits.map((h) => h.season)).size > 1) return null;
     const first = hits.reduce((a, b) => (b.episode < a.episode ? b : a));
+    const seasonEpisodes = seasonEpisodesWithoutPlaceholders(first.season, episodes, now);
     return {
       season: first.season,
       firstEpisode: first.episode,
       premiereDate: date,
       airDate: first.airDate,
+      ...(seasonEpisodes === null ? {} : { seasonEpisodes }),
     };
   }
   return null;
+}
+
+/**
+ * How many episodes season `season` of a series counts without the placeholders TMDB lists after
+ * its finale (#464), by #345's judgement (`isPlaceholderEpisode`): an episode with no air date and
+ * no name beyond its number (「第 14 集」, 「Episode 14」). Only for a season that has finished: its
+ * last dated episode aired at least a year before `now`, or a later regular season has aired since.
+ * The list must be the whole season, 1..count, its names fetched. Episodes TMDB names or dates are
+ * real ones, even undated (「中国好声音2022」's E12–13), and stay. Null when no placeholder ends the
+ * season, nothing dated precedes them, or the season may still be airing: its count then stands.
+ */
+function seasonEpisodesWithoutPlaceholders(
+  season: number,
+  episodes: SeriesEpisodeAirDates,
+  now: number,
+): number | null {
+  const list = (episodes.get(season) ?? []).toSorted((a, b) => a.episode - b.episode);
+  if (list.length === 0 || list.some((ep, i) => ep.episode !== i + 1)) return null;
+  // An episode whose name wasn't fetched may be a real one.
+  const placeholder = (ep: (typeof list)[number]) =>
+    ep.title !== undefined &&
+    isPlaceholderEpisode({ episode: ep.episode, title: ep.title, airDate: ep.airDate });
+  let end = list.length;
+  while (end > 0 && placeholder(list[end - 1]!)) end--;
+  if (end === list.length || end === 0) return null;
+  const dated = list.flatMap((ep) => (ep.airDate ? [Date.parse(`${ep.airDate}T00:00:00Z`)] : []));
+  const last = Math.max(...dated.filter((d) => !Number.isNaN(d)));
+  if (!Number.isFinite(last)) return null;
+  const finishedLongAgo = last <= now - FINISHED_SEASON_DAYS * DAY_MS;
+  const laterSeasonAired = [...episodes].some(
+    ([n, later]) =>
+      n > season &&
+      later.some((ep) => {
+        const aired = ep.airDate ? Date.parse(`${ep.airDate}T00:00:00Z`) : Number.NaN;
+        return aired > last && aired <= now;
+      }),
+  );
+  return finishedLongAgo || laterSeasonAired ? end : null;
 }
 
 export interface PremiereDeps {
@@ -86,7 +139,8 @@ export interface PremiereDeps {
 }
 
 /**
- * The episodes of a series' regular seasons (`tvId` is TMDB's number, without `tv:`), one request
+ * The episodes of a series' regular seasons (`tvId` is TMDB's number, without `tv:`), their names
+ * included for telling placeholders apart (#464), one request
  * per season. Null for a series with none, or more than `MAX_PREMIERE_SEASONS`. Throws when a
  * request fails.
  */
@@ -102,7 +156,7 @@ export async function fetchSeriesEpisodeAirDates(
   return new Map(
     regular.map((n, i) => [
       n,
-      (fetched[i] ?? []).map(({ episode, airDate }) => ({ episode, airDate })),
+      (fetched[i] ?? []).map(({ episode, airDate, title }) => ({ episode, airDate, title })),
     ]),
   );
 }
