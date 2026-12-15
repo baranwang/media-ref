@@ -3644,6 +3644,15 @@ describe("season coverage by air dates alone (#461)", () => {
     expect(qinghuanCoverage(nextDay)).toBeNull();
   });
 
+  test("a platform dating each broadcast the day before still lines up, lengths unknown", () => {
+    // iQIYI gives no lengths, so its finale's parts settle by date: a day early is within tolerance.
+    const dayBefore = finaleCollection(iqiyi, {
+      map: ([label, longTitle, seconds, date]) => [label!, longTitle!, seconds!, shifted(date, -1)],
+    });
+    expect(jixianCoverage(dayBefore)).toBeNull();
+    expect(jixianCoverage(dayBefore, { baseline: "tmdb" })).toBeNull();
+  });
+
   test("a collection stopping at the penultimate broadcast does not", () => {
     const iqiyiShort = finaleCollection(iqiyi, {
       map: (row) => (String(row[0]).startsWith("第12期") ? null : row),

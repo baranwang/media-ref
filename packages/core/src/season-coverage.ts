@@ -201,6 +201,11 @@ function partsSettled(
   );
 }
 
+/** The calendar day before `date` (YYYY-MM-DD). */
+function dayBefore(date: string): string {
+  return new Date(Date.parse(date.slice(0, 10)) - 86_400_000).toISOString().slice(0, 10);
+}
+
 /** The latest air date among a season's regular (not extra) episodes; null when none is dated. */
 function latestRegularAirDate(episodes: readonly SeasonEpisode[], season: number): string | null {
   return (
@@ -1007,7 +1012,9 @@ function matchesSeasonEpisodes(
     airDatesReachFinale(
       regular,
       featureEpisodes.filter((ep) => !isVarietyExtraEpisode(ep)),
-      (dates) => partsSettled(dates, catalog, catalogLatest),
+      // The matcher accepts a platform dating a broadcast a day early, so the finale may settle a day
+      // before the catalog's latest date (#465 review).
+      (dates) => partsSettled(dates, catalog, catalogLatest && dayBefore(catalogLatest)),
     );
   return {
     finale,
