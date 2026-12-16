@@ -916,51 +916,70 @@ function airDatesReachFinale(
     const total = group.reduce((sum, entry) => sum + entry.durationSeconds!, 0) / 60;
     return Math.abs(total - minutes) <= minutes * DATED_RUNTIME_SHARE;
   };
-  /** Whether each preview passed over has a broadcast of its own in the collection (see above). */
-  const previewsListed = (previewEpisodes: readonly SeasonEpisode[]) => {
-    const used = new Set<FeatureEpisode>();
-    for (const ep of previewEpisodes) {
-      const name = previewName(ep)!;
-      const part =
-        ep.title
-          ?.normalize("NFKC")
-          .trim()
-          .match(CATALOG_PART_PATTERN)?.[0]
-          .replace(/[\s（()）]/gu, "") ?? "";
-      const candidates = entries.flatMap((entry) => {
-        const entryPart = used.has(entry) ? null : previewPart(entry, name);
-        return entryPart === null ? [] : [{ entry, part: entryPart }];
-      });
-      const distance = (entry: FeatureEpisode) =>
-        ep.runtimeMinutes && entry.durationSeconds
-          ? Math.abs(entry.durationSeconds / 60 - ep.runtimeMinutes)
-          : Infinity;
-      const single = candidates
-        .filter((c) => {
-          const fits = runsFor(ep.runtimeMinutes, [c.entry]);
-          return fits !== false && (c.part === part || (c.part === "" && fits === true));
-        })
-        .toSorted(
-          (a, b) =>
-            Number(b.part === part) - Number(a.part === part) ||
-            distance(a.entry) - distance(b.entry),
-        )[0];
-      if (single) {
-        used.add(single.entry);
-        continue;
-      }
-      if (part !== "") return false;
+  /**
+   * The ways the preview `ep` may be listed, best first, among entries not yet `used`: one entry
+   * naming its part, or standing for a part it names none of by its length; or, for a preview the
+   * catalog does not split, the platform's parts covering it whole, lengths taken together.
+   */
+  const previewListings = (ep: SeasonEpisode) => {
+    const name = previewName(ep)!;
+    const part =
+      ep.title
+        ?.normalize("NFKC")
+        .trim()
+        .match(CATALOG_PART_PATTERN)?.[0]
+        .replace(/[\s（()）]/gu, "") ?? "";
+    const candidates = entries.flatMap((entry) => {
+      const entryPart = previewPart(entry, name);
+      return entryPart === null ? [] : [{ entry, part: entryPart }];
+    });
+    const distance = (entry: FeatureEpisode) =>
+      ep.runtimeMinutes && entry.durationSeconds
+        ? Math.abs(entry.durationSeconds / 60 - ep.runtimeMinutes)
+        : Infinity;
+    const singles = candidates
+      .filter((c) => {
+        const fits = runsFor(ep.runtimeMinutes, [c.entry]);
+        return fits !== false && (c.part === part || (c.part === "" && fits === true));
+      })
+      .toSorted(
+        (a, b) =>
+          Number(b.part === part) - Number(a.part === part) ||
+          distance(a.entry) - distance(b.entry),
+      )
+      .map((c) => [c.entry]);
+    return (used: ReadonlySet<FeatureEpisode>): FeatureEpisode[][] => {
+      const listings = singles.filter(([entry]) => !used.has(entry!));
+      if (part !== "") return listings;
       const split = new Map<string, FeatureEpisode>();
       for (const c of candidates)
-        if (c.part !== "" && !split.has(c.part)) split.set(c.part, c.entry);
+        if (c.part !== "" && !used.has(c.entry) && !split.has(c.part)) split.set(c.part, c.entry);
       if (
-        !coversCatalogPart(new Set(split.keys()), "", 0) ||
-        runsFor(ep.runtimeMinutes, [...split.values()]) === false
+        coversCatalogPart(new Set(split.keys()), "", 0) &&
+        runsFor(ep.runtimeMinutes, [...split.values()]) !== false
       )
-        return false;
-      for (const entry of split.values()) used.add(entry);
-    }
-    return true;
+        listings.push([...split.values()]);
+      return listings;
+    };
+  };
+  /**
+   * Whether each preview passed over has a broadcast of its own in the collection (see above),
+   * the entries chosen for all previews together: one fitting two previews goes to whichever
+   * leaves the other listed too, not to the one it runs closest to.
+   */
+  const previewsListed = (previewEpisodes: readonly SeasonEpisode[]) => {
+    const listings = previewEpisodes.map(previewListings);
+    const used = new Set<FeatureEpisode>();
+    const assign = (i: number): boolean => {
+      if (i === listings.length) return true;
+      for (const listing of listings[i]!(used)) {
+        for (const entry of listing) used.add(entry);
+        if (assign(i + 1)) return true;
+        for (const entry of listing) used.delete(entry);
+      }
+      return false;
+    };
+    return assign(0);
   };
   const passedOver: SeasonEpisode[] = [];
   for (const [i, { episodes, at }] of installments.entries()) {

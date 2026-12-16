@@ -4008,6 +4008,33 @@ describe("season coverage of 大神版 collections by grouped air dates and clos
     },
   );
 
+  test("previews named without a part are matched to the catalog's together, not each closest", () => {
+    // 65 minutes runs closest to the 60-minute （上）, but only 50 → 60 and 65 → 80 list both.
+    const episodes = s5.map((ep) =>
+      ep.episode === 1
+        ? { ...ep, runtimeMinutes: 60 }
+        : ep.episode === 2
+          ? { ...ep, runtimeMinutes: 80 }
+          : ep,
+    );
+    const lengths: Record<string, number> = {
+      大神版第1期超前聚会: 3000,
+      大神版第2期超前聚会: 3900,
+    };
+    const info = collection(5, (row) =>
+      typeof row[1] === "string" && row[1] in lengths
+        ? [row[0]!, row[1], lengths[row[1]]!, row[3]!]
+        : row,
+    );
+    const check = (catalogEpisodes: readonly SeasonEpisode[]) =>
+      wholeSeasonCoverage("109096", "密室大逃脱大神版", 5, 2023, catalogEpisodes, info, "douban");
+    expect(check(episodes)).toBeNull();
+    // The other way round, 65 minutes is too short for an 85-minute （下）: one is left unlisted.
+    expect(
+      check(episodes.map((ep) => (ep.episode === 2 ? { ...ep, runtimeMinutes: 85 } : ep))),
+    ).toBe("season_finale_unverified");
+  });
+
   test("a 收官宴 far from the catalog's finale date or runtime does not close S6", () => {
     for (const map of [
       (row: (string | number | null)[]) => [row[0]!, row[1]!, row[2]!, "2024-10-27"],
