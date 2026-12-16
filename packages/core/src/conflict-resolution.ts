@@ -932,6 +932,8 @@ function summarizeCatalogEvidence(catalog: CatalogEvidence): JsonObject {
     mediaType: catalog.mediaType,
     title: catalog.title,
     originalTitle: catalog.originalTitle ?? null,
+    // The gate matched titles by these too: a rerun of step 1 needs them (#471).
+    ...(catalog.aliases && catalog.aliases.length > 0 ? { aliases: [...catalog.aliases] } : {}),
     year: catalog.year,
     seasons: catalog.seasons,
     externalIds: catalog.externalIds,

@@ -2415,6 +2415,10 @@ export function createSeedEvidenceCheckJobHandler(
         mediaType: catalogEvidence.mediaType,
         title: catalogEvidence.title,
         originalTitle: catalogEvidence.originalTitle ?? null,
+        // The gate matched titles by these too: a rerun of step 1 needs them (#471).
+        ...(catalogEvidence.aliases && catalogEvidence.aliases.length > 0
+          ? { aliases: [...catalogEvidence.aliases] }
+          : {}),
         year: catalogEvidence.year,
         seasons: catalogEvidence.seasons,
         externalIds: catalogEvidence.externalIds,
