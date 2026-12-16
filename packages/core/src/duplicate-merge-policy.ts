@@ -423,7 +423,12 @@ export interface CatalogEntrySeasonPlacement {
    * `premiere_date` one to one, or `split_episodes`, `trailing_extra_episode`, `one_episode_fewer`
    * as those rules map them.
    */
-  premiere?: { date: string; airDate: string };
+  premiere?: {
+    date: string;
+    airDate: string;
+    /** The premiere came this many days before episode 1: a preview TMDB doesn't list (#475). */
+    leadInDays?: number;
+  };
 }
 
 /** Below this an episode count is too small for a multiple of it to say anything. */
@@ -1149,8 +1154,11 @@ export type PremierePlacementResult =
  * Where an entry goes by its premiere date (ADR 0009): the season of its TMDB series whose first
  * episode aired on that date. Only a premiere on episode 1 decides here: a start further in is left
  * to the rules that check what comes before it (a 年番's verified range, #241; an episode gap,
- * #312), and so is a premiere Douban dates before TMDB's (「新西游记 第六季」 premiered a week before
- * TMDB's S6, on S5 E5, and its title places it). The two counts then say how the entry's positions line up on that season: one to one
+ * #312), and so is a premiere Douban dates before TMDB's on another season's episode (「新西游记
+ * 第六季」 premiered a week before TMDB's S6, on S5 E5, and its title places it). A premiere on no
+ * episode, days before one season's episode 1, is that season's preview (`leadInDays`, #475): its
+ * count lines up by `leadInCountRule` alone, never one to one. Otherwise the two counts say how
+ * the entry's positions line up on that season: one to one
  * (`premiere_date`) when they agree, the entry's count is unknown, or TMDB lists fewer (still
  * airing); as `trailing_extra_episode` when TMDB counts one more, `split_episodes` when TMDB counts
  * its episodes in parts, `one_episode_fewer` when TMDB counts exactly one fewer. Any other count
@@ -1208,21 +1216,48 @@ export function placeCatalogEntryByPremiere(
   // TMDB may list placeholders after a finished season's finale (「第 14 集」, undated): the count
   // without them lines up the entry's episodes when the whole count doesn't (#464).
   const withoutPlaceholders = premiere.seasonEpisodes;
+  // An entry dated from a preview TMDB doesn't list has no positions known to match TMDB's: only
+  // `leadInCountRule`'s whole-season mapping, never a one-to-one one, lines it up.
+  const countRule = premiere.leadInDays === undefined ? premiereCountRule : leadInCountRule;
   const counted =
-    premiereCountRule(only.episodeCount, season.episodeCount) ??
+    countRule(only.episodeCount, season.episodeCount) ??
     (withoutPlaceholders !== undefined &&
     withoutPlaceholders > 0 &&
     withoutPlaceholders < season.episodeCount
-      ? premiereCountRule(only.episodeCount, withoutPlaceholders)
+      ? countRule(only.episodeCount, withoutPlaceholders)
       : null);
   if (!counted) return null;
   return {
     placement: {
       season: premiere.season,
       ...counted,
-      premiere: { date: premiere.premiereDate, airDate: premiere.airDate },
+      premiere: {
+        date: premiere.premiereDate,
+        airDate: premiere.airDate,
+        ...(premiere.leadInDays === undefined ? {} : { leadInDays: premiere.leadInDays }),
+      },
     },
   };
+}
+
+/**
+ * How an entry dated from a preview (`CatalogEntryPremiere.leadInDays`, #475) lines up on its
+ * season, in place of the usual counts: Douban counts the preview TMDB doesn't list, so none of
+ * the entry's positions is known to be TMDB's, and TMDB may list the rest in parts, some 期 not
+ * split. 「忙忙碌碌寻宝藏」's 14 期 are 超前企划, 第1–12期 and 收官篇; tv:259700's S1 lists 24: 第1期,
+ * 第2–12期 上/下, 收官篇. At least as many episodes as the rest of the entry and at most three parts
+ * of each: the whole entry is the whole season, non-linear (`split_episodes`), even when the two
+ * counts agree, since TMDB's E1 need not be the entry's preview. An entry of unknown count places
+ * nothing.
+ */
+function leadInCountRule(
+  entryCount: number,
+  seasonCount: number,
+): Pick<CatalogEntrySeasonPlacement, "rule" | "entryEpisodes"> | null {
+  const rest = entryCount - 1;
+  return rest >= MIN_SPLIT_ENTRY_EPISODES && seasonCount >= rest && seasonCount <= 3 * rest
+    ? { rule: "split_episodes", entryEpisodes: entryCount }
+    : null;
 }
 
 /**
@@ -1542,6 +1577,62 @@ export function titlesWithoutPlacedSeasonNumber(
   return titles.flatMap((raw) => {
     const suffix = titleSeasonSuffix(raw);
     return suffix && !suffix.explicit && suffix.season === season ? [suffix.base] : [];
+  });
+}
+
+const TITLE_BARE_YEAR_SUFFIX = /^(.*[^\d\s])\s*((?:19|20)\d{2})$/u;
+
+/** A title ending in a bare year, and the title without it: 「创造营2020」 → 「创造营」, 2020. */
+function titleBareYearSuffix(
+  title: string | null | undefined,
+): { base: string; year: number } | null {
+  const m = TITLE_BARE_YEAR_SUFFIX.exec(title?.trim() ?? "");
+  if (!m) return null;
+  const base = m[1]!.trim();
+  return normalizeTitleForComparison(base).length >= 2 ? { base, year: Number(m[2]) } : null;
+}
+
+/**
+ * The entry's titles without a bare year that is the air year of the season it was placed on
+ * (#472): Douban names a yearly season 「创造营2020」 (tv:102964's S3, 2020) or 「笑有新生2026」
+ * (tv:306845's S2, 2026), as it names a sequel 「花样男子2」. Any other year stays: 「银翼杀手2049」
+ * is a title.
+ */
+export function titlesWithoutPlacedSeasonYear(
+  titles: readonly (string | null | undefined)[],
+  airYear: number | null | undefined,
+): string[] {
+  if (airYear == null) return [];
+  return titles.flatMap((raw) => {
+    const suffix = titleBareYearSuffix(raw);
+    return suffix?.year === airYear ? [suffix.base] : [];
+  });
+}
+
+/**
+ * The titles of a target holding its TMDB series, confirmed, without a bare season number or year
+ * that names one of the series' regular seasons: such a media is named after one season, as the
+ * holder of tv:102964 is 「创造营2019」 (S2, 2019, #472) and the holder of tv:259700 is
+ * 「忙忙碌碌寻宝藏2」 (S2, #475). Only once the source is placed on the series: its own name then
+ * meets the series' name, not that season's.
+ */
+export function titlesWithoutHeldSeasonMarker(
+  titles: readonly (string | null | undefined)[],
+  heldSeasons: readonly SeasonSnapshot[] | null,
+): string[] {
+  const regular = heldSeasons?.filter((s) => s.season > 0) ?? [];
+  if (regular.length < 2) return [];
+  return titles.flatMap((raw) => {
+    const byYear = titleBareYearSuffix(raw);
+    if (byYear && regular.some((s) => s.airYear === byYear.year)) return [byYear.base];
+    const bySeason = titleSeasonSuffix(raw);
+    return bySeason &&
+      !bySeason.explicit &&
+      bySeason.season >= 2 &&
+      regular.some((s) => s.season === bySeason.season) &&
+      normalizeTitleForComparison(bySeason.base).length >= 2
+      ? [bySeason.base]
+      : [];
   });
 }
 
@@ -2903,11 +2994,17 @@ export async function verifyAutoMergeEligibilityInTx(
   }
 
   // Check snapshot title + year compatibility (including caller-supplied catalog/TMDB aliases).
+  const heldSeasons = heldTmdbSeasons(target.externalIds, input.targetTmdbSeasons);
   const extraTitlesSource = [
     ...(input.extraTitlesByMediaId?.get(source.id) ?? []),
     ...titlesWithoutPlacedSeasonNumber(
       [source.title, source.originalTitle],
       placement?.season ?? null,
+    ),
+    // 「创造营2020」 is 「创造营」 once placed on TMDB's S3, which aired in 2020 (#472).
+    ...titlesWithoutPlacedSeasonYear(
+      [source.title, source.originalTitle],
+      placement ? heldSeasons?.find((s) => s.season === placement!.season)?.airYear : null,
     ),
     // 「守护解放西·传承季」 is 「守护解放西」 once placed on TMDB's S8 「传承季」 (#433).
     ...titlesWithoutPlacedSeasonName(
@@ -2921,6 +3018,10 @@ export async function verifyAutoMergeEligibilityInTx(
   const extraTitlesTarget = [
     ...(input.extraTitlesByMediaId?.get(target.id) ?? []),
     ...titlesWithoutPlacedSeasonNumber([target.title, target.originalTitle], targetEntrySeason),
+    // 「创造营2019」 and 「忙忙碌碌寻宝藏2」 hold their whole series (#472, #475).
+    ...(placement
+      ? titlesWithoutHeldSeasonMarker([target.title, target.originalTitle], heldSeasons)
+      : []),
     ...titlesWithoutPlacedSeasonName(
       [target.title, target.originalTitle],
       targetEntrySeason,

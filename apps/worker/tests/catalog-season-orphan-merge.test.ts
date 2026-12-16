@@ -222,7 +222,8 @@ async function seed(db: Db, s: Sample) {
     await addDouban(parent.id, d.id, { ...d, baseline: d.baseline ?? "tmdb" });
   const orphanDouban = await addDouban(orphan.id, s.orphan.douban, {
     season: 1,
-    episodeEnd: s.orphan.episodes,
+    // An entry whose count Douban doesn't know yet (0 集) runs open-ended.
+    episodeEnd: s.orphan.episodes > 0 ? s.orphan.episodes : null,
     baseline: "douban",
   });
   return { parentId: parent.id, orphanId: orphan.id, orphanDouban };
@@ -3972,5 +3973,171 @@ describe("Douban per-season entries named by their subtitle, as TMDB names the s
     expect(await mergedInto(db, orphanId)).toBeNull();
     expect(await seasonsOf(db, parentId)).toEqual(parent.seasons);
     expect(await segmentsOf(db, orphanDouban)).toMatchObject([{ season: 1, baseline: "douban" }]);
+  });
+});
+
+// #472, #475: an orphan season's title names its season by a bare year, or its parent is named
+// after one season. Once the entry is placed on the parent's series, such a year or number is a
+// season marker, not part of the title.
+describe("Orphan seasons named by a year, or a parent named after a season (#472, #475)", () => {
+  const handles: TestDbHandle[] = [];
+  afterEach(async () => {
+    while (handles.length > 0) await handles.pop()?.cleanup();
+  });
+  const freshDb = async () => {
+    const testDb = await createTestDb();
+    handles.push(testDb);
+    return testDb.writeDb;
+  };
+
+  // 「创造营2020」 (Douban 34456006, 10 期, from 2020-05-02) is tv:102964's S3, 19 上/下 parts from
+  // that day; the parent holding tv:102964 is 「创造营2019」.
+  const CHUANG: Sample = {
+    name: "创造营2020",
+    parent: {
+      title: "创造营2019",
+      year: 2018,
+      tmdb: "tv:102964",
+      seasons: [
+        { season: 1, episodeCount: 10, airYear: 2018 },
+        { season: 2, episodeCount: 12, airYear: 2019 },
+        { season: 3, episodeCount: 19, airYear: 2020 },
+        { season: 4, episodeCount: 12, airYear: 2021 },
+      ],
+    },
+    parentDouban: [],
+    orphan: { title: "创造营2020", year: 2020, douban: "34456006", episodes: 10 },
+  };
+  // 「笑有新生2026」 (Douban 39121871, 0 集, from 2026-11-07) is tv:306845's S2 「2026」.
+  const XIAOYOU: Sample = {
+    name: "笑有新生2026",
+    parent: {
+      title: "笑有新生",
+      year: 2025,
+      tmdb: "tv:306845",
+      seasons: [
+        { season: 1, episodeCount: 10, airYear: 2025 },
+        { season: 2, episodeCount: 3, airYear: 2026 },
+      ],
+    },
+    parentDouban: [],
+    orphan: { title: "笑有新生2026", year: 2026, douban: "39121871", episodes: 0 },
+  };
+  // 「忙忙碌碌寻宝藏」 (Douban 36912943, 14 期: 超前企划 2024-07-24, 第1–12期, 收官篇) is tv:259700's
+  // S1: 第1期 2024-07-28, 第2–12期 上/下, 收官篇, 24 in all. The parent holding tv:259700 is
+  // 「忙忙碌碌寻宝藏2」.
+  const MANG: Sample = {
+    name: "忙忙碌碌寻宝藏",
+    parent: {
+      title: "忙忙碌碌寻宝藏2",
+      year: 2024,
+      tmdb: "tv:259700",
+      seasons: [
+        { season: 1, episodeCount: 24, airYear: 2024 },
+        { season: 2, episodeCount: 12, airYear: 2025 },
+      ],
+    },
+    parentDouban: [],
+    orphan: { title: "忙忙碌碌寻宝藏", year: 2024, douban: "36912943", episodes: 14 },
+  };
+  const premiere = (season: number, premiereDate: string, airDate = premiereDate) => ({
+    season,
+    firstEpisode: 1,
+    premiereDate,
+    airDate,
+  });
+  const merge = (
+    db: Db,
+    s: Sample,
+    ids: { parentId: string; orphanId: string },
+    entryPremiere?: ReturnType<typeof premiere> & { leadInDays?: number },
+  ) =>
+    verifyAndAutoMergeDuplicateMedia(db, {
+      mediaIdA: ids.orphanId,
+      mediaIdB: ids.parentId,
+      actorUserId: null,
+      reason: "test_472",
+      targetTmdbSeasons: {
+        nativeId: s.parent.tmdb,
+        seasons: s.parent.seasons,
+        ...(entryPremiere ? { entryPremieres: { [ids.orphanId]: entryPremiere } } : {}),
+      },
+    });
+
+  test.each([
+    [CHUANG, premiere(3, "2020-05-02"), 3],
+    [XIAOYOU, premiere(2, "2026-11-07"), 2],
+  ] as const)(
+    "%s merges onto the season whose air year its title ends in (#472)",
+    async (s, entryPremiere, season) => {
+      const db = await freshDb();
+      const ids = await seed(db, s);
+      expect(await merge(db, s, ids, entryPremiere)).toMatchObject({
+        merged: true,
+        sourceMediaId: ids.orphanId,
+        targetMediaId: ids.parentId,
+      });
+      expect(await segmentsOf(db, ids.orphanDouban)).toMatchObject([
+        { season, episode_start: 1, baseline: "tmdb" },
+      ]);
+    },
+  );
+
+  test("a trailing year that is not the placed season's air year stays in the title (#472)", async () => {
+    const db = await freshDb();
+    const s = { ...CHUANG, orphan: { ...CHUANG.orphan, title: "创造营2021" } };
+    const ids = await seed(db, s);
+    expect(await merge(db, s, ids, premiere(3, "2020-05-02"))).toMatchObject({
+      merged: false,
+      blockReason: "title_mismatch",
+    });
+    expect(await mergedInto(db, ids.orphanId)).toBeNull();
+  });
+
+  test("忙忙碌碌寻宝藏, dated from its preview, merges onto S1 of the parent named after S2 (#475)", async () => {
+    const db = await freshDb();
+    const ids = await seed(db, MANG);
+    expect(
+      await merge(db, MANG, ids, { ...premiere(1, "2024-07-24", "2024-07-28"), leadInDays: 4 }),
+    ).toMatchObject({ merged: true, sourceMediaId: ids.orphanId, targetMediaId: ids.parentId });
+    expect(await segmentsOf(db, ids.orphanDouban)).toEqual([
+      {
+        season: 1,
+        episode_start: 1,
+        episode_end: null,
+        target_episode_start: 1,
+        baseline: "tmdb",
+        non_linear: true,
+        needs_review: false,
+      },
+    ]);
+  });
+
+  test("an entry no rule places keeps the parent's season number in its title (#475)", async () => {
+    const db = await freshDb();
+    const ids = await seed(db, MANG);
+    const result = await merge(db, MANG, ids);
+    expect(result).toMatchObject({ merged: false });
+    expect(await mergedInto(db, ids.orphanId)).toBeNull();
+  });
+
+  test("a same-name show of another year, or a title naming another season, is still refused (#475)", async () => {
+    // The title is the parent's without its 「2」, but the show aired in 2027, after both seasons.
+    const later = await freshDb();
+    const other = { ...MANG, orphan: { ...MANG.orphan, year: 2027, douban: "1000" } };
+    const laterIds = await seed(later, other);
+    expect(await merge(later, other, laterIds)).toMatchObject({ merged: false });
+    expect(await mergedInto(later, laterIds.orphanId)).toBeNull();
+    // Its preview leads into S1, its title says 第二季.
+    const named = await freshDb();
+    const second = { ...MANG, orphan: { ...MANG.orphan, title: "忙忙碌碌寻宝藏 第二季" } };
+    const namedIds = await seed(named, second);
+    expect(
+      await merge(named, second, namedIds, {
+        ...premiere(1, "2024-07-24", "2024-07-28"),
+        leadInDays: 4,
+      }),
+    ).toMatchObject({ merged: false, blockReason: "premiere_title_season_conflict" });
+    expect(await mergedInto(named, namedIds.orphanId)).toBeNull();
   });
 });

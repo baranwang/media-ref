@@ -427,6 +427,8 @@ export {
   titleSeasonNumber,
   titleSeasonSuffix,
   titlesWithoutPlacedSeasonNumber,
+  titlesWithoutPlacedSeasonYear,
+  titlesWithoutHeldSeasonMarker,
   titlesWithoutPlacedSeasonName,
   tmdbSeasonNamePlacement,
   tmdbSeasonStructure,

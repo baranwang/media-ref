@@ -9,6 +9,7 @@ import {
 import {
   placeCatalogEntryByPremiere,
   placeCatalogEntrySeasonWithTmdb,
+  rebaseCatalogEntrySegments,
   type TmdbSeasonStructure,
 } from "../src/duplicate-merge-policy.ts";
 import { createFakeOutboundClient } from "../src/outbound.ts";
@@ -627,6 +628,135 @@ describe("premieres the exploration gate relies on (#463)", () => {
         { season: 3, firstEpisode: 1, premiereDate: "2020-05-02", airDate: "2020-05-02" },
       ),
     ).toMatchObject({ placement: { season: 3, rule: "split_episodes", entryEpisodes: 10 } });
+  });
+});
+
+// #475: Douban dates 「忙忙碌碌寻宝藏」 (14 期) from its 超前企划 on 2024-07-24; tv:259700's S1 begins
+// with 第1期 on 2024-07-28 and lists 24: 第1期, 第2–12期 上/下, 收官篇.
+describe("a premiere days before a season's episode 1 is its preview (#475)", () => {
+  const weekly = (start: string, count: number, everyDays = 7) =>
+    Array.from({ length: count }, (_, i): [number, string] => [
+      i + 1,
+      new Date(Date.parse(`${start}T00:00:00Z`) + i * everyDays * 86_400_000)
+        .toISOString()
+        .slice(0, 10),
+    ]);
+  const MANG = airDates({ 1: weekly("2024-07-28", 24, 4), 2: weekly("2025-08-01", 12) });
+  const MANG_SEASONS: Season[] = [
+    { season: 1, episodeCount: 24, airYear: 2024 },
+    { season: 2, episodeCount: 12, airYear: 2025 },
+  ];
+
+  test("忙忙碌碌寻宝藏 is tv:259700's S1, its 14 期 the whole season", () => {
+    const located = locateCatalogEntryPremiere(["2024-07-24"], MANG);
+    expect(located).toEqual({
+      season: 1,
+      firstEpisode: 1,
+      premiereDate: "2024-07-24",
+      airDate: "2024-07-28",
+      leadInDays: 4,
+    });
+    expect(
+      placeCatalogEntryByPremiere(entry("忙忙碌碌寻宝藏", 14, 2024), MANG_SEASONS, located!),
+    ).toEqual({
+      placement: {
+        season: 1,
+        rule: "split_episodes",
+        entryEpisodes: 14,
+        premiere: { date: "2024-07-24", airDate: "2024-07-28", leadInDays: 4 },
+      },
+    });
+  });
+
+  test("more than a week before, within another season's run, or before two seasons: nothing", () => {
+    expect(locateCatalogEntryPremiere(["2024-07-20"], MANG)).toBeNull();
+    // Between two episodes of S1, five days before a S2 that follows straight on.
+    const backToBack = airDates({ 1: weekly("2024-07-03", 4), 2: weekly("2024-07-25", 4) });
+    expect(locateCatalogEntryPremiere(["2024-07-20"], backToBack)).toBeNull();
+    const twoSeasons = airDates({ 1: weekly("2024-07-28", 4), 2: weekly("2024-07-30", 4) });
+    expect(locateCatalogEntryPremiere(["2024-07-24"], twoSeasons)).toBeNull();
+    // A date on an episode decides as before: no preview is looked for.
+    expect(locateCatalogEntryPremiere(["2024-07-28"], MANG)).not.toHaveProperty("leadInDays");
+  });
+
+  test("a preview still refuses a title naming another season, and a count it can't explain", () => {
+    const located = locateCatalogEntryPremiere(["2024-07-24"], MANG)!;
+    expect(
+      placeCatalogEntryByPremiere(entry("忙忙碌碌寻宝藏 第二季", 14, 2024), MANG_SEASONS, located),
+    ).toMatchObject({ refused: { reason: "premiere_title_season_conflict" } });
+    // 60 episodes are more than three parts of each of the entry's other 13.
+    expect(
+      placeCatalogEntryByPremiere(
+        entry("忙忙碌碌寻宝藏", 14, 2024),
+        [{ season: 1, episodeCount: 60, airYear: 2024 }],
+        located,
+      ),
+    ).toBeNull();
+    // Without the preview, 14 期 on 24 episodes line up by no rule.
+    expect(
+      placeCatalogEntryByPremiere(entry("忙忙碌碌寻宝藏", 14, 2024), MANG_SEASONS, {
+        ...located,
+        leadInDays: undefined,
+      }),
+    ).toBeNull();
+  });
+
+  test("a preview never lines up one to one: equal counts map the whole season, non-linear", () => {
+    const located = locateCatalogEntryPremiere(["2024-07-24"], MANG)!;
+    const seasons: Season[] = [{ season: 1, episodeCount: 14, airYear: 2024 }];
+    const placed = placeCatalogEntryByPremiere(entry("忙忙碌碌寻宝藏", 14, 2024), seasons, located);
+    expect(placed).toEqual({
+      placement: {
+        season: 1,
+        rule: "split_episodes",
+        entryEpisodes: 14,
+        premiere: { date: "2024-07-24", airDate: "2024-07-28", leadInDays: 4 },
+      },
+    });
+    if (!placed || "refused" in placed) throw new Error("expected a placement");
+    // TMDB's E1 is not the entry's preview: the entry's E1–14 become the whole season, non-linear.
+    const segment = {
+      season: 1,
+      baseline: "douban" as const,
+      episodeStart: 1,
+      episodeEnd: 14,
+      targetEpisodeStart: 1,
+    };
+    expect(rebaseCatalogEntrySegments([segment], "douban", placed.placement, "tmdb")).toEqual([
+      {
+        season: 1,
+        baseline: "tmdb",
+        episodeStart: 1,
+        episodeEnd: null,
+        targetEpisodeStart: 1,
+        nonLinear: true,
+      },
+    ]);
+    // One fewer (TMDB leaves the preview out) and one more are whole-season too, never linear.
+    for (const episodeCount of [13, 15]) {
+      expect(
+        placeCatalogEntryByPremiere(
+          entry("忙忙碌碌寻宝藏", 14, 2024),
+          [{ season: 1, episodeCount, airYear: 2024 }],
+          located,
+        ),
+      ).toMatchObject({ placement: { rule: "split_episodes", entryEpisodes: 14 } });
+    }
+  });
+
+  test("a preview on an entry of unknown or too few episodes places nothing", () => {
+    const located = locateCatalogEntryPremiere(["2024-07-24"], MANG)!;
+    expect(
+      placeCatalogEntryByPremiere(entry("忙忙碌碌寻宝藏", 0, 2024), MANG_SEASONS, located),
+    ).toBeNull();
+    // 12 episodes on TMDB are fewer than the entry's 13 regular ones: no whole-season mapping.
+    expect(
+      placeCatalogEntryByPremiere(
+        entry("忙忙碌碌寻宝藏", 14, 2024),
+        [{ season: 1, episodeCount: 12, airYear: 2024 }],
+        located,
+      ),
+    ).toBeNull();
   });
 });
 
