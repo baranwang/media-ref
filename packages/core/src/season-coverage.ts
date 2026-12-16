@@ -1030,12 +1030,20 @@ function airDatesReachFinale(
         split.set(c.part, alternatives);
       }
       if (!coversCatalogPart(new Set(split.keys()), "", 0)) return listings;
+      // The budget bounds generation itself, so many parts cannot build a huge product first.
       let combinations: FeatureEpisode[][] = [[]];
-      for (const alternatives of split.values())
-        combinations = combinations.flatMap((chosen) =>
-          alternatives.map((entry) => [...chosen, entry]),
-        );
-      for (const combination of combinations.slice(0, PREVIEW_PART_COMBINATIONS))
+      for (const alternatives of split.values()) {
+        const next: FeatureEpisode[][] = [];
+        for (const chosen of combinations) {
+          for (const entry of alternatives) {
+            if (next.length >= PREVIEW_PART_COMBINATIONS) break;
+            next.push([...chosen, entry]);
+          }
+          if (next.length >= PREVIEW_PART_COMBINATIONS) break;
+        }
+        combinations = next;
+      }
+      for (const combination of combinations)
         if (runsFor(ep.runtimeMinutes, combination) !== false) listings.push(combination);
       return listings;
     };
