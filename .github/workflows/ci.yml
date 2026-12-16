@@ -12,7 +12,8 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:19-alpine
+        # Docker Hub refuses anonymous pulls from runners at times (429 / auth errors); ECR Public mirrors the official image.
+        image: public.ecr.aws/docker/library/postgres:19-alpine
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
