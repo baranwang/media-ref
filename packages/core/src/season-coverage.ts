@@ -120,11 +120,38 @@ export function seasonCoverageScopes(
   return scopes;
 }
 
-/** A label without the collection title it opens with, NFKC-normalized. */
+/**
+ * The version a label opens with, before a colon, 第N期 or 收官: Mango TV's 「大神版：学园魅影（下）」,
+ * 「大神版第1期：…」, 「大神版收官宴：…」 and 「Plus版：…」 (#469); null when it names none.
+ */
+function versionPrefix(label: string): string | null {
+  return label.match(/^([^\s:：第]{1,6}?版)\s*(?=[:：]|第\s*\d|收官)/u)?.[1] ?? null;
+}
+
+/**
+ * Whether the collection's title names `version`: 「密室大逃脱6 大神版」 lists its broadcasts as
+ * 「大神版：…」, so that prefix says nothing about the episode, while its 「Plus版：…」 is another cut.
+ */
+function ownVersion(version: string, collectionTitle: string): boolean {
+  return collectionTitle.normalize("NFKC").includes(version);
+}
+
+/**
+ * A label without the collection title it opens with, NFKC-normalized, nor a version prefix the
+ * collection's title names (「大神版：」 in 「密室大逃脱6 大神版」; #469). A version the title does not
+ * name (「会员版：」, 「Plus版：」) stays: it is another cut, not the broadcast.
+ */
 function withoutCollectionTitle(label: string, collectionTitle: string): string {
-  const text = label.normalize("NFKC").trim();
+  let text = label.normalize("NFKC").trim();
   const title = collectionTitle.normalize("NFKC").trim();
-  return text.startsWith(title) ? text.slice(title.length).trim() : text;
+  if (title && text.startsWith(title)) text = text.slice(title.length).trim();
+  const version = versionPrefix(text);
+  return version && ownVersion(version, title)
+    ? text
+        .slice(version.length)
+        .replace(/^\s*[:：]\s*/u, "")
+        .trim()
+    : text;
 }
 
 /**
@@ -524,12 +551,24 @@ function closingRunsRemainingStories(
  * its first. A catalog naming no story in the platform's script proves nothing here; nor does a
  * collection one entry short, of single stories, or whose last entry names a story from before
  * its own.
+ *
+ * Counts and lengths stand in for the names only where `countsSuffice` (the season finished a year
+ * or more before the check and the collection's title names it) and the platform names no story the
+ * catalog's names can anchor (#470): Q版猫和老鼠 S2's entries are 「第NN话」 on Tencent, untitled on
+ * Bilibili, and iQIYI's names translate the shorts otherwise (「杰瑞·胡德和他的快乐团伙」 for TMDB's
+ * 「杰瑞汉和他的欢乐鼠辈们」). The catalog must then hold exactly k stories an entry and name most of them,
+ * the platform's names, if any, in the catalog's script, none naming a story outside its own entry's
+ * first (or, on the last, before its own): a platform naming its stories only in another script,
+ * as Youku's Chinese 加菲猫 against an English-only catalog, could not be checked, so it still proves
+ * nothing (#449).
  */
 function storiesPerEntryFinale(
   regular: readonly SeasonEpisode[],
   entries: readonly FeatureEpisode[],
   storyNames: (entry: FeatureEpisode) => readonly string[],
   positions: (name: string) => readonly number[],
+  catalogNames: readonly (string | null)[],
+  countsSuffice: boolean,
 ): boolean {
   const n = entries.length;
   const count = regular.length;
@@ -573,7 +612,31 @@ function storiesPerEntryFinale(
       else return false;
     }
   }
-  return closingNamed && alignedEarlier > 0;
+  if (closingNamed && alignedEarlier > 0) return true;
+  // Counts and lengths alone (#470): exactly k stories an entry, most catalog stories named (a name
+  // under four characters, 「怯场」, reads as none), and no platform name in a script the catalog's
+  // names could not have anchored.
+  const named = catalogNames.filter((name): name is string => name !== null);
+  return (
+    countsSuffice &&
+    count === k * n &&
+    named.length * 2 > count &&
+    !storiesUnnamedForPlatform(named, ordered.map(storyNames))
+  );
+}
+
+/** A season whose last dated broadcast is this old has finished: nothing more is coming. */
+const FINISHED_SEASON_DAYS = 365;
+
+/** Whether the season's finale aired at least FINISHED_SEASON_DAYS before the check. */
+function finishedLongAgo(finale: SeasonEpisode | undefined, catalog: CatalogEvidence): boolean {
+  const checkedAt = catalog.checkedAt ? Date.parse(catalog.checkedAt) : NaN;
+  const aired = finale?.airDate ? Date.parse(finale.airDate.slice(0, 10)) : NaN;
+  return (
+    !Number.isNaN(checkedAt) &&
+    !Number.isNaN(aired) &&
+    aired <= checkedAt - FINISHED_SEASON_DAYS * 86_400_000
+  );
 }
 
 /** A platform entry one catalog episode long runs this many times its runtime. */
@@ -673,40 +736,156 @@ const DATED_EPISODE_GAP_DAYS = 2 * DATED_BROADCAST_DAYS + 1;
 const DATED_RUNTIME_SHARE = 0.2;
 
 /**
+ * The least share of a same-day installment's summed runtime each of its catalog parts must run
+ * for entries matching its parts neither by label nor one to one to stand for it: above
+ * DATED_RUNTIME_SHARE with a margin, so the window never hides a missing part (an 80- and a
+ * 15-minute half do not qualify; #469).
+ */
+const GROUPED_PART_MIN_SHARE = 0.3;
+
+/**
+ * A catalog installment opening the season as a preview, 「超前聚会（上）」 or 「先导…」, by its leading
+ * name, two characters or more after 超前 / 先导 so that no 「超前彩蛋」 bears it: platforms list it as
+ * an extra (Mango TV's 「超前聚会：…」), often a week ahead (#469).
+ */
+const PREVIEW_INSTALLMENT_PATTERN = /^((?:超前|先导)[^\s（(:：]{2,})/u;
+
+/**
+ * A preview entry's part right after the preview's name: 「超前聚会上：…」, 「超前聚会（下）」. A part
+ * written bare must end there, so 「超前聚会上演…」 names none.
+ */
+const PREVIEW_PART_PATTERN =
+  /^\s*(?:([上中下])(?=$|[\s:：（(])|[（(]\s*([上中下一二三四五六七八九十])\s*[)）])/u;
+
+/** The most entries tried for each part of a preview split on the platform, and combinations of them. */
+const PREVIEW_PART_ALTERNATIVES = 4;
+const PREVIEW_PART_COMBINATIONS = 64;
+
+/** A clip cut from a preview rather than its broadcast: 「超前聚会彩蛋：片段」 (#469). */
+const PREVIEW_CLIP_PATTERN = /彩蛋|片段|花絮|预告|看点|纯享|加更|精编|直拍|幕后|集锦|cut|clip/iu;
+
+/** A catalog title's part marker, （上） … （下） or （一） …, at its end: 「绝叫山庄Ⅰ（上）」. */
+const CATALOG_PART_PATTERN = /\s*[（(]\s*[上中下一二三四五六七八九十]\s*[)）]\s*$/u;
+
+/**
+ * A part marker anywhere a platform label conventionally writes one: bracketed, 「（上）」 「(二)」
+ * 「【下】」; or a bare 上 / 中 / 下 right before a colon or at the label's end, 「大神版上：…」.
+ */
+const LABEL_PART_PATTERN =
+  /[（(【[]\s*([上中下一二三四五六七八九十])\s*[)）】\]]|([上中下])\s*(?=[:：]|$)/gu;
+
+/**
+ * The part a platform entry's labels name ("" for none) for a same-day installment's parts (Codex
+ * on #469): 「第N期上」, and parts named without an installment number, 「大神版：重播故事（上）」,
+ * so an entry naming its part is never matched by length alone. Labels naming different parts
+ * give a part no catalog lists ("?"), so an ambiguous entry counts as labelled and matches none.
+ */
+function entryPartMarker(entry: FeatureEpisode): string {
+  const parts = new Set<string>();
+  for (const label of [entry.title, entry.longTitle]) {
+    const text = label?.normalize("NFKC").trim() ?? "";
+    if (!text) continue;
+    const numbered = broadcastInstallment(text)?.part;
+    if (numbered) {
+      parts.add(numbered);
+      continue;
+    }
+    for (const match of text.matchAll(LABEL_PART_PATTERN)) parts.add((match[1] ?? match[2])!);
+  }
+  if (parts.size > 1) return "?";
+  return parts.size ? [...parts][0]! : "";
+}
+
+/**
+ * The installment a catalog title names as one of its parts: 「绝叫山庄Ⅰ」 for 「绝叫山庄Ⅰ（上）」;
+ * null for a title naming no part. Only parts of one installment aired the same day are one
+ * broadcast (#469): distinct shorts sharing a date (加菲猫 S3) are not.
+ */
+function installmentPartStem(title: string | null | undefined): string | null {
+  const text = title?.normalize("NFKC").trim() ?? "";
+  const stem = text.replace(CATALOG_PART_PATTERN, "");
+  return stem && stem !== text ? stem : null;
+}
+
+/** Whether an entry is labelled with a version its collection's title does not name (「Plus版：」). */
+function otherVersionCut(entry: FeatureEpisode, collectionTitle: string): boolean {
+  return [entry.title, entry.longTitle].some((label) => {
+    const version = label ? versionPrefix(label.normalize("NFKC").trim()) : null;
+    return version !== null && !ownVersion(version, collectionTitle);
+  });
+}
+
+/**
  * Whether a collection that names neither the catalog's stories nor its installments holds every
  * catalog episode by air date, the finale included (#461): TMDB names 极限挑战 S2's episodes by
  * theme (「欢乐颂」) where iQIYI labels 「第12期(一)」…「第12期(三)」, and names 青春环游记 S5's
  * 「第12期：…」 where Youku gives editorial titles alone; each episode airs the same day on both.
  *
- * Every catalog episode must be dated, at least DATED_EPISODE_GAP_DAYS after the one before, and
- * one day within DATED_BROADCAST_DAYS of it must hold the platform's broadcast of it: its entries
- * (extras such as 精编版 left out, the parts (一)(二)(三) of a split installment taken together)
- * running the episode's runtime to within DATED_RUNTIME_SHARE where the catalog lists it and every
- * entry its length. Where a length is missing, they must instead all be labelled one installment
- * and cover it whole (unsplit, or numbered parts unbroken from (一) to at least (二), or 上 and 下),
- * and the finale's parts must have settled (`partsSettled`): an unlabelled entry of unknown length
- * may be a 会员版 or a clip, so it never stands for a broadcast. A day labelled with an installment
- * must be the one the catalog episode names, or its episode number where it names none: a
- * collection opening a week early, its 第2期 on the catalog's first date, is another numbering. A collection missing the finale's day, a season dated weeks or
- * a year apart, or a finale day holding only extras or short cuts does not reach the finale.
+ * Catalog episodes aired the same day as parts of one installment are one broadcast (#469): TMDB
+ * lists 密室大逃脱大神版 S8's 「绝叫山庄Ⅰ（上）」 and 「（下）」 on one date, Mango TV airs them as that
+ * day's two entries; distinct episodes sharing a date are not placed by dates. Every catalog
+ * episode must be dated, each installment at least DATED_EPISODE_GAP_DAYS after the one before,
+ * and one day within DATED_BROADCAST_DAYS of it must hold the platform's broadcast of it: its
+ * entries (extras such as 精编版 and cuts of a version the collection's title does not name, such as
+ * 「Plus版：」 in 「密室大逃脱5 大神版」, left out; the parts (一)(二)(三) of a split installment taken
+ * together) running the installment's runtime to within DATED_RUNTIME_SHARE where the catalog lists
+ * it and every entry its length, a same-day installment's catalog parts each accounted for by
+ * label (where any entry names a part, by labels alone), else by length one to one or by halves
+ * too even for the window to hide one. Where a length is missing, a single catalog episode's
+ * entries must instead all be labelled one installment and cover it whole (unsplit, or numbered parts unbroken
+ * from (一) to at least (二), or 上 and 下), and the finale's parts must have settled
+ * (`partsSettled`): an unlabelled entry of unknown length may be a 会员版 or a clip, so it never
+ * stands for a broadcast; a same-day installment of unknown length is never placed. A day labelled
+ * with an installment must be the one the catalog episode names, or its episode number where it
+ * names none (a same-day installment, the number all its episodes name): a collection opening a
+ * week early, its 第2期 on the catalog's first date, is another numbering.
+ *
+ * The installments opening the season as previews (PREVIEW_INSTALLMENT_PATTERN) may go undated:
+ * Mango TV lists 「超前聚会」 as an extra (密室大逃脱大神版 S5, S8), at times a week before TMDB's date
+ * (S6). Each must still be in the collection, an entry labelled with its name dated no later than
+ * the first installment after the previews, and every installment after them must line up by date.
+ * Every catalog episode passed over so needs an entry of its own, no clip of it (「超前聚会彩蛋：…」)
+ * or cut of another version, running its runtime to within DATED_RUNTIME_SHARE where both lengths
+ * are known: an entry naming a part must name the catalog episode's (「超前聚会上：…」 for
+ * 「超前聚会（上）」), one naming none stands for a catalog part only by its length, and an unsplit
+ * catalog preview may be the platform's parts covering it whole, their lengths taken together.
+ * A collection missing the finale's day, a season dated weeks or a year apart, or a finale day
+ * holding only extras or short cuts does not reach the finale.
  */
 function airDatesReachFinale(
   regular: readonly SeasonEpisode[],
   entries: readonly FeatureEpisode[],
+  collectionTitle: string,
   finaleSettled: (dates: readonly (string | null | undefined)[]) => boolean,
 ): boolean {
   if (regular.length < 2) return false;
   const dayMs = 86_400_000;
-  const dates = regular.map((ep) => (ep.airDate ? Date.parse(ep.airDate.slice(0, 10)) : NaN));
+  const dayOf = (date: string | null | undefined) => (date ? Date.parse(date.slice(0, 10)) : NaN);
+  const installments: { episodes: SeasonEpisode[]; at: number }[] = [];
+  for (const ep of regular) {
+    const at = dayOf(ep.airDate);
+    if (Number.isNaN(at)) return false;
+    const previous = installments.at(-1);
+    const stem = installmentPartStem(ep.title);
+    if (
+      previous?.at === at &&
+      stem !== null &&
+      previous.episodes.every((other) => installmentPartStem(other.title) === stem)
+    )
+      previous.episodes.push(ep);
+    else installments.push({ episodes: [ep], at });
+  }
   if (
-    dates.some(
-      (at, i) => Number.isNaN(at) || (i > 0 && at - dates[i - 1]! < DATED_EPISODE_GAP_DAYS * dayMs),
+    installments.length < 2 ||
+    installments.some(
+      (inst, i) => i > 0 && inst.at - installments[i - 1]!.at < DATED_EPISODE_GAP_DAYS * dayMs,
     )
   )
     return false;
   const byDay = new Map<number, FeatureEpisode[]>();
   for (const entry of entries) {
-    const at = entry.airDate ? Date.parse(entry.airDate.slice(0, 10)) : NaN;
+    if (isVarietyExtraEpisode(entry) || otherVersionCut(entry, collectionTitle)) continue;
+    const at = dayOf(entry.airDate);
     if (!Number.isNaN(at)) byDay.set(at, [...(byDay.get(at) ?? []), entry]);
   }
   /** The installment an entry's labels name; undefined when its labels name different ones. */
@@ -718,36 +897,221 @@ function airDatesReachFinale(
     const keys = new Set(named.map(({ number, part }) => `${number}:${part}`));
     return keys.size > 1 ? undefined : (named[0] ?? null);
   };
+  /**
+   * Whether a day's entries, already running a same-day installment's summed runtime, hold each of
+   * its catalog parts (Codex on #469): 80- and 15-minute halves sum to 95, which a lone 80-minute
+   * 上 meets within DATED_RUNTIME_SHARE. Where any entry names a part (`entryPartMarker`, with or
+   * without 第N期), labels alone decide: the entries must be labelled with exactly the catalog's
+   * parts, one each, so two 80-minute 「第N期上」 or 「大神版：重播故事（上）」 never stand for 80- and
+   * 70-minute 上 and 下 by length. Where none names a part, the
+   * entries must be as many as the parts and pair off with them
+   * one to one, each within DATED_RUNTIME_SHARE of its part's runtime; or, for entries matching
+   * the parts neither way (one broadcast of the whole), when no part runs under
+   * GROUPED_PART_MIN_SHARE of the installment, so a missing part would fall outside the window.
+   */
+  const partsAccountedFor = (
+    episodes: readonly SeasonEpisode[],
+    day: readonly FeatureEpisode[],
+    runtime: number,
+  ) => {
+    const catalogParts = episodes.map(
+      (ep) =>
+        ep.title
+          ?.normalize("NFKC")
+          .trim()
+          .match(CATALOG_PART_PATTERN)?.[0]
+          .replace(/[\s（()）]/gu, "") ?? "",
+    );
+    const entryParts = day.map(entryPartMarker);
+    if (entryParts.some((part) => part !== ""))
+      return (
+        entryParts.every((part) => part !== "") &&
+        new Set(entryParts).size === entryParts.length &&
+        entryParts.length === catalogParts.length &&
+        catalogParts.every((part) => entryParts.includes(part))
+      );
+    if (day.length === episodes.length) {
+      const fits = (ep: SeasonEpisode, entry: FeatureEpisode) =>
+        Math.abs(entry.durationSeconds! / 60 - ep.runtimeMinutes!) <=
+        ep.runtimeMinutes! * DATED_RUNTIME_SHARE;
+      const used = new Set<FeatureEpisode>();
+      const pair = (i: number): boolean => {
+        if (i === episodes.length) return true;
+        for (const entry of day) {
+          if (used.has(entry) || !fits(episodes[i]!, entry)) continue;
+          used.add(entry);
+          if (pair(i + 1)) return true;
+          used.delete(entry);
+        }
+        return false;
+      };
+      if (pair(0)) return true;
+    }
+    return episodes.every((ep) => ep.runtimeMinutes! >= runtime * GROUPED_PART_MIN_SHARE);
+  };
   /** The installment number a day's entries are labelled with (null for none); false when no broadcast. */
-  const broadcastOn = (ep: SeasonEpisode, day: readonly FeatureEpisode[], finale: boolean) => {
+  const broadcastOn = (
+    episodes: readonly SeasonEpisode[],
+    day: readonly FeatureEpisode[],
+    finale: boolean,
+  ) => {
     const installments = day.map(labelled);
     if (installments.includes(undefined)) return false;
     const numbers = new Set(installments.flatMap((i) => (i ? [i.number] : [])));
     if (numbers.size > 1) return false;
     const number = numbers.size ? [...numbers][0]! : null;
-    if (ep.runtimeMinutes && day.every((entry) => entry.durationSeconds)) {
+    const runtime = episodes.every((ep) => ep.runtimeMinutes)
+      ? episodes.reduce((sum, ep) => sum + ep.runtimeMinutes!, 0)
+      : null;
+    if (runtime && day.every((entry) => entry.durationSeconds)) {
       const minutes = day.reduce((sum, entry) => sum + entry.durationSeconds!, 0) / 60;
-      return Math.abs(minutes - ep.runtimeMinutes) <= ep.runtimeMinutes * DATED_RUNTIME_SHARE
-        ? number
-        : false;
+      if (Math.abs(minutes - runtime) > runtime * DATED_RUNTIME_SHARE) return false;
+      return episodes.length === 1 || partsAccountedFor(episodes, day, runtime) ? number : false;
     }
-    if (number === null || installments.includes(null)) return false;
+    if (episodes.length > 1 || number === null || installments.includes(null)) return false;
     const parts = new Set(installments.map((i) => i!.part));
     if (parts.size !== day.length || !coversCatalogPart(parts, "", 0)) return false;
     return !finale || finaleSettled(day.map((entry) => entry.airDate)) ? number : false;
   };
-  for (const [i, ep] of regular.entries()) {
+  /** The installment number a day labelled for `episodes` must carry; null when none may. */
+  const expectedNumber = (episodes: readonly SeasonEpisode[]) => {
+    const named = new Set(
+      episodes.map((ep) => (ep.title ? (broadcastInstallment(ep.title)?.number ?? null) : null)),
+    );
+    if (episodes.length === 1) return [...named][0] ?? episodes[0]!.episode;
+    return named.size === 1 ? [...named][0]! : null;
+  };
+  const previewName = (ep: SeasonEpisode) =>
+    ep.title?.normalize("NFKC").trim().match(PREVIEW_INSTALLMENT_PATTERN)?.[1] ?? null;
+  let previews = 0;
+  while (
+    previews < installments.length - 1 &&
+    installments[previews]!.episodes.every((ep) => previewName(ep) !== null)
+  )
+    previews++;
+  const firstAfterPreviews = installments[previews]!.at;
+  const previewDeadline = firstAfterPreviews + DATED_BROADCAST_DAYS * dayMs;
+  /** The part an entry of the preview `name` is labelled with ("" for none); null when it is no broadcast of it. */
+  const previewPart = (entry: FeatureEpisode, name: string): string | null => {
+    if (!(dayOf(entry.airDate) <= previewDeadline) || otherVersionCut(entry, collectionTitle))
+      return null;
+    const parts = new Set<string>();
+    for (const label of [entry.title, entry.longTitle]) {
+      const text = label?.normalize("NFKC") ?? "";
+      if (PREVIEW_CLIP_PATTERN.test(text.replaceAll(name, ""))) return null;
+      const at = text.indexOf(name);
+      if (at < 0) continue;
+      const match = text.slice(at + name.length).match(PREVIEW_PART_PATTERN);
+      parts.add(match ? (match[1] ?? match[2])! : "");
+    }
+    return parts.size === 1 ? [...parts][0]! : null;
+  };
+  /** Whether entries run `minutes` to within DATED_RUNTIME_SHARE; null when a length is unknown. */
+  const runsFor = (minutes: number | null | undefined, group: readonly FeatureEpisode[]) => {
+    if (!minutes || group.some((entry) => !entry.durationSeconds)) return null;
+    const total = group.reduce((sum, entry) => sum + entry.durationSeconds!, 0) / 60;
+    return Math.abs(total - minutes) <= minutes * DATED_RUNTIME_SHARE;
+  };
+  /**
+   * The ways the preview `ep` may be listed, best first, among entries not yet `used`: one entry
+   * naming its part, or standing for a part it names none of by its length; or, for a preview the
+   * catalog does not split, the platform's parts covering it whole, lengths taken together.
+   */
+  const previewListings = (ep: SeasonEpisode) => {
+    const name = previewName(ep)!;
+    const part =
+      ep.title
+        ?.normalize("NFKC")
+        .trim()
+        .match(CATALOG_PART_PATTERN)?.[0]
+        .replace(/[\s（()）]/gu, "") ?? "";
+    const candidates = entries.flatMap((entry) => {
+      const entryPart = previewPart(entry, name);
+      return entryPart === null ? [] : [{ entry, part: entryPart }];
+    });
+    const distance = (entry: FeatureEpisode) =>
+      ep.runtimeMinutes && entry.durationSeconds
+        ? Math.abs(entry.durationSeconds / 60 - ep.runtimeMinutes)
+        : Infinity;
+    const singles = candidates
+      .filter((c) => {
+        const fits = runsFor(ep.runtimeMinutes, [c.entry]);
+        return fits !== false && (c.part === part || (c.part === "" && fits === true));
+      })
+      .toSorted(
+        (a, b) =>
+          Number(b.part === part) - Number(a.part === part) ||
+          distance(a.entry) - distance(b.entry),
+      )
+      .map((c) => [c.entry]);
+    return (used: ReadonlySet<FeatureEpisode>): FeatureEpisode[][] => {
+      const listings = singles.filter(([entry]) => !used.has(entry!));
+      if (part !== "") return listings;
+      // Each part's entries, a few at most, so a wrong one listed first still leaves the others
+      // to try (#469 review: a 20-minute 「超前聚会上」 ahead of the 60-minute one).
+      const split = new Map<string, FeatureEpisode[]>();
+      for (const c of candidates) {
+        if (c.part === "" || used.has(c.entry)) continue;
+        const alternatives = split.get(c.part) ?? [];
+        if (alternatives.length < PREVIEW_PART_ALTERNATIVES) alternatives.push(c.entry);
+        split.set(c.part, alternatives);
+      }
+      if (!coversCatalogPart(new Set(split.keys()), "", 0)) return listings;
+      // The budget bounds generation itself, so many parts cannot build a huge product first.
+      let combinations: FeatureEpisode[][] = [[]];
+      for (const alternatives of split.values()) {
+        const next: FeatureEpisode[][] = [];
+        for (const chosen of combinations) {
+          for (const entry of alternatives) {
+            if (next.length >= PREVIEW_PART_COMBINATIONS) break;
+            next.push([...chosen, entry]);
+          }
+          if (next.length >= PREVIEW_PART_COMBINATIONS) break;
+        }
+        combinations = next;
+      }
+      for (const combination of combinations)
+        if (runsFor(ep.runtimeMinutes, combination) !== false) listings.push(combination);
+      return listings;
+    };
+  };
+  /**
+   * Whether each preview passed over has a broadcast of its own in the collection (see above),
+   * the entries chosen for all previews together: one fitting two previews goes to whichever
+   * leaves the other listed too, not to the one it runs closest to.
+   */
+  const previewsListed = (previewEpisodes: readonly SeasonEpisode[]) => {
+    const listings = previewEpisodes.map(previewListings);
+    const used = new Set<FeatureEpisode>();
+    const assign = (i: number): boolean => {
+      if (i === listings.length) return true;
+      for (const listing of listings[i]!(used)) {
+        for (const entry of listing) used.add(entry);
+        if (assign(i + 1)) return true;
+        for (const entry of listing) used.delete(entry);
+      }
+      return false;
+    };
+    return assign(0);
+  };
+  const passedOver: SeasonEpisode[] = [];
+  for (const [i, { episodes, at }] of installments.entries()) {
     let number: number | null | false = false;
     for (const offset of [0, -DATED_BROADCAST_DAYS, DATED_BROADCAST_DAYS]) {
-      const day = byDay.get(dates[i]! + offset * dayMs);
-      number = day ? broadcastOn(ep, day, i === regular.length - 1) : false;
+      const day = byDay.get(at + offset * dayMs);
+      number = day ? broadcastOn(episodes, day, i === installments.length - 1) : false;
       if (number !== false) break;
     }
-    if (number === false) return false;
-    const named = ep.title ? broadcastInstallment(ep.title) : null;
-    if (number !== null && number !== (named?.number ?? ep.episode)) return false;
+    if (number === false) {
+      if (i < previews) {
+        passedOver.push(...episodes);
+        continue;
+      }
+      return false;
+    }
+    if (number !== null && number !== expectedNumber(episodes)) return false;
   }
-  return true;
+  return previewsListed(passedOver);
 }
 
 function matchesSeasonEpisodes(
@@ -916,10 +1280,10 @@ function matchesSeasonEpisodes(
     completeCatalog &&
     new Set(regular.map((ep) => ep.title)).size === regular.length &&
     regular.every((ep) => ep.title && !/^\d+$/u.test(ep.title) && platformTitles.has(ep.title));
-  const titleMatchesFinale =
-    matchedTitleEpisode === finale?.episode &&
+  const titlesHold =
     (labeledEpisodes.size < featureEpisodes.length || coversBroadcasts) &&
     (regular.length === 1 || featureEpisodes.length > 1);
+  const titleMatchesFinale = matchedTitleEpisode === finale?.episode && titlesHold;
   const datedParts =
     scope.prefixEnd === null &&
     scope.season > 0 &&
@@ -981,6 +1345,9 @@ function matchesSeasonEpisodes(
       featureEpisodes.filter((ep) => !isVarietyExtraEpisode(ep)),
       (ep) => storyNames([ep.title, ep.longTitle]),
       catalogPositions,
+      catalogStories,
+      // Counts alone place stories only in a season long finished, on a collection titled with it.
+      finishedLongAgo(finale, catalog) && titleSeasonNumber(info.title) === scope.season,
     );
   // One story per entry (or per pair of halves) the catalog names in another script: whole-season
   // claims only, by counts and lengths (#412).
@@ -1000,6 +1367,49 @@ function matchesSeasonEpisodes(
       info,
       scope.season,
     );
+  // A closing broadcast named apart on each side (#469): TMDB's 「收官晚宴」 closes 密室大逃脱大神版 S6,
+  // Mango TV's 「大神版收官宴：全员回顾名场面」 the collection. Whole-season claims only, whose titles
+  // reach the penultimate episode; the collection's last broadcast (extras and other versions'
+  // cuts left out) must then be labelled as closing the season, as the catalog's finale is, air
+  // within DATED_BROADCAST_DAYS of it and run its runtime to within DATED_RUNTIME_SHARE.
+  const penultimate = regular.at(-2);
+  const closing = featureEpisodes
+    .filter((ep) => !isVarietyExtraEpisode(ep) && !otherVersionCut(ep, info.title))
+    .toSorted((a, b) => a.index - b.index)
+    .at(-1);
+  const penultimateName = subtitle(penultimate?.title ?? "", info.title);
+  const closingParts = closing ? closingBroadcast(closing, featureEpisodes, info.title) : null;
+  const closingTitles =
+    scope.prefixEnd === null &&
+    scope.season !== 0 &&
+    completeCatalog &&
+    finaleAired &&
+    titlesHold &&
+    !!finale &&
+    !!penultimate &&
+    !!closing &&
+    !!closingParts &&
+    matchedTitleEpisode === penultimate.episode &&
+    SEASON_FINALE_PATTERN.test(finale.title ?? "") &&
+    [closing.title, closing.longTitle].some(
+      (label) => !!label && SEASON_FINALE_PATTERN.test(label),
+    ) &&
+    closingParts.every(
+      (part) =>
+        (penultimateName === null ||
+          !storyNames([part.title, part.longTitle]).includes(penultimateName)) &&
+        !!finale.airDate &&
+        !!part.airDate &&
+        Math.abs(Date.parse(part.airDate.slice(0, 10)) - Date.parse(finale.airDate.slice(0, 10))) <=
+          DATED_BROADCAST_DAYS * 86_400_000,
+    ) &&
+    !!finale.runtimeMinutes &&
+    closingParts.every((part) => !!part.durationSeconds) &&
+    Math.abs(
+      closingParts.reduce((sum, part) => sum + part.durationSeconds!, 0) / 60 -
+        finale.runtimeMinutes,
+    ) <=
+      finale.runtimeMinutes * DATED_RUNTIME_SHARE;
   // Every catalog episode, the finale included, aired the same day as a broadcast of the collection:
   // whole-season claims only, on a complete catalog of broadcasts whose finale has aired (#461).
   const byAirDates =
@@ -1011,7 +1421,8 @@ function matchesSeasonEpisodes(
     !isVarietyExtraCollection(info.title) &&
     airDatesReachFinale(
       regular,
-      featureEpisodes.filter((ep) => !isVarietyExtraEpisode(ep)),
+      featureEpisodes,
+      info.title,
       // The matcher accepts a platform dating a broadcast a day early, so the finale may settle a day
       // before the catalog's latest date (#465 review).
       (dates) => partsSettled(dates, catalog, catalogLatest && dayBefore(catalogLatest)),
@@ -1026,6 +1437,7 @@ function matchesSeasonEpisodes(
     reachesFinale:
       allSpecials ||
       titleMatchesFinale ||
+      closingTitles ||
       (coversBroadcasts && finalePeriod !== null) ||
       twoStories ||
       manyStories ||
@@ -1036,6 +1448,86 @@ function matchesSeasonEpisodes(
 
 /** A broadcast that closes the season: an entry after the final installment saying so. */
 const SEASON_FINALE_PATTERN = /收官|总决赛|大结局|最终[期集回话篇]/u;
+
+const CHINESE_PART_NUMBERS = "一二三四五六七八九十";
+
+/**
+ * The part a closing entry's label names and the name it is a part of: 「收官宴」 and 「上」 for
+ * 「收官宴（上）：众人欢聚一堂」, 「收官宴上：…」 or 「上：收官宴」; part "" for a label naming none.
+ * Null when the label names a part elsewhere (「收官宴：回顾（上）」), or two, so cannot be read safely.
+ */
+function closingPart(
+  label: string,
+  collectionTitle: string,
+): { stem: string; part: string } | null {
+  const text = withoutCollectionTitle(label, collectionTitle);
+  const lead = leadingPart(label, collectionTitle);
+  const rest = lead
+    ? text.replace(
+        /^(第\s*\d+\s*[期集话話回])\s*(?:[上中下]|\(\s*[上中下]\s*\))|^[上中下](?=\s*:)/u,
+        "$1",
+      )
+    : text;
+  const heading =
+    rest
+      .split(":")
+      .map((segment) => segment.trim())
+      .find(Boolean) ?? "";
+  const match = heading.match(/^(.*?)\s*(?:\(\s*([上中下一二三四五六七八九十])\s*\)|([上中下]))$/u);
+  const trailing = match ? (match[2] ?? match[3])! : "";
+  if (lead && trailing) return null;
+  const part = lead || trailing;
+  if (!part && /\(\s*[上中下一二三四五六七八九十]\s*\)/u.test(text)) return null;
+  const stem = (match ? match[1]! : heading).trim();
+  return part && !stem ? null : { stem, part };
+}
+
+/**
+ * The entries making up the collection's closing broadcast (#469 review): the closing entry alone
+ * when its labels name no part; when they do, its parts with the same name, each part once, the
+ * closing entry the last of them (下, or the highest of (一)(二)…) and none missing (上 and 下, or
+ * (一) up to it), so an upper half is never taken for the whole. Null when they cannot be told.
+ */
+function closingBroadcast(
+  closing: FeatureEpisode,
+  entries: readonly FeatureEpisode[],
+  collectionTitle: string,
+): FeatureEpisode[] | null {
+  /** The one part an entry's labels name ("" for none) and their names; null when unclear. */
+  const partOf = (entry: FeatureEpisode) => {
+    const parsed = [entry.title, entry.longTitle].flatMap((label) =>
+      label ? [closingPart(label, collectionTitle)] : [],
+    );
+    if (parsed.includes(null)) return null;
+    const named = parsed.filter((p) => p!.part !== "");
+    const parts = new Set(named.map((p) => p!.part));
+    if (parts.size > 1) return null;
+    return { part: [...parts][0] ?? "", stems: new Set(named.map((p) => p!.stem)) };
+  };
+  const own = partOf(closing);
+  if (!own) return null;
+  if (own.part === "") return [closing];
+  const parts = new Map<string, FeatureEpisode>();
+  for (const entry of entries) {
+    if (entry.index > closing.index || isVarietyExtraEpisode(entry)) continue;
+    if (otherVersionCut(entry, collectionTitle)) continue;
+    const other = partOf(entry);
+    if (!other || other.part === "" || ![...other.stems].some((stem) => own.stems.has(stem)))
+      continue;
+    if (parts.has(other.part)) return null;
+    parts.set(other.part, entry);
+  }
+  const labels = new Set(parts.keys());
+  if ([...labels].every((part) => "上中下".includes(part))) {
+    if (own.part !== "下" || !labels.has("上")) return null;
+  } else {
+    const numbers = [...labels].map((part) => CHINESE_PART_NUMBERS.indexOf(part) + 1);
+    const highest = Math.max(...numbers);
+    if (numbers.includes(0) || highest < 2 || numbers.length !== highest) return null;
+    if (CHINESE_PART_NUMBERS.indexOf(own.part) + 1 !== highest) return null;
+  }
+  return [...parts.values()];
+}
 
 /**
  * Whether the labels show every part of an installment: an unsplit entry; with 上/中/下, the 下
@@ -1269,9 +1761,6 @@ function uploadedAfterSeason(
     Date.parse(dates[0]!) - Date.parse(last) > UPLOADED_LATER_DAYS * 86_400_000
   );
 }
-
-/** A season whose last dated broadcast is this old has finished: nothing more is coming. */
-const FINISHED_SEASON_DAYS = 365;
 
 /** An episode TMDB lists with nothing but its number: no air date, no name beyond 第 N 集 / Episode N. */
 export function isPlaceholderEpisode(ep: SeasonEpisode): boolean {

@@ -3767,3 +3767,702 @@ describe("season coverage by air dates alone (#461)", () => {
     expect(jixianCoverage(swapped)).toBe("season_finale_unverified");
   });
 });
+
+// #469: TMDB lists 密室大逃脱大神版 (tmdb:tv:109096) S8's 上 and 下 of each installment on one date,
+// S5's 「真正的朋友（中）」「（下）」 on one date, and S6 closes on 「收官晚宴」; Mango TV's 「大神版」
+// collections list each installment as that day's 「大神版第N期：…」 or 「大神版：…」 entries among
+// 「Plus版」 cuts and 「超前彩蛋」 extras, the opening 「超前聚会」 (an extra by its name) a week ahead
+// on S6, and close on 「收官宴」 (390f4cc1, 929b158d, a21072cc, counted on Douban). S6's
+// 「大神版：学园魅影（下）」 is misdated 2024-09-12 by Mango TV. Titles, dates and runtimes are TMDB's
+// zh-CN lists and the collections' as reviewed.
+describe("season coverage of 大神版 collections by grouped air dates and closing broadcasts (#469)", () => {
+  const catalog = (rows: readonly (readonly [string, string, number])[]): SeasonEpisode[] =>
+    rows.map(([title, airDate, runtimeMinutes], i) => ({
+      episode: i + 1,
+      title,
+      airDate,
+      runtimeMinutes,
+    }));
+  const s5 = catalog([
+    ["超前聚会（上）", "2023-05-31", 57],
+    ["超前聚会（下）", "2023-06-07", 85],
+    ["深海迷航（上）", "2023-06-14", 90],
+    ["深海迷航（下）", "2023-06-21", 96],
+    ["陶寨风云（上）", "2023-06-28", 100],
+    ["陶寨风云（下）", "2023-07-05", 119],
+    ["绝命医院（上）", "2023-07-12", 120],
+    ["绝命医院（下）", "2023-07-19", 114],
+    ["幽岭传说（上）", "2023-07-26", 101],
+    ["幽岭传说（下）", "2023-08-02", 117],
+    ["真正的朋友（上）", "2023-08-09", 103],
+    ["真正的朋友（中）", "2023-08-16", 87],
+    ["真正的朋友（下）", "2023-08-16", 91],
+    ["失落的城邦（上）", "2023-08-23", 106],
+    ["失落的城邦（下）", "2023-08-30", 90],
+    ["收官宴", "2023-09-06", 59],
+  ]);
+  const s6 = catalog([
+    ["超前聚会", "2024-07-25", 122],
+    ["筒子楼疑云（上）", "2024-07-31", 100],
+    ["筒子楼疑云（下）", "2024-08-08", 121],
+    ["禁闭风云（上）", "2024-08-15", 120],
+    ["禁闭风云（下）", "2024-08-22", 92],
+    ["狸猫书生（上）", "2024-08-29", 93],
+    ["狸猫书生（下）", "2024-09-05", 102],
+    ["惊悸乐园（上）", "2024-09-12", 105],
+    ["惊悸乐园（下）", "2024-09-19", 90],
+    ["诡怪车站（上）", "2024-09-26", 113],
+    ["诡怪车站（下）", "2024-10-03", 127],
+    ["学园魅影（上）", "2024-10-10", 79],
+    ["学园魅影（下）", "2024-10-14", 101],
+    ["收官晚宴", "2024-10-24", 94],
+  ]);
+  const s8 = catalog([
+    ["超前聚会（上）", "2026-07-08", 45],
+    ["超前聚会（下）", "2026-07-08", 52],
+    ["绝叫山庄Ⅰ（上）", "2026-07-22", 65],
+    ["绝叫山庄Ⅰ（下）", "2026-07-22", 42],
+    ["绝叫山庄Ⅱ（上）", "2026-07-29", 75],
+    ["绝叫山庄Ⅱ（下）", "2026-07-29", 71],
+    ["公馆离情Ⅰ（上）", "2026-08-05", 63],
+    ["公馆离情Ⅰ（下）", "2026-08-05", 53],
+    ["公馆离情Ⅱ（上）", "2026-08-12", 58],
+    ["公馆离情Ⅱ（下）", "2026-08-12", 62],
+    ["禁忌学园Ⅰ（上）", "2026-08-19", 62],
+    ["禁忌学园Ⅰ（下）", "2026-08-19", 59],
+    ["禁忌学园Ⅱ（上）", "2026-08-26", 67],
+    ["禁忌学园Ⅱ（下）", "2026-08-26", 64],
+    ["云绮织梦Ⅰ（上）", "2026-09-02", 88],
+    ["云绮织梦Ⅰ（下）", "2026-09-02", 41],
+    ["云绮织梦Ⅱ（上）", "2026-09-09", 55],
+    ["云绮织梦Ⅱ（下）", "2026-09-09", 51],
+    ["狼来了Ⅰ（上）", "2026-09-16", 68],
+    ["狼来了Ⅰ（下）", "2026-09-16", 75],
+    ["狼来了Ⅱ（上）", "2026-09-23", 71],
+    ["狼来了Ⅱ（下）", "2026-09-23", 52],
+    ["友爱之家Ⅰ（上）", "2026-09-30", 76],
+    ["友爱之家Ⅰ（下）", "2026-09-30", 54],
+    ["友爱之家Ⅱ（上）", "2026-10-07", 77],
+    ["友爱之家Ⅱ（下）", "2026-10-07", 49],
+    ["收官宴", "2026-10-14", 89],
+  ]);
+  const samples = {
+    5: { key: "mgtv:551774", episodes: s5, year: 2023 },
+    6: { key: "mgtv:666692", episodes: s6, year: 2024 },
+    8: { key: "mgtv:887373", episodes: s8, year: 2026 },
+  } as const;
+  const coverage = (
+    season: 5 | 6 | 8,
+    info: CollectionInfo = finaleCollection(samples[season].key),
+    baseline: "tmdb" | "douban" = "douban",
+  ) =>
+    wholeSeasonCoverage(
+      "109096",
+      "密室大逃脱大神版",
+      season,
+      samples[season].year,
+      samples[season].episodes,
+      info,
+      baseline,
+    );
+  type Row = (string | number | null)[];
+  const collection = (season: 5 | 6 | 8, map: (row: Row) => Row | null) =>
+    finaleCollection(samples[season].key, { map });
+  /** A date `days` later. */
+  const shifted = (date: string | number | null | undefined, days: number) =>
+    typeof date === "string"
+      ? new Date(Date.parse(date) + days * 86_400_000).toISOString().slice(0, 10)
+      : null;
+  const closing = (row: Row) => typeof row[1] === "string" && row[1].includes("收官宴");
+
+  test("the samples", () => {
+    expect([s5.length, s6.length, s8.length]).toEqual([16, 14, 27]);
+    expect(finaleCollection(samples[8].key).featureEpisodes).toHaveLength(52);
+    expect(finaleCollection(samples[5].key).featureEpisodes).toHaveLength(40);
+    const s6Entries = finaleCollection(samples[6].key).featureEpisodes;
+    expect(s6Entries).toHaveLength(39);
+    expect(s6Entries.slice(35).map((ep) => [ep.longTitle, ep.airDate])).toEqual([
+      ["大神版：学园魅影（下）", "2024-09-12"],
+      ["超前彩蛋：密神团跨时空复盘", "2024-10-15"],
+      ["Plus版：吴泽林再次被队友放倒", "2024-10-17"],
+      ["大神版收官宴：全员回顾名场面", "2024-10-23"],
+    ]);
+  });
+
+  test.each([
+    [8, "douban"],
+    [8, "tmdb"],
+    [5, "douban"],
+    [5, "tmdb"],
+    [6, "douban"],
+    [6, "tmdb"],
+  ] as const)("Mango TV's S%s 大神版 reaches 收官宴 (%s)", (season, baseline) => {
+    expect(coverage(season, undefined, baseline)).toBeNull();
+  });
+
+  test("the collection's own version prefix is no part of an episode's name", () => {
+    const title = "密室大逃脱6 大神版";
+    expect(subtitle("大神版：学园魅影（下）", title)).toBe(subtitle("学园魅影（下）", title));
+    expect(subtitle("大神版收官宴：全员回顾名场面", title)).toBe("收官宴全员回顾名场面");
+    // Another version's cut keeps its prefix: 「Plus版：X」 is not X.
+    expect(subtitle("Plus版：学园魅影（下）", title)).not.toBe(subtitle("学园魅影（下）", title));
+    // A version the collection's title does not name stays too.
+    expect(subtitle("大神版：学园魅影（下）", "密室大逃脱6")).not.toBe(
+      subtitle("学园魅影（下）", "密室大逃脱6"),
+    );
+  });
+
+  test.each([5, 6, 8] as const)("S%s's collection without its 收官宴 does not", (season) => {
+    const short = collection(season, (row) => (closing(row) ? null : row));
+    expect(coverage(season, short)).toBe("season_finale_unverified");
+    expect(coverage(season, short, "tmdb")).toBe("season_finale_unverified");
+  });
+
+  test.each([5, 6, 8] as const)(
+    "S%s's collection whose finale day holds only Plus版 or 彩蛋 does not",
+    (season) => {
+      for (const label of ["Plus版：全员回顾名场面", "收官彩蛋：全员回顾名场面"]) {
+        const cut = collection(season, (row) =>
+          closing(row) ? [row[0]!, label, row[2]!, row[3]!] : row,
+        );
+        expect(coverage(season, cut)).toBe("season_finale_unverified");
+      }
+    },
+  );
+
+  test.each([5, 6, 8] as const)(
+    "S%s's collection dated weeks or a year apart does not",
+    (season) => {
+      for (const days of [7, -7, 14, 365, -365]) {
+        const off = collection(season, ([label, longTitle, seconds, date]) => [
+          label!,
+          longTitle!,
+          seconds!,
+          shifted(date, days),
+        ]);
+        expect(coverage(season, off)).toBe("season_finale_unverified");
+      }
+    },
+  );
+
+  test("a same-day installment missing one of its halves does not line up", () => {
+    // S8's 第12期 without its second entry: 49 minutes is not TMDB's 77 + 49.
+    const half = collection(8, (row) => (row[1] === "大神版第12期：许愿空间副本" ? null : row));
+    expect(coverage(8, half)).toBe("season_finale_unverified");
+  });
+
+  test("uneven same-day halves are not met by the upper half alone", () => {
+    // Codex on #469: 80- and 15-minute halves sum to 95, which a lone 80-minute 上 meets within
+    // the runtime window; each catalog part must be accounted for.
+    const episodes: SeasonEpisode[] = [
+      { episode: 1, title: "迷雾古堡（上）", airDate: "2026-07-01", runtimeMinutes: 80 },
+      { episode: 2, title: "迷雾古堡（下）", airDate: "2026-07-01", runtimeMinutes: 15 },
+      { episode: 3, title: "迷雾古堡Ⅱ（上）", airDate: "2026-07-08", runtimeMinutes: 80 },
+      { episode: 4, title: "迷雾古堡Ⅱ（下）", airDate: "2026-07-08", runtimeMinutes: 15 },
+    ];
+    const entry = (index: number, seconds: number, airDate: string, n = 1) => ({
+      index,
+      title: String(index),
+      longTitle: `大神版第${n}期：片段${index}`,
+      durationSeconds: seconds,
+      airDate,
+    });
+    const info = (featureEpisodes: CollectionInfo["featureEpisodes"]) => ({
+      ...finaleCollection(samples[8].key),
+      featureEpisodes,
+      featureEpisodeCount: featureEpisodes.length,
+    });
+    const check = (featureEpisodes: CollectionInfo["featureEpisodes"]) =>
+      wholeSeasonCoverage(
+        "109096",
+        "密室大逃脱大神版",
+        8,
+        2026,
+        episodes,
+        info(featureEpisodes),
+        "douban",
+      );
+    expect(check([entry(1, 4800, "2026-07-01", 1), entry(2, 4800, "2026-07-08", 2)])).toBe(
+      "season_finale_unverified",
+    );
+    // Both halves of each present, one to one, line up.
+    expect(
+      check([
+        entry(1, 4800, "2026-07-01", 1),
+        entry(2, 900, "2026-07-01", 1),
+        entry(3, 4800, "2026-07-08", 2),
+        entry(4, 900, "2026-07-08", 2),
+      ]),
+    ).toBeNull();
+  });
+
+  test("entries labelled with one part twice do not stand for both by length", () => {
+    // Codex on #469: two 80-minute 「第N期上」 run 80 + 70 to within the window and each fits 上 or
+    // 下 by length alone, yet neither is 下; a part label settles which part an entry is.
+    const episodes: SeasonEpisode[] = [
+      { episode: 1, title: "第1期（上）", airDate: "2026-07-01", runtimeMinutes: 80 },
+      { episode: 2, title: "第1期（下）", airDate: "2026-07-01", runtimeMinutes: 70 },
+      { episode: 3, title: "第2期（上）", airDate: "2026-07-08", runtimeMinutes: 80 },
+      { episode: 4, title: "第2期（下）", airDate: "2026-07-08", runtimeMinutes: 70 },
+    ];
+    const entry = (index: number, part: string, airDate: string, n: number) => ({
+      index,
+      title: `第${n}期${part}`,
+      longTitle: `第${n}期${part}：片段${index}`,
+      durationSeconds: 4800,
+      airDate,
+    });
+    const check = (featureEpisodes: CollectionInfo["featureEpisodes"]) =>
+      wholeSeasonCoverage(
+        "109096",
+        "密室大逃脱大神版",
+        8,
+        2026,
+        episodes,
+        {
+          ...finaleCollection(samples[8].key),
+          featureEpisodes,
+          featureEpisodeCount: featureEpisodes.length,
+        },
+        "douban",
+      );
+    expect(
+      check([
+        entry(1, "上", "2026-07-01", 1),
+        entry(2, "上", "2026-07-01", 1),
+        entry(3, "上", "2026-07-08", 2),
+        entry(4, "上", "2026-07-08", 2),
+      ]),
+    ).toBe("season_finale_unverified");
+    // One entry labelled 上 and one naming no part: 下 is not known to be there either.
+    const unlabelled = (index: number, airDate: string, n: number) => ({
+      ...entry(index, "", airDate, n),
+      title: String(index),
+      longTitle: `大神版第${n}期：片段${index}`,
+    });
+    expect(
+      check([
+        entry(1, "上", "2026-07-01", 1),
+        unlabelled(2, "2026-07-01", 1),
+        entry(3, "上", "2026-07-08", 2),
+        unlabelled(4, "2026-07-08", 2),
+      ]),
+    ).toBe("season_finale_unverified");
+    // Labelled 上 and 下, the same lengths line up.
+    expect(
+      check([
+        entry(1, "上", "2026-07-01", 1),
+        entry(2, "下", "2026-07-01", 1),
+        entry(3, "上", "2026-07-08", 2),
+        entry(4, "下", "2026-07-08", 2),
+      ]),
+    ).toBeNull();
+  });
+
+  test("parts named without an installment number settle a same-day installment's parts", () => {
+    // Codex on #469: 「大神版：重播故事（上）」 names its part with no leading 第N期; two 80-minute
+    // entries naming 上 must not stand for 80- and 70-minute 上 and 下 by length.
+    const episodes: SeasonEpisode[] = [
+      { episode: 1, title: "重播故事（上）", airDate: "2026-07-01", runtimeMinutes: 80 },
+      { episode: 2, title: "重播故事（下）", airDate: "2026-07-01", runtimeMinutes: 70 },
+      { episode: 3, title: "绝叫山庄（上）", airDate: "2026-07-08", runtimeMinutes: 80 },
+      { episode: 4, title: "绝叫山庄（下）", airDate: "2026-07-08", runtimeMinutes: 70 },
+    ];
+    const entry = (index: number, label: string, airDate: string) => ({
+      index,
+      title: String(index),
+      longTitle: label,
+      durationSeconds: 4800,
+      airDate,
+    });
+    const check = (featureEpisodes: CollectionInfo["featureEpisodes"]) =>
+      wholeSeasonCoverage(
+        "109096",
+        "密室大逃脱大神版",
+        8,
+        2026,
+        episodes,
+        {
+          ...finaleCollection(samples[8].key),
+          featureEpisodes,
+          featureEpisodeCount: featureEpisodes.length,
+        },
+        "douban",
+      );
+    expect(
+      check([
+        entry(1, "大神版：重播故事（上）", "2026-07-01"),
+        entry(2, "大神版：重播故事（上）", "2026-07-01"),
+        entry(3, "大神版：绝叫山庄（上）", "2026-07-08"),
+        entry(4, "大神版：绝叫山庄（上）", "2026-07-08"),
+      ]),
+    ).toBe("season_finale_unverified");
+    // A bare trailing part before a colon counts as named too.
+    expect(
+      check([
+        entry(1, "重播故事上：开场", "2026-07-01"),
+        entry(2, "重播故事上：解谜", "2026-07-01"),
+        entry(3, "绝叫山庄上：开场", "2026-07-08"),
+        entry(4, "绝叫山庄上：解谜", "2026-07-08"),
+      ]),
+    ).toBe("season_finale_unverified");
+    // Named 上 and 下, the same lengths line up.
+    expect(
+      check([
+        entry(1, "大神版：重播故事（上）", "2026-07-01"),
+        entry(2, "大神版：重播故事（下）", "2026-07-01"),
+        entry(3, "大神版：绝叫山庄【上】", "2026-07-08"),
+        entry(4, "绝叫山庄下", "2026-07-08"),
+      ]),
+    ).toBeNull();
+  });
+
+  test("an opening preview the collection does not list cannot be passed over", () => {
+    const noPreview = collection(8, (row) => (String(row[1]).startsWith("超前聚会") ? null : row));
+    expect(coverage(8, noPreview)).toBe("season_finale_unverified");
+    const noPreviews = collection(5, (row) => (String(row[1]).includes("超前聚会") ? null : row));
+    expect(coverage(5, noPreviews)).toBe("season_finale_unverified");
+  });
+
+  test("one entry of a split preview does not stand for both its parts", () => {
+    // S8 with only 「超前聚会上」: the catalog's （下） has no entry of its own.
+    const upper = collection(8, (row) => (String(row[1]).startsWith("超前聚会下") ? null : row));
+    expect(coverage(8, upper)).toBe("season_finale_unverified");
+    // Relabelled as the other part, it does not stand for （下） either.
+    const twice = collection(8, (row) =>
+      String(row[1]).startsWith("超前聚会下")
+        ? [row[0]!, "超前聚会上：重播", row[2]!, row[3]!]
+        : row,
+    );
+    expect(coverage(8, twice)).toBe("season_finale_unverified");
+    // S5's previews named without a part stand by their lengths; one alone does not do for both.
+    const first = collection(5, (row) => (row[1] === "大神版第2期超前聚会" ? null : row));
+    expect(coverage(5, first)).toBe("season_finale_unverified");
+  });
+
+  // S6 closes by its titles (closingTitles) whatever its preview; S5 and S8 only by air dates.
+  test("a clip of a preview does not stand for it", () => {
+    for (const season of [5, 8] as const) {
+      const clipped = collection(season, (row) =>
+        String(row[1]).includes("超前聚会") ? null : row,
+      );
+      const info = {
+        ...clipped,
+        featureEpisodes: [
+          ...clipped.featureEpisodes,
+          ...[1, 2].map((n) => ({
+            index: clipped.featureEpisodes.length + n,
+            title: String(clipped.featureEpisodes.length + n),
+            longTitle: "超前聚会彩蛋：片段",
+            durationSeconds: 1,
+            airDate: `${samples[season].year}-01-01`,
+          })),
+        ],
+      };
+      info.featureEpisodeCount = info.featureEpisodes.length;
+      expect(coverage(season, info)).toBe("season_finale_unverified");
+    }
+  });
+
+  test.each([5, 8] as const)(
+    "S%s's preview must run the catalog's length where both are known",
+    (season) => {
+      const short = collection(season, (row) =>
+        String(row[1]).includes("超前聚会") ? [row[0]!, row[1]!, 600, row[3]!] : row,
+      );
+      expect(coverage(season, short)).toBe("season_finale_unverified");
+    },
+  );
+
+  test("previews named without a part are matched to the catalog's together, not each closest", () => {
+    // 65 minutes runs closest to the 60-minute （上）, but only 50 → 60 and 65 → 80 list both.
+    const episodes = s5.map((ep) =>
+      ep.episode === 1
+        ? { ...ep, runtimeMinutes: 60 }
+        : ep.episode === 2
+          ? { ...ep, runtimeMinutes: 80 }
+          : ep,
+    );
+    const lengths: Record<string, number> = {
+      大神版第1期超前聚会: 3000,
+      大神版第2期超前聚会: 3900,
+    };
+    const info = collection(5, (row) =>
+      typeof row[1] === "string" && row[1] in lengths
+        ? [row[0]!, row[1], lengths[row[1]]!, row[3]!]
+        : row,
+    );
+    const check = (catalogEpisodes: readonly SeasonEpisode[]) =>
+      wholeSeasonCoverage("109096", "密室大逃脱大神版", 5, 2023, catalogEpisodes, info, "douban");
+    expect(check(episodes)).toBeNull();
+    // The other way round, 65 minutes is too short for an 85-minute （下）: one is left unlisted.
+    expect(
+      check(episodes.map((ep) => (ep.episode === 2 ? { ...ep, runtimeMinutes: 85 } : ep))),
+    ).toBe("season_finale_unverified");
+  });
+
+  test("a 收官宴 far from the catalog's finale date or runtime does not close S6", () => {
+    for (const map of [
+      (row: (string | number | null)[]) => [row[0]!, row[1]!, row[2]!, "2024-10-27"],
+      (row: (string | number | null)[]) => [row[0]!, row[1]!, 2400, row[3]!],
+    ]) {
+      const off = collection(6, (row) => (closing(row) ? map(row) : row));
+      expect(coverage(6, off)).toBe("season_finale_unverified");
+    }
+  });
+
+  test("an upper half of a split 收官宴 does not close S6 alone", () => {
+    // Codex on #469: an 80-minute 「收官宴（上）」 meets a 100-minute 「收官晚宴」 within the window.
+    const episodes = s6.map((ep) => (ep.episode === 14 ? { ...ep, runtimeMinutes: 100 } : ep));
+    const check = (info: CollectionInfo) =>
+      wholeSeasonCoverage("109096", "密室大逃脱大神版", 6, 2024, episodes, info, "douban");
+    const upper: Row = ["39", "收官宴（上）：众人欢聚一堂", 4800, "2024-10-23"];
+    expect(check(collection(6, (row) => (closing(row) ? upper : row)))).toBe(
+      "season_finale_unverified",
+    );
+    // Both halves, the closing entry the 下, run the finale's length together.
+    const both = finaleCollection(samples[6].key, { map: (row) => (closing(row) ? upper : row) });
+    const withLower = {
+      ...both,
+      featureEpisodes: [
+        ...both.featureEpisodes,
+        {
+          index: 40,
+          title: "40",
+          longTitle: "收官宴（下）：全员回顾名场面",
+          durationSeconds: 1200,
+          airDate: "2024-10-23",
+        },
+      ],
+      featureEpisodeCount: both.featureEpisodes.length + 1,
+    };
+    expect(check(withLower)).toBeNull();
+    // The 下 alone does not.
+    expect(
+      check({
+        ...withLower,
+        featureEpisodes: withLower.featureEpisodes.filter((ep) => ep.longTitle !== upper[1]),
+      }),
+    ).toBe("season_finale_unverified");
+  });
+
+  test("each part of a split preview may be listed by any of its entries", () => {
+    // Codex on #469: an unsplit 120-minute 「超前聚会」 against 「超前聚会上」 entries of 20 and 60
+    // minutes and a 60-minute 「超前聚会下」: only 60 + 60 lists it.
+    const episodes = [
+      { episode: 1, title: "超前聚会", airDate: "2026-07-08", runtimeMinutes: 120 },
+      ...s8.slice(2).map((ep, i) => ({ ...ep, episode: i + 2 })),
+    ];
+    const base = collection(8, (row) =>
+      String(row[1]).startsWith("超前聚会上")
+        ? [row[0]!, row[1]!, 3600, "2026-07-06"]
+        : String(row[1]).startsWith("超前聚会下")
+          ? [row[0]!, row[1]!, 3600, row[3]!]
+          : row,
+    );
+    const short = {
+      index: 0,
+      title: "1",
+      longTitle: "超前聚会上：抢先看正片",
+      durationSeconds: 1200,
+      // Beside the 「超前聚会下」, the 60-minute 「超前聚会上」 a day earlier: no day runs 120 minutes.
+      airDate: "2026-07-07",
+    };
+    const info = {
+      ...base,
+      featureEpisodes: [short, ...base.featureEpisodes].map((ep, i) => ({ ...ep, index: i + 1 })),
+      featureEpisodeCount: base.featureEpisodes.length + 1,
+    };
+    const check = (collectionInfo: CollectionInfo) =>
+      wholeSeasonCoverage(
+        "109096",
+        "密室大逃脱大神版",
+        8,
+        2026,
+        episodes,
+        collectionInfo,
+        "douban",
+      );
+    expect(check(info)).toBeNull();
+    // With the 60-minute 「超前聚会上」 gone, 20 + 60 is too short.
+    expect(
+      check({
+        ...info,
+        featureEpisodes: info.featureEpisodes.filter(
+          (ep) => !ep.longTitle?.startsWith("超前聚会上：全员"),
+        ),
+      }),
+    ).toBe("season_finale_unverified");
+  });
+
+  test("S6's titles must reach the penultimate episode for 收官宴 to close it", () => {
+    const short = collection(6, (row) => (row[1] === "大神版：学园魅影（下）" ? null : row));
+    expect(coverage(6, short)).toBe("season_finale_unverified");
+  });
+});
+
+// #470: TMDB counts each 7-minute short of Q版猫和老鼠 (Tom and Jerry Kids, tmdb:tv:4274) S2 as an
+// episode, 39 in all, three a Saturday from 1991-09-14 to 12-07; Tencent mzc00200dbbnexq,
+// Bilibili ss39790 and iQIYI 6018349543212201 list the 13 broadcasts of three shorts, 22 minutes
+// each, Tencent labelled only 「第NN话」, Bilibili untitled, iQIYI with its first short's name in its
+// own translation (「杰瑞·胡德和他的快乐团伙」 for TMDB's 「杰瑞汉和他的欢乐鼠辈们」), dated 2021 (their
+// uploads) or not at all (79c1a828, 31a59820, f8d93b60, counted on Douban). Titles, dates and
+// runtimes are TMDB's zh-CN list as reviewed.
+describe("season coverage of three catalog stories per unnamed platform entry (#470)", () => {
+  const titles: readonly (readonly [string, string, number])[] = [
+    ["马戏团滑稽戏", "1991-09-14", 7],
+    ["谢赫的贵宾犬们", "1991-09-14", 7],
+    ["撞头好哥们", "1991-09-14", 7],
+    ["肌肉锻炼好哥们", "1991-09-21", 7],
+    ["杜皮乐园", "1991-09-21", 7],
+    ["灭虫专家又来了", "1991-09-21", 7],
+    ["杰瑞的母亲", "1991-09-28", 7],
+    ["怯场", "1991-09-28", 7],
+    ["汤姆的恐怖", "1991-09-28", 7],
+    ["你是谁，小猫咪？", "1991-10-05", 7],
+    ["百老汇杜皮", "1991-10-05", 7],
+    ["猫咪海盗", "1991-10-05", 7],
+    ["父亲节", "1991-10-12", 7],
+    ["天空之灾", "1991-10-12", 7],
+    ["闪电超级松鼠", "1991-10-12", 7],
+    ["音乐鼠", "1991-10-19", 7],
+    ["肌肉海滩杜皮", "1991-10-19", 7],
+    ["偷鱼企鹅波奇", "1991-10-19", 7],
+    ["慢性子安东尼奥", "1991-10-26", 7],
+    ["幽灵杜皮", "1991-10-26", 7],
+    ["狂野老鼠", "1991-10-26", 7],
+    ["抓住那只老鼠", "1991-11-02", 7],
+    ["好骑士杜皮", "1991-11-02", 7],
+    ["生日惊喜", "1991-11-02", 7],
+    ["克莉奥猫特拉", "1991-11-09", 7],
+    ["麦克老狼斯坦", "1991-11-09", 7],
+    ["追逐学校", "1991-11-09", 7],
+    ["佐里托", "1991-11-16", 7],
+    ["沉睡的杜皮", "1991-11-16", 7],
+    ["难以下咽", "1991-11-16", 7],
+    ["小小思想家", "1991-11-23", 7],
+    ["说唱老鼠正当红", "1991-11-23", 7],
+    ["我的宠物", "1991-11-23", 7],
+    ["卡尔布思·卡尔 495", "1991-11-30", 7],
+    ["胖子归来", "1991-11-30", 7],
+    ["傻瓜好哥们", "1991-11-30", 7],
+    ["杰瑞汉和他的欢乐鼠辈们", "1991-12-07", 7],
+    ["消灭者杜皮", "1991-12-07", 7],
+    ["泰克去远足", "1991-12-07", 7],
+  ];
+  const s2 = (rows = titles): SeasonEpisode[] =>
+    rows.map(([title, airDate, runtimeMinutes], i) => ({
+      episode: i + 1,
+      title,
+      airDate,
+      runtimeMinutes,
+    }));
+  const keys = ["tencent:mzc00200dbbnexq", "bilibili:ss39790", "iqiyi:6018349543212201"] as const;
+  const coverage = (
+    info: CollectionInfo,
+    {
+      baseline = "douban",
+      episodes = s2(),
+    }: { baseline?: "tmdb" | "douban"; episodes?: SeasonEpisode[] } = {},
+  ) => wholeSeasonCoverage("4274", "Q版猫和老鼠", 2, 1991, episodes, info, baseline);
+
+  test("the samples", () => {
+    expect(titles).toHaveLength(39);
+    for (const key of keys) {
+      const entries = finaleCollection(key).featureEpisodes;
+      expect(entries).toHaveLength(13);
+      expect(entries.every((ep) => ep.durationSeconds! > 1320 && ep.durationSeconds! < 1360)).toBe(
+        true,
+      );
+    }
+    expect(finaleCollection(keys[2]).featureEpisodes.at(-1)?.title).toBe("杰瑞·胡德和他的快乐团伙");
+  });
+
+  test.each(
+    keys.flatMap(
+      (key) =>
+        [
+          [key, "douban"],
+          [key, "tmdb"],
+        ] as const,
+    ),
+  )("%s reaches the finale (%s)", (key, baseline) => {
+    expect(coverage(finaleCollection(key), { baseline })).toBeNull();
+  });
+
+  test.each(keys)("%s with twelve entries does not", (key) => {
+    const short = finaleCollection(key, {
+      map: (row) => (row === finaleCollections[key]!.episodes.at(-1) ? null : row),
+    });
+    expect(short.featureEpisodes).toHaveLength(12);
+    expect(coverage(short)).toBe("season_finale_unverified");
+    expect(coverage(short, { baseline: "tmdb" })).toBe("season_finale_unverified");
+  });
+
+  test.each(keys)("%s with entries one short long does not", (key) => {
+    const single = finaleCollection(key, {
+      map: ([label, longTitle, , date]) => [label!, longTitle!, 420, date!],
+    });
+    expect(coverage(single)).toBe("season_finale_unverified");
+  });
+
+  test.each(keys)("%s whose last entry names E34 does not", (key) => {
+    const last = finaleCollections[key]!.episodes.at(-1);
+    const off = finaleCollection(key, {
+      map: (row) => (row === last ? ["卡尔布思·卡尔 495", null, row[2]!, row[3]!] : row),
+    });
+    expect(coverage(off)).toBe("season_finale_unverified");
+  });
+
+  test("an earlier entry naming a short other than its first does not", () => {
+    // iQIYI's 7th entry labelled 「幽灵杜皮」, E20: not the first of E19–E21.
+    const off = finaleCollection(keys[2], {
+      map: (row) =>
+        row[0] === "第7集 慢性子安东尼奥" ? ["第7集 幽灵杜皮", null, row[2]!, row[3]!] : row,
+    });
+    expect(coverage(off)).toBe("season_finale_unverified");
+  });
+
+  test.each(keys)("%s titled without the season does not", (key) => {
+    expect(coverage(finaleCollection(key, { title: "Q版猫和老鼠" }))).toBe(
+      "season_finale_unverified",
+    );
+    expect(coverage(finaleCollection(key, { title: "Q版猫和老鼠 第三季" }))).toBe(
+      "season_finale_unverified",
+    );
+  });
+
+  test.each(keys)("%s against a season that finished within the year does not", (key) => {
+    // The same list aired from 2026-01-10: a season that recent may still be relabelled.
+    const recent = s2(
+      titles.map(([title, , runtime], i) => [
+        title,
+        new Date(Date.parse("2026-01-10") + Math.floor(i / 3) * 7 * 86_400_000)
+          .toISOString()
+          .slice(0, 10),
+        runtime,
+      ]),
+    );
+    expect(coverage(finaleCollection(key), { episodes: recent, baseline: "tmdb" })).toBe(
+      "season_finale_unverified",
+    );
+  });
+
+  test("a catalog naming no short proves nothing by counts", () => {
+    const placeholders = s2(
+      titles.map(([, airDate, runtime], i) => [`第 ${i + 1} 集`, airDate, runtime]),
+    );
+    for (const key of keys) {
+      expect(coverage(finaleCollection(key), { episodes: placeholders })).toBe(
+        "season_finale_unverified",
+      );
+    }
+  });
+
+  test("shorts of uneven length leave the stories each entry holds unknown", () => {
+    const uneven = s2().map((ep, i) => (i === 10 ? { ...ep, runtimeMinutes: 14 } : ep));
+    expect(coverage(finaleCollection(keys[0]), { episodes: uneven })).toBe(
+      "season_finale_unverified",
+    );
+  });
+});
