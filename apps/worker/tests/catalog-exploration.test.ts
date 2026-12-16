@@ -2663,10 +2663,18 @@ describe("catalog-group exploration", () => {
   });
 
   test("a preview days before the season began places it, but is no identity evidence (#472, #475)", async () => {
-    // Douban dates it 2026-11-03, four days before S2's E1: the gate places it on S2, but only a
-    // premiere on E1's day stands in for identity.
+    // Douban dates it 2026-11-03, four days before S2's E1, and counts 5 期 with the preview: the
+    // gate places it on S2's 4 episodes, the whole season, but only a premiere on E1's day stands
+    // in for identity.
+    const [s1, s2] = XIAOYOU.seasons;
     const { testDb, mediaId, runJobs, toolReplies } = await setupPremiereGate(
-      { ...XIAOYOU, pubdate: ["2026-11-03(中国大陆)"], tmdbCast: ["另一位演员", "又一位演员"] },
+      {
+        ...XIAOYOU,
+        episodes: 5,
+        pubdate: ["2026-11-03(中国大陆)"],
+        tmdbCast: ["另一位演员", "又一位演员"],
+        seasons: [s1!, { ...s2!, episodes: [...s2!.episodes, ["第4期", "2026-11-28"]] }],
+      },
       { parent: true },
     );
     expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
@@ -2675,6 +2683,17 @@ describe("catalog-group exploration", () => {
       error: "IDENTITY_CHECK_FAILED",
       reason: "insufficient_identity_evidence",
     });
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+  });
+
+  test("a preview on an entry of unknown count places nothing: its positions aren't TMDB's (#475)", async () => {
+    // 0 集: no whole-season mapping can be checked, and one to one would map S2's E1 to the preview.
+    const { testDb, mediaId, runJobs, toolReplies } = await setupPremiereGate(
+      { ...XIAOYOU, pubdate: ["2026-11-03(中国大陆)"], tmdbCast: ["另一位演员", "又一位演员"] },
+      { parent: true },
+    );
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({ ok: false, error: "SEASON_NOT_PLACEABLE" });
     expect(await externalIds(testDb, mediaId)).toEqual([]);
   });
 

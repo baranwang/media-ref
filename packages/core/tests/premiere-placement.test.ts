@@ -9,6 +9,7 @@ import {
 import {
   placeCatalogEntryByPremiere,
   placeCatalogEntrySeasonWithTmdb,
+  rebaseCatalogEntrySegments,
   type TmdbSeasonStructure,
 } from "../src/duplicate-merge-policy.ts";
 import { createFakeOutboundClient } from "../src/outbound.ts";
@@ -697,6 +698,64 @@ describe("a premiere days before a season's episode 1 is its preview (#475)", ()
         ...located,
         leadInDays: undefined,
       }),
+    ).toBeNull();
+  });
+
+  test("a preview never lines up one to one: equal counts map the whole season, non-linear", () => {
+    const located = locateCatalogEntryPremiere(["2024-07-24"], MANG)!;
+    const seasons: Season[] = [{ season: 1, episodeCount: 14, airYear: 2024 }];
+    const placed = placeCatalogEntryByPremiere(entry("忙忙碌碌寻宝藏", 14, 2024), seasons, located);
+    expect(placed).toEqual({
+      placement: {
+        season: 1,
+        rule: "split_episodes",
+        entryEpisodes: 14,
+        premiere: { date: "2024-07-24", airDate: "2024-07-28", leadInDays: 4 },
+      },
+    });
+    if (!placed || "refused" in placed) throw new Error("expected a placement");
+    // TMDB's E1 is not the entry's preview: the entry's E1–14 become the whole season, non-linear.
+    const segment = {
+      season: 1,
+      baseline: "douban" as const,
+      episodeStart: 1,
+      episodeEnd: 14,
+      targetEpisodeStart: 1,
+    };
+    expect(rebaseCatalogEntrySegments([segment], "douban", placed.placement, "tmdb")).toEqual([
+      {
+        season: 1,
+        baseline: "tmdb",
+        episodeStart: 1,
+        episodeEnd: null,
+        targetEpisodeStart: 1,
+        nonLinear: true,
+      },
+    ]);
+    // One fewer (TMDB leaves the preview out) and one more are whole-season too, never linear.
+    for (const episodeCount of [13, 15]) {
+      expect(
+        placeCatalogEntryByPremiere(
+          entry("忙忙碌碌寻宝藏", 14, 2024),
+          [{ season: 1, episodeCount, airYear: 2024 }],
+          located,
+        ),
+      ).toMatchObject({ placement: { rule: "split_episodes", entryEpisodes: 14 } });
+    }
+  });
+
+  test("a preview on an entry of unknown or too few episodes places nothing", () => {
+    const located = locateCatalogEntryPremiere(["2024-07-24"], MANG)!;
+    expect(
+      placeCatalogEntryByPremiere(entry("忙忙碌碌寻宝藏", 0, 2024), MANG_SEASONS, located),
+    ).toBeNull();
+    // 12 episodes on TMDB are fewer than the entry's 13 regular ones: no whole-season mapping.
+    expect(
+      placeCatalogEntryByPremiere(
+        entry("忙忙碌碌寻宝藏", 14, 2024),
+        [{ season: 1, episodeCount: 12, airYear: 2024 }],
+        located,
+      ),
     ).toBeNull();
   });
 });

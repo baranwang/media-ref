@@ -1157,7 +1157,8 @@ export type PremierePlacementResult =
  * #312), and so is a premiere Douban dates before TMDB's on another season's episode (「新西游记
  * 第六季」 premiered a week before TMDB's S6, on S5 E5, and its title places it). A premiere on no
  * episode, days before one season's episode 1, is that season's preview (`leadInDays`, #475): its
- * count may also line up by `leadInCountRule`. The two counts then say how the entry's positions line up on that season: one to one
+ * count lines up by `leadInCountRule` alone, never one to one. Otherwise the two counts say how
+ * the entry's positions line up on that season: one to one
  * (`premiere_date`) when they agree, the entry's count is unknown, or TMDB lists fewer (still
  * airing); as `trailing_extra_episode` when TMDB counts one more, `split_episodes` when TMDB counts
  * its episodes in parts, `one_episode_fewer` when TMDB counts exactly one fewer. Any other count
@@ -1215,15 +1216,15 @@ export function placeCatalogEntryByPremiere(
   // TMDB may list placeholders after a finished season's finale (「第 14 集」, undated): the count
   // without them lines up the entry's episodes when the whole count doesn't (#464).
   const withoutPlaceholders = premiere.seasonEpisodes;
+  // An entry dated from a preview TMDB doesn't list has no positions known to match TMDB's: only
+  // `leadInCountRule`'s whole-season mapping, never a one-to-one one, lines it up.
+  const countRule = premiere.leadInDays === undefined ? premiereCountRule : leadInCountRule;
   const counted =
-    premiereCountRule(only.episodeCount, season.episodeCount) ??
+    countRule(only.episodeCount, season.episodeCount) ??
     (withoutPlaceholders !== undefined &&
     withoutPlaceholders > 0 &&
     withoutPlaceholders < season.episodeCount
-      ? premiereCountRule(only.episodeCount, withoutPlaceholders)
-      : null) ??
-    (premiere.leadInDays !== undefined
-      ? leadInCountRule(only.episodeCount, season.episodeCount)
+      ? countRule(only.episodeCount, withoutPlaceholders)
       : null);
   if (!counted) return null;
   return {
@@ -1241,17 +1242,20 @@ export function placeCatalogEntryByPremiere(
 
 /**
  * How an entry dated from a preview (`CatalogEntryPremiere.leadInDays`, #475) lines up on its
- * season when the usual counts don't: Douban counts the preview TMDB doesn't list, and TMDB may
- * list the rest in parts, some 期 not split. 「忙忙碌碌寻宝藏」's 14 期 are 超前企划, 第1–12期 and
- * 收官篇; tv:259700's S1 lists 24: 第1期, 第2–12期 上/下, 收官篇. More episodes than the entry and
- * at most three parts of each of the rest: the whole entry is the whole season (`split_episodes`).
+ * season, in place of the usual counts: Douban counts the preview TMDB doesn't list, so none of
+ * the entry's positions is known to be TMDB's, and TMDB may list the rest in parts, some 期 not
+ * split. 「忙忙碌碌寻宝藏」's 14 期 are 超前企划, 第1–12期 and 收官篇; tv:259700's S1 lists 24: 第1期,
+ * 第2–12期 上/下, 收官篇. At least as many episodes as the rest of the entry and at most three parts
+ * of each: the whole entry is the whole season, non-linear (`split_episodes`), even when the two
+ * counts agree, since TMDB's E1 need not be the entry's preview. An entry of unknown count places
+ * nothing.
  */
 function leadInCountRule(
   entryCount: number,
   seasonCount: number,
 ): Pick<CatalogEntrySeasonPlacement, "rule" | "entryEpisodes"> | null {
   const rest = entryCount - 1;
-  return rest >= MIN_SPLIT_ENTRY_EPISODES && seasonCount > entryCount && seasonCount <= 3 * rest
+  return rest >= MIN_SPLIT_ENTRY_EPISODES && seasonCount >= rest && seasonCount <= 3 * rest
     ? { rule: "split_episodes", entryEpisodes: entryCount }
     : null;
 }
