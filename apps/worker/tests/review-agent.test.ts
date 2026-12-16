@@ -6422,3 +6422,295 @@ describe("review agent: a correction from a season the catalog lacks, dated by a
     expect(leads).toEqual([]);
   });
 });
+
+// 打歌2026 (#471): Douban 37862630 lists 「打歌2026·X舞台」 as an alias and no episode count; the
+// platforms title the collection by that alias. A correction to S1 1–13 reruns step 1, which must
+// still match the collection by the alias the submission's gate matched it by.
+const DAGE_KEY = "douban:37862630";
+const DAGE_ALIAS = "打歌2026·X舞台";
+
+function dageStub(collectionTitle: string) {
+  return (request: ExternalHttpRequest): ExternalHttpResponse => {
+    if (request.namespace === "douban" && new URL(request.url).pathname.endsWith("/37862630")) {
+      return jsonResponse(request.url, {
+        id: "37862630",
+        title: "打歌2026",
+        original_title: "打歌2026",
+        aka: [DAGE_ALIAS],
+        year: "2026",
+        type: "tv",
+        is_tv: true,
+        episodes_count: 0,
+      });
+    }
+    if (request.namespace === "bilibili" && request.url.includes("season_id=299701")) {
+      const premiere = Date.parse("2026-09-11T12:00:00Z") / 1000;
+      return jsonResponse(request.url, {
+        code: 0,
+        message: "success",
+        result: {
+          season_id: 299701,
+          title: collectionTitle,
+          type: 7,
+          ...premieredOn("2026-09-11 20:00:00"),
+          episodes: Array.from({ length: 13 }, (_, i) => ({
+            id: 299700000 + i,
+            title: `第${i + 1}期`,
+            long_title: "",
+            badge: "",
+            badge_type: 0,
+            section_type: 0,
+            duration: 5400000,
+            pub_time: premiere + i * 7 * 86400,
+          })),
+        },
+      });
+    }
+    return httpStub(request);
+  };
+}
+
+describe("review agent: a correction on a collection titled by the catalog's alias (#471)", () => {
+  const handles: TestDbHandle[] = [];
+
+  afterEach(async () => {
+    while (handles.length > 0) {
+      await handles.pop()!.cleanup();
+    }
+  });
+
+  type Call = [string, ModelToolCall["arguments"]];
+  const fetches: Call[] = [
+    ["get_collection", { namespace: "bilibili", id: "ss299701" }],
+    ["get_catalog_season", { season: 1 }],
+  ];
+  const fetchesEntry: Call[] = [
+    ...fetches,
+    ["get_catalog_entry", { source: "douban", id: "37862630" }],
+  ];
+  /** Corrects the open end to the 13 期 aired, with a reason for every code but `unexplained`. */
+  const correctsTo13 =
+    (queries: Call[], unexplained: readonly string[] = []): ScriptedModel =>
+    (request) => {
+      const turn = turnOf(request);
+      if (turn === 0) return reply(turn, queries);
+      return reply(turn, [
+        [
+          "reject_with_correction",
+          {
+            opinion: "豆瓣集数未知，末期未证实是收官：只映射已播出的第 1–13 期",
+            season: 1,
+            segments: [{ season: 1, episodeStart: 1, episodeEnd: 13, targetEpisodeStart: 1 }],
+            reasons: conflictCodes(request)
+              .filter((code) => !unexplained.includes(code))
+              .map((code) => ({
+                code,
+                reason: `合集标题「${DAGE_ALIAS}」是豆瓣别名；首期 2026-09-11 与豆瓣首播日相同`,
+              })),
+          },
+        ],
+      ]);
+    };
+
+  const run = async (
+    model: ScriptedModel,
+    { collectionTitle = DAGE_ALIAS, storedAliases = true } = {},
+  ) => {
+    const ctx = await setup(
+      model,
+      {},
+      createDefaultAdapterRegistry(),
+      {},
+      dageStub(collectionTitle),
+    );
+    handles.push(ctx.testDb);
+    const id = await ctx.submit("ss299701", {
+      targetExternalKey: DAGE_KEY,
+      segments: [
+        { season: 1, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1, baseline: "douban" },
+      ],
+    });
+    if (!storedAliases) {
+      // A request checked before the catalog evidence kept aliases.
+      await ctx.tick();
+      const cr = await ctx.changeRequest(id);
+      const evidence = cr.evidence as Record<string, any>;
+      expect(evidence.catalog.aliases).toEqual([DAGE_ALIAS]);
+      expect(evidence).not.toHaveProperty("reviewAgent");
+      delete evidence.catalog.aliases;
+      await ctx.testDb.writeDb
+        .updateTable("change_requests")
+        .set({ evidence: JSON.stringify(evidence) as never })
+        .where("id", "=", id)
+        .execute();
+    }
+    await ctx.drain();
+    return { ctx, cr: await ctx.changeRequest(id) };
+  };
+
+  test("打歌2026·X舞台: the catalog evidence keeps the alias, so the correction to 1–13 holds", async () => {
+    const { ctx, cr } = await run(correctsTo13(fetches));
+    const codes = conflictCodes(ctx.outbound.modelRequests[0]!);
+    expect(codes).not.toContain("title_mismatch");
+    expect(codes).toContain("segment_season_episode_count_missing");
+    expect((cr.evidence as Record<string, any>).catalog.aliases).toEqual([DAGE_ALIAS]);
+    expect(cr.status).toBe("rejected");
+    expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({
+      verdict: "reject_with_correction",
+      fallback: null,
+    });
+  });
+
+  test("a request stored without the alias is checked with the alias of the catalog entry the session fetched", async () => {
+    const { cr } = await run(correctsTo13(fetchesEntry), { storedAliases: false });
+    expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({
+      verdict: "reject_with_correction",
+      fallback: null,
+    });
+  });
+
+  test("a request stored without the alias, whose session never fetched the catalog entry, still fails the title", async () => {
+    const { cr } = await run(correctsTo13(fetches), { storedAliases: false });
+    expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({
+      verdict: "reject",
+      fallback: "correction_failed_step1: title_mismatch",
+    });
+  });
+
+  test("a collection titled neither by the title nor by an alias still fails the title without a reason", async () => {
+    const { ctx, cr } = await run(correctsTo13(fetchesEntry, ["title_mismatch"]), {
+      collectionTitle: "打歌2026·幕后花絮",
+    });
+    expect(conflictCodes(ctx.outbound.modelRequests[0]!)).toContain("title_mismatch");
+    expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({
+      verdict: "reject",
+      fallback: "correction_failed_step1: title_mismatch; no_reason_for: title_mismatch",
+    });
+  });
+});
+
+// 贝乐虎睡前故事 (#473): TMDB tv:273374 dates nothing, no first air date and 81 undated episodes in
+// season 1; the platform states 2023. The correction to an open end cannot conflict with a year the
+// catalog does not have.
+const BELEHU_KEY = "tmdb:tv:273374";
+
+function belehuStub(firstAirDate: string | null) {
+  return (request: ExternalHttpRequest): ExternalHttpResponse => {
+    if (/\/tv\/273374\/season\/1/.test(request.url)) {
+      return jsonResponse(request.url, {
+        episodes: Array.from({ length: 81 }, (_, i) => ({
+          episode_number: i + 1,
+          name: i === 0 ? "乌鸦和狐狸" : i === 80 ? "青蛙庸医" : `睡前故事${i + 1}`,
+          air_date: null,
+          runtime: 2,
+        })),
+      });
+    }
+    if (/\/tv\/273374(\?|$)/.test(request.url)) {
+      return jsonResponse(request.url, {
+        id: 273374,
+        name: "贝乐虎睡前故事",
+        original_name: "贝乐虎睡前故事",
+        first_air_date: firstAirDate,
+        seasons: [{ season_number: 1, episode_count: 81, air_date: null }],
+        external_ids: { imdb_id: null, tvdb_id: null },
+      });
+    }
+    return httpStub(request);
+  };
+}
+
+/** 贝乐虎睡前故事 as 腾讯视频 lists it: 81 two-minute entries, no media type, dated 2023. */
+const belehuRegistry = createAdapterRegistry([
+  {
+    ...bilibiliAdapter,
+    async fetchCollection(id, outbound) {
+      const result = await bilibiliAdapter.fetchCollection(id, outbound);
+      if (result.status !== "found") return result;
+      const featureEpisodes = Array.from({ length: 81 }, (_, i) => ({
+        index: i + 1,
+        title: i === 0 ? "乌鸦和狐狸" : i === 80 ? "青蛙庸医" : `睡前故事${i + 1}`,
+        durationSeconds: 120,
+      }));
+      return {
+        ...result,
+        info: {
+          ...result.info,
+          title: "贝乐虎睡前故事",
+          year: 2023,
+          mediaType: null,
+          featureEpisodes,
+          featureEpisodeCount: 81,
+        },
+      };
+    },
+  },
+]);
+
+describe("review agent: a correction on a catalog that dates nothing (#473)", () => {
+  const handles: TestDbHandle[] = [];
+
+  afterEach(async () => {
+    while (handles.length > 0) {
+      await handles.pop()!.cleanup();
+    }
+  });
+
+  const correctsToOpenEnd: ScriptedModel = (request) => {
+    const turn = turnOf(request);
+    if (turn === 0) {
+      return reply(turn, [
+        ["get_collection", { namespace: "bilibili", id: "ss77777" }],
+        ["get_catalog_season", { season: 1 }],
+      ]);
+    }
+    return reply(turn, [
+      [
+        "reject_with_correction",
+        {
+          opinion: "TMDB 没有为任何一集标日期（undatedListing），映射应当开放结束",
+          season: 1,
+          segments: [{ season: 1, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1 }],
+          reasons: conflictCodes(request).map((code) => ({
+            code,
+            reason:
+              "TMDB 没有首播年也没有分集日期，2023 是平台年份；81 集、集名顺序与末集「青蛙庸医」一致",
+          })),
+        },
+      ],
+    ]);
+  };
+
+  const run = async (firstAirDate: string | null) => {
+    const ctx = await setup(correctsToOpenEnd, {}, belehuRegistry, {}, belehuStub(firstAirDate));
+    handles.push(ctx.testDb);
+    const id = await ctx.submit("ss77777", {
+      targetExternalKey: BELEHU_KEY,
+      segments: [
+        { season: 1, episodeStart: 1, episodeEnd: 81, targetEpisodeStart: 1, baseline: "tmdb" },
+      ],
+    });
+    await ctx.drain();
+    return { ctx, cr: await ctx.changeRequest(id) };
+  };
+
+  test("贝乐虎睡前故事: the platform's 2023 has no catalog year to conflict with, so the open-ended correction holds", async () => {
+    const { ctx, cr } = await run(null);
+    expect(conflictCodes(ctx.outbound.modelRequests[0]!)).toEqual(
+      expect.arrayContaining(["year_missing", "segment_year_missing"]),
+    );
+    expect(cr.status).toBe("rejected");
+    expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({
+      verdict: "reject_with_correction",
+      fallback: null,
+    });
+  });
+
+  test("a catalog first-aired in another year still blocks the season's missing year", async () => {
+    const { cr } = await run("2021-05-01");
+    expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({
+      verdict: "reject",
+      fallback: expect.stringMatching(/^correction_failed_step2: .*segment_year_missing/),
+    });
+  });
+});

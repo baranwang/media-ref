@@ -1369,6 +1369,8 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
       withoutEpisodeList?: true;
     }> = [];
     const queries: Array<{ tool: string; arguments: Record<string, unknown> }> = [];
+    /** Aliases get_catalog_entry showed for the request's own catalog entry, by turn (#471). */
+    const catalogEntryAliases: Array<{ step: number; aliases: string[] }> = [];
 
     /** Only what the model saw before the turn it concluded in counts. */
     const fetchedBefore = (conclusionStep: number): SessionFetches => {
@@ -1398,6 +1400,9 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
         seasonEpisodes,
         lastAired,
         checkedAt: ctx.now.toISOString(),
+        catalogAliases: catalogEntryAliases
+          .filter((entry) => entry.step < conclusionStep)
+          .flatMap((entry) => entry.aliases),
       };
     };
     /**
@@ -1556,6 +1561,22 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
         },
         onQueryReplied: (call, result, step) => {
           const args = call.arguments ?? {};
+          // The request's own catalog entry: its aliases name the work as the gate's did (#471).
+          if (
+            call.name === "get_catalog_entry" &&
+            args.source === catalog.namespace &&
+            args.id === catalog.canonicalId &&
+            typeof result === "object" &&
+            result !== null &&
+            "aliases" in result &&
+            Array.isArray(result.aliases)
+          ) {
+            catalogEntryAliases.push({
+              step,
+              aliases: result.aliases.filter((a): a is string => typeof a === "string"),
+            });
+            return;
+          }
           // A baseline catalog without an episode list (Douban, Bangumi) answered with the season
           // itself: that is the whole season there is to fetch.
           if (
@@ -2078,6 +2099,11 @@ interface SessionFetches {
   lastAired: Record<number, number>;
   /** When the session ran, dating the seasons it fetched (CatalogEvidence.checkedAt). */
   checkedAt: string;
+  /**
+   * Aliases of the request's own catalog entry, as get_catalog_entry showed them: a change request
+   * stored before its catalog evidence kept aliases still matches a collection by them (#471).
+   */
+  catalogAliases?: readonly string[];
 }
 
 /** Whether the session fetched the collection and every season of these segments. */
@@ -2101,12 +2127,28 @@ function fetchBlocker(
  */
 function withSessionSeasons(catalog: CatalogEvidence, fetched: SessionFetches): CatalogEvidence {
   return {
-    ...catalog,
+    ...withSessionAliases(catalog, fetched),
     seasonEpisodes: fetched.seasonEpisodes,
     seasonsWithoutEpisodeList: [...fetched.seasonsWithoutEpisodeList],
     reviewedSeasons: [...fetched.seasons],
     checkedAt: fetched.checkedAt,
   };
+}
+
+/**
+ * The catalog with every alias the Evidence Gate matched titles by: those stored with the request's
+ * evidence and those of the catalog entry this session fetched. Rerunning step 1 on a catalog that
+ * lost them fails a collection titled by an alias (打歌2026·X舞台, 豆瓣 37862630) that matched at
+ * submission (#471).
+ */
+function withSessionAliases<T extends Pick<CatalogEvidence, "aliases">>(
+  catalog: T,
+  fetched: SessionFetches,
+): T {
+  const aliases = [
+    ...new Set([...(catalog.aliases ?? []), ...(fetched.catalogAliases ?? [])]),
+  ].filter((a) => typeof a === "string" && a.trim().length > 0);
+  return aliases.length > 0 ? { ...catalog, aliases } : catalog;
 }
 
 /** Why code does not follow the model's approval (ADR 0003 §3), or null when it does. */
@@ -2129,7 +2171,8 @@ function approvalBlocker(
     return `no_reason_for: ${unexplained.join(", ")}`;
   }
   const collection = fetched.fetchedCollections.get(`${cr.namespace}:${cr.nativeId}`)!;
-  const catalog = cr.evidence?.catalog as unknown as CatalogEvidence | undefined;
+  const stored = cr.evidence?.catalog as unknown as CatalogEvidence | undefined;
+  const catalog = stored && withSessionAliases(stored, fetched);
   const runtimeMediaType = runtimeMediaTypeBlocker(catalog, collection, cr, conflictCodes, fetched);
   if (runtimeMediaType) {
     return runtimeMediaType;
@@ -2321,6 +2364,16 @@ function episodeAiredIn(
   return false;
 }
 
+/** Whether the catalog dates no episode of the segment's season: no season year, no air date. */
+function seasonUndated(catalog: CatalogEvidence, segment: Pick<NormalizedSegment, "season">) {
+  const season = catalog.seasons.find((s) => s.season === segment.season);
+  return (
+    (season?.airYear ?? null) === null &&
+    (catalog.seasonEpisodes?.[segment.season] ?? []).every((e) => !e.airDate) &&
+    Object.values(catalog.episodeAirYears?.[segment.season] ?? {}).every((y) => y === null)
+  );
+}
+
 /**
  * Why code does not follow the model's correction (ADR 0003 §4), or null when it does: Evidence
  * Gate step 2 must pass on it, with the catalog and the collection this session fetched.
@@ -2430,6 +2483,11 @@ async function correctionBlocker(
   const yearStartsSegment =
     collection.year !== null &&
     segments.some((s) => segmentStartYear(catalog, s) === collection.year);
+  // A catalog that dates nothing the correction maps (no first-air year, the seasons' episodes all
+  // undated) has no year a platform year could conflict with: the season's missing year is no
+  // evidence either way, whatever year the platform states (贝乐虎睡前故事 tmdb:tv:273374, 81
+  // undated episodes, the platform's 2023: #473).
+  const catalogUndated = catalog.year === null && segments.every((s) => seasonUndated(catalog, s));
   const step2 = evaluateEvidenceGateStep2({
     catalog,
     collection,
@@ -2450,7 +2508,7 @@ async function correctionBlocker(
       !(
         yearUninformative &&
         (c.code === "segment_year_mismatch" ||
-          (c.code === "segment_year_missing" && collection.year === null))
+          (c.code === "segment_year_missing" && (collection.year === null || catalogUndated)))
       ),
   );
   if (blocking.length > 0) {
