@@ -2631,15 +2631,187 @@ describe("catalog-group exploration", () => {
     expect(none.toolReplies[0]).toMatchObject({ ok: false, error: "SEASON_NOT_PLACEABLE" });
   });
 
-  test("a same-title show premiering that day is still judged on identity (#463)", async () => {
-    // The premiere places the entry, but places nothing about whether it is this show.
-    const { testDb, mediaId, runJobs, toolReplies } = await setupPremiereGate(
+  test("a premiere on the day the parent's season began is identity evidence (#472)", async () => {
+    // 「笑有新生2026」 (0 集): TMDB lists none of Douban's cast, the title is not the series' own,
+    // and no count can match. The parent's confirmed link and the premiere on S2's E1 are enough.
+    const { testDb, mediaId, runJobs, toolReplies, parentId } = await setupPremiereGate(
       { ...XIAOYOU, tmdbCast: ["另一位演员", "又一位演员"] },
       { parent: true },
     );
     expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
-    expect(toolReplies[0]).toMatchObject({ ok: false, error: "IDENTITY_CHECK_FAILED" });
+    expect(toolReplies).toEqual([]);
+    const row = await testDb.readDb
+      .selectFrom("media")
+      .select("merged_into_media_id")
+      .where("id", "=", mediaId)
+      .executeTakeFirstOrThrow();
+    expect(row.merged_into_media_id).toBe(parentId);
+  });
+
+  test("a premiere that day is no identity evidence for another title (#472)", async () => {
+    const { testDb, mediaId, runJobs, toolReplies } = await setupPremiereGate(
+      { ...XIAOYOU, title: "另一档喜剧综艺2026", tmdbCast: ["另一位演员", "又一位演员"] },
+      { parent: true },
+    );
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({
+      ok: false,
+      error: "IDENTITY_CHECK_FAILED",
+      reason: "title_mismatch",
+    });
     expect(await externalIds(testDb, mediaId)).toEqual([]);
+  });
+
+  test("a preview days before the season began places it, but is no identity evidence (#472, #475)", async () => {
+    // Douban dates it 2026-11-03, four days before S2's E1: the gate places it on S2, but only a
+    // premiere on E1's day stands in for identity.
+    const { testDb, mediaId, runJobs, toolReplies } = await setupPremiereGate(
+      { ...XIAOYOU, pubdate: ["2026-11-03(中国大陆)"], tmdbCast: ["另一位演员", "又一位演员"] },
+      { parent: true },
+    );
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({
+      ok: false,
+      error: "IDENTITY_CHECK_FAILED",
+      reason: "insufficient_identity_evidence",
+    });
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+  });
+
+  // #474: 「切尔诺贝利·禁区-无人原样而归 第二季」 (Douban 26979223, 2017, 8 集) is tv:64542's S2
+  // (2017, 8), whose parent 「切尔诺贝利·禁区-无人原样而归」 holds it confirmed. TMDB calls the series
+  // 「切尔诺贝利：禁区」, without Douban's subtitle; both originals are 「Чернобыль. Зона отчуждения」.
+  async function setupChernobyl(tmdb: { name: string; originalName: string; s2Year?: number }) {
+    const toolReplies: unknown[] = [];
+    const ctx = await setup({
+      baseline: "douban",
+      type: "tv",
+      title: "切尔诺贝利·禁区-无人原样而归 第二季",
+      originalTitle: "чернобыль зона отчуждения 2 сезон",
+      year: 2017,
+      seasons: [{ season: 1, episodeCount: 8, airYear: 2017 }],
+      externalIds: [],
+      doubanAssociation: "26979223",
+      explorationAgent: { maxDurationMs: 10 * 60_000, clockMs: () => T0.getTime() },
+      extraHttpStub(request) {
+        const url = new URL(request.url);
+        if (url.hostname === "frodo.douban.com" && url.pathname.endsWith("/subject/26979223"))
+          return json(request.url, {
+            title: "切尔诺贝利·禁区-无人原样而归 第二季",
+            original_title: "чернобыль зона отчуждения 2 сезон",
+            year: "2017",
+            is_tv: true,
+            subtype: "tv",
+            episodes_count: 8,
+            actors: [{ name: "康斯坦丁·达维多夫" }, { name: "谢尔盖·罗曼诺维奇" }],
+          });
+        if (request.namespace !== "tmdb") return null;
+        if (url.pathname.endsWith("/search/tv")) return json(request.url, { results: [] });
+        if (url.pathname.endsWith("/tv/64542"))
+          return json(request.url, {
+            id: 64542,
+            name: tmdb.name,
+            original_name: tmdb.originalName,
+            first_air_date: "2014-10-20",
+            seasons: [
+              { season_number: 1, name: "第 1 季", episode_count: 8, air_date: "2014-10-20" },
+              {
+                season_number: 2,
+                name: "第 2 季",
+                episode_count: 8,
+                air_date: `${tmdb.s2Year ?? 2017}-04-24`,
+              },
+            ],
+            credits: { cast: [{ name: "Konstantin Davydov" }, { name: "Sergey Romanovich" }] },
+            external_ids: {},
+          });
+        return null;
+      },
+      invokeModel(request) {
+        const last = request.messages.at(-1);
+        if (last?.role === "tool") {
+          toolReplies.push(JSON.parse(last.content));
+          return callTool("mark_not_found", { reason: "rejected" });
+        }
+        return callTool("submit_tmdb_id", { nativeId: "tv:64542", season: 2 });
+      },
+    });
+    const parent = await ctx.testDb.writeDb
+      .insertInto("media")
+      .values({
+        type: "tv",
+        baseline: "tmdb",
+        title: "切尔诺贝利·禁区-无人原样而归",
+        original_title: "Чернобыль. Зона отчуждения",
+        year: 2014,
+        seasons: JSON.stringify([
+          { season: 1, episodeCount: 8, airYear: 2014 },
+          { season: 2, episodeCount: 8, airYear: tmdb.s2Year ?? 2017 },
+        ]),
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await ctx.testDb.writeDb
+      .insertInto("associations")
+      .values({
+        media_id: parent.id,
+        namespace: "tmdb",
+        native_id: "tv:64542",
+        status: "confirmed",
+        is_external_id: true,
+        source: "sync",
+      })
+      .execute();
+    const mergedInto = async () =>
+      (
+        await ctx.testDb.readDb
+          .selectFrom("media")
+          .select("merged_into_media_id")
+          .where("id", "=", ctx.mediaId)
+          .executeTakeFirstOrThrow()
+      ).merged_into_media_id;
+    return { ...ctx, parentId: parent.id, toolReplies, mergedInto };
+  }
+
+  test("a season whose title adds a subtitle to TMDB's joins its parent's series (#474)", async () => {
+    const { runJobs, toolReplies, parentId, mergedInto } = await setupChernobyl({
+      name: "切尔诺贝利：禁区",
+      originalName: "Чернобыль. Зона отчуждения",
+    });
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies).toEqual([]);
+    expect(await mergedInto()).toBe(parentId);
+  });
+
+  test("the same original title without the season marker is a near title too (#474)", async () => {
+    // TMDB's Chinese title shares nothing with Douban's: the originals alone tell them one show.
+    const { runJobs, toolReplies, parentId, mergedInto } = await setupChernobyl({
+      name: "禁区",
+      originalName: "Чернобыль. Зона отчуждения",
+    });
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies).toEqual([]);
+    expect(await mergedInto()).toBe(parentId);
+  });
+
+  test("another title, or a near one whose season is of another year, is still refused (#474)", async () => {
+    const other = await setupChernobyl({ name: "无人生还", originalName: "Никто не вернётся" });
+    expect(await other.runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(other.toolReplies[0]).toMatchObject({
+      ok: false,
+      error: "IDENTITY_CHECK_FAILED",
+      reason: "title_mismatch",
+    });
+    expect(await other.mergedInto()).toBeNull();
+    // S2 of 2019: the season doesn't place, so the near title proves nothing.
+    const era = await setupChernobyl({
+      name: "切尔诺贝利：禁区",
+      originalName: "Чернобыль. Зона отчуждения",
+      s2Year: 2019,
+    });
+    expect(await era.runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(era.toolReplies[0]).toMatchObject({ ok: false });
+    expect(await era.mergedInto()).toBeNull();
   });
 
   test("a title naming another season than the premiere's is refused (#463)", async () => {

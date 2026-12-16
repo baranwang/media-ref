@@ -31,6 +31,13 @@ export interface CatalogEntryPremiere {
    */
   imdbConflict?: string;
   /**
+   * Set when the premiere matched no episode, but came this many days (2 to
+   * `MAX_LEAD_IN_DAYS`) before episode 1 of one season (#475): Douban dates the show from a
+   * preview TMDB doesn't list (「忙忙碌碌寻宝藏」's 超前企划 2024-07-24, four days before tv:259700's
+   * S1 E1). It places the entry, but is no evidence of identity.
+   */
+  leadInDays?: number;
+  /**
    * TMDB's episode count of that season without the placeholders it lists after a finished
    * season's finale (#464): 「中国好声音2022」 is tv:108210's S11, 15 episodes on TMDB, the last two
    * only 「第 14 集」「第 15 集」 with no air date, so 13. Set only when TMDB lists such placeholders.
@@ -52,6 +59,8 @@ const DAY_MS = 86_400_000;
 const FINISHED_SEASON_DAYS = 365;
 /** A premiere and an episode this far apart or closer are one airing, told in two time zones. */
 const PREMIERE_TOLERANCE_DAYS = 1;
+/** A premiere this many days or fewer before a season's episode 1 may be its preview (#475). */
+const MAX_LEAD_IN_DAYS = 7;
 /** A series with more regular seasons than this is not read episode by episode. */
 export const MAX_PREMIERE_SEASONS = 40;
 
@@ -60,7 +69,8 @@ export const MAX_PREMIERE_SEASONS = 40;
  * day of one of its dates, the first date (in the order Douban lists them) that any episode
  * matches deciding. Matches in more than one season place nothing (a daily show, or seasons
  * airing side by side); within one season the earliest episode is the start. Season 0 is never
- * one. Null when no date matches.
+ * one. With no date matching any episode, a date a few days before one season's episode 1 places
+ * the entry there as its preview (`locateLeadInPremiere`, #475). Null when nothing does.
  */
 export function locateCatalogEntryPremiere(
   dates: readonly string[],
@@ -88,6 +98,65 @@ export function locateCatalogEntryPremiere(
       firstEpisode: first.episode,
       premiereDate: date,
       airDate: first.airDate,
+      ...(seasonEpisodes === null ? {} : { seasonEpisodes }),
+    };
+  }
+  return locateLeadInPremiere(dates, episodes, now);
+}
+
+/**
+ * The season a premiere matching no episode leads into (#475): Douban may date a show from a
+ * preview (超前企划, 先导片) aired days before TMDB's episode 1, and TMDB lists none. Only when no
+ * date matched any episode, and then the first date that falls a few days (2 to
+ * `MAX_LEAD_IN_DAYS`) before episode 1 of a regular season, and within no season's run (first to
+ * last dated episode): a date between two episodes of an airing season is no preview of the next
+ * one. Two seasons starting within the window place nothing.
+ */
+function locateLeadInPremiere(
+  dates: readonly string[],
+  episodes: SeriesEpisodeAirDates,
+  now: number,
+): Omit<CatalogEntryPremiere, "imdbConflict"> | null {
+  const runs: { season: number; first: number; last: number; firstAirDate: string | null }[] = [];
+  for (const [season, list] of episodes) {
+    if (season <= 0) continue;
+    const dated = list.flatMap(({ airDate }) => {
+      const aired = airDate ? Date.parse(`${airDate}T00:00:00Z`) : Number.NaN;
+      return Number.isNaN(aired) ? [] : [aired];
+    });
+    if (dated.length === 0) continue;
+    const e1 = list.find((e) => e.episode === 1);
+    runs.push({
+      season,
+      first: Math.min(...dated),
+      last: Math.max(...dated),
+      firstAirDate: e1?.airDate ?? null,
+    });
+  }
+  for (const date of dates) {
+    const day = Date.parse(`${date}T00:00:00Z`);
+    if (Number.isNaN(day)) continue;
+    if (runs.some((r) => r.first <= day && day <= r.last)) continue;
+    const led = runs.filter((r) => {
+      if (!r.firstAirDate) return false;
+      const aired = Date.parse(`${r.firstAirDate}T00:00:00Z`);
+      // Episode 1 must open the season's run: nothing of it aired before.
+      return (
+        aired === r.first &&
+        aired - day > PREMIERE_TOLERANCE_DAYS * DAY_MS &&
+        aired - day <= MAX_LEAD_IN_DAYS * DAY_MS
+      );
+    });
+    if (led.length > 1) return null;
+    if (led.length === 0) continue;
+    const { season, first, firstAirDate } = led[0]!;
+    const seasonEpisodes = seasonEpisodesWithoutPlaceholders(season, episodes, now);
+    return {
+      season,
+      firstEpisode: 1,
+      premiereDate: date,
+      airDate: firstAirDate!,
+      leadInDays: Math.round((first - day) / DAY_MS),
       ...(seasonEpisodes === null ? {} : { seasonEpisodes }),
     };
   }

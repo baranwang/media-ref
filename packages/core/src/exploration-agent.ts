@@ -2267,6 +2267,55 @@ function hasOwnExternalIds(rival: TmdbIdentityDetails, candidate: TmdbIdentityDe
   );
 }
 
+/**
+ * A season marker ending a title in any script: 「第二季」, 「Season 2」, 「2nd season」, the Russian
+ * 「2 сезон」 / 「сезон 2」 (#474).
+ */
+const ANY_SCRIPT_SEASON_SUFFIX =
+  /[\s\p{P}]*(?:第\s*[0-9一二三四五六七八九十]{1,3}\s*季|season\s*\d{1,2}|\d{1,2}(?:st|nd|rd|th)?\s+season|\d{1,2}\s*сезон|сезон\s*\d{1,2})$/iu;
+
+/** Punctuation that sets a subtitle apart from its title: 「切尔诺贝利·禁区-无人原样而归」. */
+const SUBTITLE_SEPARATOR = /[\p{P}\p{S}]/gu;
+
+/**
+ * Whether the entry and `candidate` name one work by titles that differ only as one series' titles
+ * do (#474): the original titles are the same without their season markers, case and punctuation
+ * aside (「чернобыль зона отчуждения 2 сезон」 and 「Чернобыль. Зона отчуждения」), or one title is
+ * another and a subtitle set apart by punctuation (「切尔诺贝利·禁区-无人原样而归」 is 「切尔诺贝利：禁区」
+ * and 「无人原样而归」). Never enough by itself: the caller wants the season placed on the parent's
+ * confirmed series, with the entry's year and count.
+ */
+function hasNearTitle(
+  media: ExplorationTargetMedia,
+  source: TmdbLookupSourceContext,
+  candidate: TmdbIdentityDetails,
+): boolean {
+  const bare = (title: string | null | undefined) =>
+    title ? title.trim().replace(ANY_SCRIPT_SEASON_SUFFIX, "").trim() : "";
+  const key = (title: string) => normalizeTitleForComparison(title);
+  const ownOriginal = key(bare(media.snapshot.originalTitle));
+  if (ownOriginal.length >= 2 && ownOriginal === key(bare(candidate.snapshot.originalTitle)))
+    return true;
+  const own = [media.snapshot.title, media.snapshot.originalTitle, ...source.aliases].map(bare);
+  const theirs = [
+    candidate.snapshot.title,
+    candidate.snapshot.originalTitle,
+    ...candidate.aliases,
+  ].map(bare);
+  const withSubtitle = (long: string, short: string) => {
+    const shortKey = key(short);
+    if (shortKey.length < 4) return false;
+    for (const { index } of long.matchAll(SUBTITLE_SEPARATOR)) {
+      if (key(long.slice(0, index)) !== shortKey) continue;
+      // A year or number after it is no subtitle: 「某剧 (2019)」 is that year's 「某剧」.
+      const subtitle = key(long.slice(index + 1));
+      return subtitle.length >= 2 && !/^\d+$/u.test(subtitle);
+    }
+    return false;
+  };
+  return own.some((a) => theirs.some((b) => withSubtitle(a, b) || withSubtitle(b, a)));
+}
+
 function evaluateTmdbIdentityMatch(
   media: ExplorationTargetMedia,
   source: TmdbLookupSourceContext,
@@ -2282,6 +2331,11 @@ function evaluateTmdbIdentityMatch(
    * year (a 年番, #241): that year check replaces the whole-show one, which a later 年番 fails.
    */
   rangeVerified = false,
+  /**
+   * The placed season is on a series another media holds confirmed: the parent's link lets a near
+   * title (`hasNearTitle`) through to the other evidence (#474).
+   */
+  parentSeries = false,
 ): TmdbIdentityMatch {
   if (candidate.type !== media.type) return { reason: "type_mismatch" };
 
@@ -2302,8 +2356,26 @@ function evaluateTmdbIdentityMatch(
   if (sharedId) return { matchedBy: sharedId };
 
   const titleCount = countMatchedIndependentTitles(media, source, candidate, rangeVerified);
-  if (titleCount === 0) return { reason: "title_mismatch" };
   const { year, seasons } = candidate.snapshot;
+  const sameSeason =
+    media.type === "tv" &&
+    seasons.some(
+      (s) =>
+        s.season > 0 &&
+        s.airYear != null &&
+        s.episodeCount >= MIN_IDENTITY_SEASON_EPISODES &&
+        source.seasons.some(
+          (target) => target.airYear === s.airYear && target.episodeCount === s.episodeCount,
+        ),
+    );
+  // A season placed on the parent's confirmed series, of the entry's own year and count, lets a
+  // near title through to the other evidence (#474); anything else whose titles differ is another
+  // work.
+  if (
+    titleCount === 0 &&
+    !(placedSeason && parentSeries && sameSeason && hasNearTitle(media, source, candidate))
+  )
+    return { reason: "title_mismatch" };
   const targetYears = [source.year, ...source.seasons.map((s) => s.airYear)].filter(
     (y) => y != null,
   );
@@ -2317,17 +2389,6 @@ function evaluateTmdbIdentityMatch(
     return { reason: "year_mismatch" };
   }
 
-  const sameSeason =
-    media.type === "tv" &&
-    seasons.some(
-      (s) =>
-        s.season > 0 &&
-        s.airYear != null &&
-        s.episodeCount >= MIN_IDENTITY_SEASON_EPISODES &&
-        source.seasons.some(
-          (target) => target.airYear === s.airYear && target.episodeCount === s.episodeCount,
-        ),
-    );
   if (
     titleCount >= 2 ||
     sameSeason ||
@@ -3209,6 +3270,25 @@ function createTmdbLookup(
     if (placeEntrySeason(candidate, true)?.rule !== "named_season_unknown_count") return false;
     return isConfirmedParentOnce(candidate);
   };
+  /**
+   * Whether this per-season Douban entry's premiere places it on `candidate`, a series another
+   * media holds confirmed, on the day that season's episode 1 aired, with no refusal (#472). The
+   * parent's own link stands in for identity, as for `namedSeasonPlacesEntry`: 「笑有新生2026」 (0
+   * 集) premiered 2026-11-07, the day tv:306845's S2 E1 aired. A preview days earlier
+   * (`leadInDays`, #475) places, but is no such evidence.
+   */
+  const premierePlacesEntry = async (candidate: TmdbIdentityDetails, signal: AbortSignal) => {
+    if (ctx.media.type !== "tv" || !candidate.externalIds.tmdb) return false;
+    const confirmed = await isConfirmedParentOnce(candidate);
+    if (!confirmed) return false;
+    const placed = await placeEntryByPremiere(candidate, confirmed, signal);
+    return (
+      placed !== null &&
+      "placement" in placed &&
+      placed.placement.premiere !== undefined &&
+      placed.placement.premiere.leadInDays === undefined
+    );
+  };
   const submit = async (
     candidate: TmdbIdentityDetails,
     budget = taskBudget,
@@ -3223,6 +3303,7 @@ function createTmdbLookup(
       candidate,
       placedSeason,
       entryRange !== null,
+      placedSeason && (await isConfirmedParentOnce(candidate)),
     );
     if ("reason" in match) return match;
     const byTitle = match.matchedBy === "title";
@@ -3250,7 +3331,10 @@ function createTmdbLookup(
       // A rival the same placement rules reach has the same evidence the submission relied on.
       const rivalRange = entryRange !== null && (await couldHoldEntryRange(other, budget.signal));
       const rivalPlaced =
-        (seasonPlaced && (countPlacesEntry(other) || (await namedSeasonPlacesEntry(other)))) ||
+        (seasonPlaced &&
+          (countPlacesEntry(other) ||
+            (await namedSeasonPlacesEntry(other)) ||
+            (await premierePlacesEntry(other, budget.signal)))) ||
         rivalRange;
       // The submission is the parent's confirmed series and holds the entry on the season its title
       // names. A same-title show none of whose listed seasons holds it by year and count is another
@@ -3278,6 +3362,7 @@ function createTmdbLookup(
         other,
         rivalPlaced,
         rivalRange,
+        rivalPlaced && (await isConfirmedParentOnce(other)),
       );
       if ("matchedBy" in rival && (byTitle || rival.matchedBy !== "title")) {
         return { reason: "ambiguous_tmdb_find" };
@@ -3293,6 +3378,7 @@ function createTmdbLookup(
     placeEntryByPremiere,
     countPlacesEntry,
     namedSeasonPlacesEntry,
+    premierePlacesEntry,
     checkEntryRange,
     isConfirmedParent,
   };
@@ -3513,10 +3599,15 @@ async function runTmdbAgentFallback(
               "The target's single season does not match that TMDB season by its premiere date (the date that season's episode 1 aired, on a series already in the library), by air year and episode count (the same count, or parts of its episodes in the season its title names), nor, with its episode count still unknown (0), by the season its title names in the same air year on a series already in the library. If no season does, call `mark_not_found`.",
           };
         }
-        // Only a count match, or the season its title names on the parent's confirmed series
-        // (#434), is identity evidence; the identity check still decides the rest.
+        // Only a count match, the season its title names on the parent's confirmed series (#434),
+        // or its premiere on the day that season's episode 1 aired there (#472), is identity
+        // evidence; the identity check still decides the rest.
         placedSeason =
-          lookup.countPlacesEntry(candidate) || (await lookup.namedSeasonPlacesEntry(candidate));
+          lookup.countPlacesEntry(candidate) ||
+          (await lookup.namedSeasonPlacesEntry(candidate)) ||
+          (byPremiere !== null &&
+            byPremiere.placement.season === args.season &&
+            (await lookup.premierePlacesEntry(candidate, budget.signal)));
       }
       const result = await lookup.submit(candidate, budget, placedSeason);
       if (!("status" in result))

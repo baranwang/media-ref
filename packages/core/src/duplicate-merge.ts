@@ -17,6 +17,7 @@ import {
   loadMediaMergeCandidateSnapshotInTx,
   resolveCanonicalMediaIdInTx,
   titlesWithoutPlacedSeasonNumber,
+  titlesWithoutPlacedSeasonYear,
   tmdbSeasonStructure,
   verifyAutoMergeEligibilityInTx,
   type CatalogEntryRange,
@@ -648,11 +649,17 @@ async function recheckConflict(
     }
     if (
       (!c.match && !c.fromHolder && target.id !== c.mediaId) ||
-      // The entry's own title without the season number it was placed by: 「花样男子2」 (#262).
-      !corroborates(
-        source,
-        titlesWithoutPlacedSeasonNumber([source.title, source.originalTitle], placedSeason),
-      ) ||
+      // The entry's own title without the season number it was placed by: 「花样男子2」 (#262),
+      // or the air year of that season: 「创造营2020」 (#472).
+      !corroborates(source, [
+        ...titlesWithoutPlacedSeasonNumber([source.title, source.originalTitle], placedSeason),
+        ...titlesWithoutPlacedSeasonYear(
+          [source.title, source.originalTitle],
+          placedSeason === null
+            ? null
+            : seriesSeasons?.seasons.find((s) => s.season === placedSeason)?.airYear,
+        ),
+      ]) ||
       !corroborates(target, [])
     ) {
       return "conflicting_catalog_evidence";
