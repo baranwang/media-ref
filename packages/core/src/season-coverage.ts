@@ -757,6 +757,10 @@ const PREVIEW_INSTALLMENT_PATTERN = /^((?:超前|先导)[^\s（(:：]{2,})/u;
 const PREVIEW_PART_PATTERN =
   /^\s*(?:([上中下])(?=$|[\s:：（(])|[（(]\s*([上中下一二三四五六七八九十])\s*[)）])/u;
 
+/** The most entries tried for each part of a preview split on the platform, and combinations of them. */
+const PREVIEW_PART_ALTERNATIVES = 4;
+const PREVIEW_PART_COMBINATIONS = 64;
+
 /** A clip cut from a preview rather than its broadcast: 「超前聚会彩蛋：片段」 (#469). */
 const PREVIEW_CLIP_PATTERN = /彩蛋|片段|花絮|预告|看点|纯享|加更|精编|直拍|幕后|集锦|cut|clip/iu;
 
@@ -1013,14 +1017,23 @@ function airDatesReachFinale(
     return (used: ReadonlySet<FeatureEpisode>): FeatureEpisode[][] => {
       const listings = singles.filter(([entry]) => !used.has(entry!));
       if (part !== "") return listings;
-      const split = new Map<string, FeatureEpisode>();
-      for (const c of candidates)
-        if (c.part !== "" && !used.has(c.entry) && !split.has(c.part)) split.set(c.part, c.entry);
-      if (
-        coversCatalogPart(new Set(split.keys()), "", 0) &&
-        runsFor(ep.runtimeMinutes, [...split.values()]) !== false
-      )
-        listings.push([...split.values()]);
+      // Each part's entries, a few at most, so a wrong one listed first still leaves the others
+      // to try (#469 review: a 20-minute 「超前聚会上」 ahead of the 60-minute one).
+      const split = new Map<string, FeatureEpisode[]>();
+      for (const c of candidates) {
+        if (c.part === "" || used.has(c.entry)) continue;
+        const alternatives = split.get(c.part) ?? [];
+        if (alternatives.length < PREVIEW_PART_ALTERNATIVES) alternatives.push(c.entry);
+        split.set(c.part, alternatives);
+      }
+      if (!coversCatalogPart(new Set(split.keys()), "", 0)) return listings;
+      let combinations: FeatureEpisode[][] = [[]];
+      for (const alternatives of split.values())
+        combinations = combinations.flatMap((chosen) =>
+          alternatives.map((entry) => [...chosen, entry]),
+        );
+      for (const combination of combinations.slice(0, PREVIEW_PART_COMBINATIONS))
+        if (runsFor(ep.runtimeMinutes, combination) !== false) listings.push(combination);
       return listings;
     };
   };
@@ -1327,7 +1340,7 @@ function matchesSeasonEpisodes(
     .toSorted((a, b) => a.index - b.index)
     .at(-1);
   const penultimateName = subtitle(penultimate?.title ?? "", info.title);
-  const closingMinutes = closing?.durationSeconds ? closing.durationSeconds / 60 : null;
+  const closingParts = closing ? closingBroadcast(closing, featureEpisodes, info.title) : null;
   const closingTitles =
     scope.prefixEnd === null &&
     scope.season !== 0 &&
@@ -1337,20 +1350,28 @@ function matchesSeasonEpisodes(
     !!finale &&
     !!penultimate &&
     !!closing &&
+    !!closingParts &&
     matchedTitleEpisode === penultimate.episode &&
     SEASON_FINALE_PATTERN.test(finale.title ?? "") &&
     [closing.title, closing.longTitle].some(
       (label) => !!label && SEASON_FINALE_PATTERN.test(label),
     ) &&
-    (penultimateName === null ||
-      !storyNames([closing.title, closing.longTitle]).includes(penultimateName)) &&
-    !!finale.airDate &&
-    !!closing.airDate &&
-    Math.abs(Date.parse(closing.airDate.slice(0, 10)) - Date.parse(finale.airDate.slice(0, 10))) <=
-      DATED_BROADCAST_DAYS * 86_400_000 &&
+    closingParts.every(
+      (part) =>
+        (penultimateName === null ||
+          !storyNames([part.title, part.longTitle]).includes(penultimateName)) &&
+        !!finale.airDate &&
+        !!part.airDate &&
+        Math.abs(Date.parse(part.airDate.slice(0, 10)) - Date.parse(finale.airDate.slice(0, 10))) <=
+          DATED_BROADCAST_DAYS * 86_400_000,
+    ) &&
     !!finale.runtimeMinutes &&
-    closingMinutes !== null &&
-    Math.abs(closingMinutes - finale.runtimeMinutes) <= finale.runtimeMinutes * DATED_RUNTIME_SHARE;
+    closingParts.every((part) => !!part.durationSeconds) &&
+    Math.abs(
+      closingParts.reduce((sum, part) => sum + part.durationSeconds!, 0) / 60 -
+        finale.runtimeMinutes,
+    ) <=
+      finale.runtimeMinutes * DATED_RUNTIME_SHARE;
   // Every catalog episode, the finale included, aired the same day as a broadcast of the collection:
   // whole-season claims only, on a complete catalog of broadcasts whose finale has aired (#461).
   const byAirDates =
@@ -1389,6 +1410,86 @@ function matchesSeasonEpisodes(
 
 /** A broadcast that closes the season: an entry after the final installment saying so. */
 const SEASON_FINALE_PATTERN = /收官|总决赛|大结局|最终[期集回话篇]/u;
+
+const CHINESE_PART_NUMBERS = "一二三四五六七八九十";
+
+/**
+ * The part a closing entry's label names and the name it is a part of: 「收官宴」 and 「上」 for
+ * 「收官宴（上）：众人欢聚一堂」, 「收官宴上：…」 or 「上：收官宴」; part "" for a label naming none.
+ * Null when the label names a part elsewhere (「收官宴：回顾（上）」), or two, so cannot be read safely.
+ */
+function closingPart(
+  label: string,
+  collectionTitle: string,
+): { stem: string; part: string } | null {
+  const text = withoutCollectionTitle(label, collectionTitle);
+  const lead = leadingPart(label, collectionTitle);
+  const rest = lead
+    ? text.replace(
+        /^(第\s*\d+\s*[期集话話回])\s*(?:[上中下]|\(\s*[上中下]\s*\))|^[上中下](?=\s*:)/u,
+        "$1",
+      )
+    : text;
+  const heading =
+    rest
+      .split(":")
+      .map((segment) => segment.trim())
+      .find(Boolean) ?? "";
+  const match = heading.match(/^(.*?)\s*(?:\(\s*([上中下一二三四五六七八九十])\s*\)|([上中下]))$/u);
+  const trailing = match ? (match[2] ?? match[3])! : "";
+  if (lead && trailing) return null;
+  const part = lead || trailing;
+  if (!part && /\(\s*[上中下一二三四五六七八九十]\s*\)/u.test(text)) return null;
+  const stem = (match ? match[1]! : heading).trim();
+  return part && !stem ? null : { stem, part };
+}
+
+/**
+ * The entries making up the collection's closing broadcast (#469 review): the closing entry alone
+ * when its labels name no part; when they do, its parts with the same name, each part once, the
+ * closing entry the last of them (下, or the highest of (一)(二)…) and none missing (上 and 下, or
+ * (一) up to it), so an upper half is never taken for the whole. Null when they cannot be told.
+ */
+function closingBroadcast(
+  closing: FeatureEpisode,
+  entries: readonly FeatureEpisode[],
+  collectionTitle: string,
+): FeatureEpisode[] | null {
+  /** The one part an entry's labels name ("" for none) and their names; null when unclear. */
+  const partOf = (entry: FeatureEpisode) => {
+    const parsed = [entry.title, entry.longTitle].flatMap((label) =>
+      label ? [closingPart(label, collectionTitle)] : [],
+    );
+    if (parsed.includes(null)) return null;
+    const named = parsed.filter((p) => p!.part !== "");
+    const parts = new Set(named.map((p) => p!.part));
+    if (parts.size > 1) return null;
+    return { part: [...parts][0] ?? "", stems: new Set(named.map((p) => p!.stem)) };
+  };
+  const own = partOf(closing);
+  if (!own) return null;
+  if (own.part === "") return [closing];
+  const parts = new Map<string, FeatureEpisode>();
+  for (const entry of entries) {
+    if (entry.index > closing.index || isVarietyExtraEpisode(entry)) continue;
+    if (otherVersionCut(entry, collectionTitle)) continue;
+    const other = partOf(entry);
+    if (!other || other.part === "" || ![...other.stems].some((stem) => own.stems.has(stem)))
+      continue;
+    if (parts.has(other.part)) return null;
+    parts.set(other.part, entry);
+  }
+  const labels = new Set(parts.keys());
+  if ([...labels].every((part) => "上中下".includes(part))) {
+    if (own.part !== "下" || !labels.has("上")) return null;
+  } else {
+    const numbers = [...labels].map((part) => CHINESE_PART_NUMBERS.indexOf(part) + 1);
+    const highest = Math.max(...numbers);
+    if (numbers.includes(0) || highest < 2 || numbers.length !== highest) return null;
+    if (CHINESE_PART_NUMBERS.indexOf(own.part) + 1 !== highest) return null;
+  }
+  return [...parts.values()];
+}
 
 /**
  * Whether the labels show every part of an installment: an unsplit entry; with 上/中/下, the 下

@@ -4090,6 +4090,90 @@ describe("season coverage of 大神版 collections by grouped air dates and clos
     }
   });
 
+  test("an upper half of a split 收官宴 does not close S6 alone", () => {
+    // Codex on #469: an 80-minute 「收官宴（上）」 meets a 100-minute 「收官晚宴」 within the window.
+    const episodes = s6.map((ep) => (ep.episode === 14 ? { ...ep, runtimeMinutes: 100 } : ep));
+    const check = (info: CollectionInfo) =>
+      wholeSeasonCoverage("109096", "密室大逃脱大神版", 6, 2024, episodes, info, "douban");
+    const upper: Row = ["39", "收官宴（上）：众人欢聚一堂", 4800, "2024-10-23"];
+    expect(check(collection(6, (row) => (closing(row) ? upper : row)))).toBe(
+      "season_finale_unverified",
+    );
+    // Both halves, the closing entry the 下, run the finale's length together.
+    const both = finaleCollection(samples[6].key, { map: (row) => (closing(row) ? upper : row) });
+    const withLower = {
+      ...both,
+      featureEpisodes: [
+        ...both.featureEpisodes,
+        {
+          index: 40,
+          title: "40",
+          longTitle: "收官宴（下）：全员回顾名场面",
+          durationSeconds: 1200,
+          airDate: "2024-10-23",
+        },
+      ],
+      featureEpisodeCount: both.featureEpisodes.length + 1,
+    };
+    expect(check(withLower)).toBeNull();
+    // The 下 alone does not.
+    expect(
+      check({
+        ...withLower,
+        featureEpisodes: withLower.featureEpisodes.filter((ep) => ep.longTitle !== upper[1]),
+      }),
+    ).toBe("season_finale_unverified");
+  });
+
+  test("each part of a split preview may be listed by any of its entries", () => {
+    // Codex on #469: an unsplit 120-minute 「超前聚会」 against 「超前聚会上」 entries of 20 and 60
+    // minutes and a 60-minute 「超前聚会下」: only 60 + 60 lists it.
+    const episodes = [
+      { episode: 1, title: "超前聚会", airDate: "2026-07-08", runtimeMinutes: 120 },
+      ...s8.slice(2).map((ep, i) => ({ ...ep, episode: i + 2 })),
+    ];
+    const base = collection(8, (row) =>
+      String(row[1]).startsWith("超前聚会上")
+        ? [row[0]!, row[1]!, 3600, "2026-07-06"]
+        : String(row[1]).startsWith("超前聚会下")
+          ? [row[0]!, row[1]!, 3600, row[3]!]
+          : row,
+    );
+    const short = {
+      index: 0,
+      title: "1",
+      longTitle: "超前聚会上：抢先看正片",
+      durationSeconds: 1200,
+      // Beside the 「超前聚会下」, the 60-minute 「超前聚会上」 a day earlier: no day runs 120 minutes.
+      airDate: "2026-07-07",
+    };
+    const info = {
+      ...base,
+      featureEpisodes: [short, ...base.featureEpisodes].map((ep, i) => ({ ...ep, index: i + 1 })),
+      featureEpisodeCount: base.featureEpisodes.length + 1,
+    };
+    const check = (collectionInfo: CollectionInfo) =>
+      wholeSeasonCoverage(
+        "109096",
+        "密室大逃脱大神版",
+        8,
+        2026,
+        episodes,
+        collectionInfo,
+        "douban",
+      );
+    expect(check(info)).toBeNull();
+    // With the 60-minute 「超前聚会上」 gone, 20 + 60 is too short.
+    expect(
+      check({
+        ...info,
+        featureEpisodes: info.featureEpisodes.filter(
+          (ep) => !ep.longTitle?.startsWith("超前聚会上：全员"),
+        ),
+      }),
+    ).toBe("season_finale_unverified");
+  });
+
   test("S6's titles must reach the penultimate episode for 收官宴 to close it", () => {
     const short = collection(6, (row) => (row[1] === "大神版：学园魅影（下）" ? null : row));
     expect(coverage(6, short)).toBe("season_finale_unverified");
