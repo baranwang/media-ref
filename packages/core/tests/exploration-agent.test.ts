@@ -3996,6 +3996,69 @@ describe("season coverage of 大神版 collections by grouped air dates and clos
     ).toBeNull();
   });
 
+  test("entries labelled with one part twice do not stand for both by length", () => {
+    // Codex on #469: two 80-minute 「第N期上」 run 80 + 70 to within the window and each fits 上 or
+    // 下 by length alone, yet neither is 下; a part label settles which part an entry is.
+    const episodes: SeasonEpisode[] = [
+      { episode: 1, title: "第1期（上）", airDate: "2026-07-01", runtimeMinutes: 80 },
+      { episode: 2, title: "第1期（下）", airDate: "2026-07-01", runtimeMinutes: 70 },
+      { episode: 3, title: "第2期（上）", airDate: "2026-07-08", runtimeMinutes: 80 },
+      { episode: 4, title: "第2期（下）", airDate: "2026-07-08", runtimeMinutes: 70 },
+    ];
+    const entry = (index: number, part: string, airDate: string, n: number) => ({
+      index,
+      title: `第${n}期${part}`,
+      longTitle: `第${n}期${part}：片段${index}`,
+      durationSeconds: 4800,
+      airDate,
+    });
+    const check = (featureEpisodes: CollectionInfo["featureEpisodes"]) =>
+      wholeSeasonCoverage(
+        "109096",
+        "密室大逃脱大神版",
+        8,
+        2026,
+        episodes,
+        {
+          ...finaleCollection(samples[8].key),
+          featureEpisodes,
+          featureEpisodeCount: featureEpisodes.length,
+        },
+        "douban",
+      );
+    expect(
+      check([
+        entry(1, "上", "2026-07-01", 1),
+        entry(2, "上", "2026-07-01", 1),
+        entry(3, "上", "2026-07-08", 2),
+        entry(4, "上", "2026-07-08", 2),
+      ]),
+    ).toBe("season_finale_unverified");
+    // One entry labelled 上 and one naming no part: 下 is not known to be there either.
+    const unlabelled = (index: number, airDate: string, n: number) => ({
+      ...entry(index, "", airDate, n),
+      title: String(index),
+      longTitle: `大神版第${n}期：片段${index}`,
+    });
+    expect(
+      check([
+        entry(1, "上", "2026-07-01", 1),
+        unlabelled(2, "2026-07-01", 1),
+        entry(3, "上", "2026-07-08", 2),
+        unlabelled(4, "2026-07-08", 2),
+      ]),
+    ).toBe("season_finale_unverified");
+    // Labelled 上 and 下, the same lengths line up.
+    expect(
+      check([
+        entry(1, "上", "2026-07-01", 1),
+        entry(2, "下", "2026-07-01", 1),
+        entry(3, "上", "2026-07-08", 2),
+        entry(4, "下", "2026-07-08", 2),
+      ]),
+    ).toBeNull();
+  });
+
   test("an opening preview the collection does not list cannot be passed over", () => {
     const noPreview = collection(8, (row) => (String(row[1]).startsWith("超前聚会") ? null : row));
     expect(coverage(8, noPreview)).toBe("season_finale_unverified");

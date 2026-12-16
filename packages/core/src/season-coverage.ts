@@ -801,8 +801,9 @@ function otherVersionCut(entry: FeatureEpisode, collectionTitle: string): boolea
  * 「Plus版：」 in 「密室大逃脱5 大神版」, left out; the parts (一)(二)(三) of a split installment taken
  * together) running the installment's runtime to within DATED_RUNTIME_SHARE where the catalog lists
  * it and every entry its length, a same-day installment's catalog parts each accounted for by
- * label, by length one to one, or by halves too even for the window to hide one. Where a length is missing, a single catalog episode's entries must
- * instead all be labelled one installment and cover it whole (unsplit, or numbered parts unbroken
+ * label (where any entry names a part, by labels alone), else by length one to one or by halves
+ * too even for the window to hide one. Where a length is missing, a single catalog episode's
+ * entries must instead all be labelled one installment and cover it whole (unsplit, or numbered parts unbroken
  * from (一) to at least (二), or 上 and 下), and the finale's parts must have settled
  * (`partsSettled`): an unlabelled entry of unknown length may be a 会员版 or a clip, so it never
  * stands for a broadcast; a same-day installment of unknown length is never placed. A day labelled
@@ -870,8 +871,10 @@ function airDatesReachFinale(
   /**
    * Whether a day's entries, already running a same-day installment's summed runtime, hold each of
    * its catalog parts (Codex on #469): 80- and 15-minute halves sum to 95, which a lone 80-minute
-   * 上 meets within DATED_RUNTIME_SHARE. Every part is accounted for when the entries are labelled
-   * with exactly the catalog's parts, one each; or are as many as the parts and pair off with them
+   * 上 meets within DATED_RUNTIME_SHARE. Where any entry names a part, labels alone decide: the
+   * entries must be labelled with exactly the catalog's parts, one each, so two 80-minute
+   * 「第N期上」 never stand for 80- and 70-minute 上 and 下 by length. Where none names a part, the
+   * entries must be as many as the parts and pair off with them
    * one to one, each within DATED_RUNTIME_SHARE of its part's runtime; or, for entries matching
    * the parts neither way (one broadcast of the whole), when no part runs under
    * GROUPED_PART_MIN_SHARE of the installment, so a missing part would fall outside the window.
@@ -891,13 +894,13 @@ function airDatesReachFinale(
           .replace(/[\s（()）]/gu, "") ?? "",
     );
     const entryParts = labels.map((label) => label?.part ?? "");
-    if (
-      entryParts.every((part) => part !== "") &&
-      new Set(entryParts).size === entryParts.length &&
-      entryParts.length === catalogParts.length &&
-      catalogParts.every((part) => entryParts.includes(part))
-    )
-      return true;
+    if (entryParts.some((part) => part !== ""))
+      return (
+        entryParts.every((part) => part !== "") &&
+        new Set(entryParts).size === entryParts.length &&
+        entryParts.length === catalogParts.length &&
+        catalogParts.every((part) => entryParts.includes(part))
+      );
     if (day.length === episodes.length) {
       const fits = (ep: SeasonEpisode, entry: FeatureEpisode) =>
         Math.abs(entry.durationSeconds! / 60 - ep.runtimeMinutes!) <=
