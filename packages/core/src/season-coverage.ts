@@ -742,6 +742,16 @@ const DATED_RUNTIME_SHARE = 0.2;
  */
 const PREVIEW_INSTALLMENT_PATTERN = /^((?:超前|先导)[^\s（(:：]{2,})/u;
 
+/**
+ * A preview entry's part right after the preview's name: 「超前聚会上：…」, 「超前聚会（下）」. A part
+ * written bare must end there, so 「超前聚会上演…」 names none.
+ */
+const PREVIEW_PART_PATTERN =
+  /^\s*(?:([上中下])(?=$|[\s:：（(])|[（(]\s*([上中下一二三四五六七八九十])\s*[)）])/u;
+
+/** A clip cut from a preview rather than its broadcast: 「超前聚会彩蛋：片段」 (#469). */
+const PREVIEW_CLIP_PATTERN = /彩蛋|片段|花絮|预告|看点|纯享|加更|精编|直拍|幕后|集锦|cut|clip/iu;
+
 /** A catalog title's part marker, （上） … （下） or （一） …, at its end: 「绝叫山庄Ⅰ（上）」. */
 const CATALOG_PART_PATTERN = /\s*[（(]\s*[上中下一二三四五六七八九十]\s*[)）]\s*$/u;
 
@@ -791,6 +801,11 @@ function otherVersionCut(entry: FeatureEpisode, collectionTitle: string): boolea
  * Mango TV lists 「超前聚会」 as an extra (密室大逃脱大神版 S5, S8), at times a week before TMDB's date
  * (S6). Each must still be in the collection, an entry labelled with its name dated no later than
  * the first installment after the previews, and every installment after them must line up by date.
+ * Every catalog episode passed over so needs an entry of its own, no clip of it (「超前聚会彩蛋：…」)
+ * or cut of another version, running its runtime to within DATED_RUNTIME_SHARE where both lengths
+ * are known: an entry naming a part must name the catalog episode's (「超前聚会上：…」 for
+ * 「超前聚会（上）」), one naming none stands for a catalog part only by its length, and an unsplit
+ * catalog preview may be the platform's parts covering it whole, their lengths taken together.
  * A collection missing the finale's day, a season dated weeks or a year apart, or a finale day
  * holding only extras or short cuts does not reach the finale.
  */
@@ -879,17 +894,75 @@ function airDatesReachFinale(
   )
     previews++;
   const firstAfterPreviews = installments[previews]!.at;
-  /** Whether the collection lists a preview's broadcast, extra or not, by the season's first regular day. */
-  const previewListed = (episodes: readonly SeasonEpisode[]) =>
-    episodes.every((ep) =>
-      entries.some(
-        (entry) =>
-          dayOf(entry.airDate) <= firstAfterPreviews + DATED_BROADCAST_DAYS * dayMs &&
-          [entry.title, entry.longTitle].some(
-            (label) => !!label && label.normalize("NFKC").includes(previewName(ep)!),
-          ),
-      ),
-    );
+  const previewDeadline = firstAfterPreviews + DATED_BROADCAST_DAYS * dayMs;
+  /** The part an entry of the preview `name` is labelled with ("" for none); null when it is no broadcast of it. */
+  const previewPart = (entry: FeatureEpisode, name: string): string | null => {
+    if (!(dayOf(entry.airDate) <= previewDeadline) || otherVersionCut(entry, collectionTitle))
+      return null;
+    const parts = new Set<string>();
+    for (const label of [entry.title, entry.longTitle]) {
+      const text = label?.normalize("NFKC") ?? "";
+      if (PREVIEW_CLIP_PATTERN.test(text.replaceAll(name, ""))) return null;
+      const at = text.indexOf(name);
+      if (at < 0) continue;
+      const match = text.slice(at + name.length).match(PREVIEW_PART_PATTERN);
+      parts.add(match ? (match[1] ?? match[2])! : "");
+    }
+    return parts.size === 1 ? [...parts][0]! : null;
+  };
+  /** Whether entries run `minutes` to within DATED_RUNTIME_SHARE; null when a length is unknown. */
+  const runsFor = (minutes: number | null | undefined, group: readonly FeatureEpisode[]) => {
+    if (!minutes || group.some((entry) => !entry.durationSeconds)) return null;
+    const total = group.reduce((sum, entry) => sum + entry.durationSeconds!, 0) / 60;
+    return Math.abs(total - minutes) <= minutes * DATED_RUNTIME_SHARE;
+  };
+  /** Whether each preview passed over has a broadcast of its own in the collection (see above). */
+  const previewsListed = (previewEpisodes: readonly SeasonEpisode[]) => {
+    const used = new Set<FeatureEpisode>();
+    for (const ep of previewEpisodes) {
+      const name = previewName(ep)!;
+      const part =
+        ep.title
+          ?.normalize("NFKC")
+          .trim()
+          .match(CATALOG_PART_PATTERN)?.[0]
+          .replace(/[\s（()）]/gu, "") ?? "";
+      const candidates = entries.flatMap((entry) => {
+        const entryPart = used.has(entry) ? null : previewPart(entry, name);
+        return entryPart === null ? [] : [{ entry, part: entryPart }];
+      });
+      const distance = (entry: FeatureEpisode) =>
+        ep.runtimeMinutes && entry.durationSeconds
+          ? Math.abs(entry.durationSeconds / 60 - ep.runtimeMinutes)
+          : Infinity;
+      const single = candidates
+        .filter((c) => {
+          const fits = runsFor(ep.runtimeMinutes, [c.entry]);
+          return fits !== false && (c.part === part || (c.part === "" && fits === true));
+        })
+        .toSorted(
+          (a, b) =>
+            Number(b.part === part) - Number(a.part === part) ||
+            distance(a.entry) - distance(b.entry),
+        )[0];
+      if (single) {
+        used.add(single.entry);
+        continue;
+      }
+      if (part !== "") return false;
+      const split = new Map<string, FeatureEpisode>();
+      for (const c of candidates)
+        if (c.part !== "" && !split.has(c.part)) split.set(c.part, c.entry);
+      if (
+        !coversCatalogPart(new Set(split.keys()), "", 0) ||
+        runsFor(ep.runtimeMinutes, [...split.values()]) === false
+      )
+        return false;
+      for (const entry of split.values()) used.add(entry);
+    }
+    return true;
+  };
+  const passedOver: SeasonEpisode[] = [];
   for (const [i, { episodes, at }] of installments.entries()) {
     let number: number | null | false = false;
     for (const offset of [0, -DATED_BROADCAST_DAYS, DATED_BROADCAST_DAYS]) {
@@ -898,12 +971,15 @@ function airDatesReachFinale(
       if (number !== false) break;
     }
     if (number === false) {
-      if (i < previews && previewListed(episodes)) continue;
+      if (i < previews) {
+        passedOver.push(...episodes);
+        continue;
+      }
       return false;
     }
     if (number !== null && number !== expectedNumber(episodes)) return false;
   }
-  return true;
+  return previewsListed(passedOver);
 }
 
 function matchesSeasonEpisodes(

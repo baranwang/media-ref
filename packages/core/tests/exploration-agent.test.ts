@@ -3958,6 +3958,56 @@ describe("season coverage of 大神版 collections by grouped air dates and clos
     expect(coverage(5, noPreviews)).toBe("season_finale_unverified");
   });
 
+  test("one entry of a split preview does not stand for both its parts", () => {
+    // S8 with only 「超前聚会上」: the catalog's （下） has no entry of its own.
+    const upper = collection(8, (row) => (String(row[1]).startsWith("超前聚会下") ? null : row));
+    expect(coverage(8, upper)).toBe("season_finale_unverified");
+    // Relabelled as the other part, it does not stand for （下） either.
+    const twice = collection(8, (row) =>
+      String(row[1]).startsWith("超前聚会下")
+        ? [row[0]!, "超前聚会上：重播", row[2]!, row[3]!]
+        : row,
+    );
+    expect(coverage(8, twice)).toBe("season_finale_unverified");
+    // S5's previews named without a part stand by their lengths; one alone does not do for both.
+    const first = collection(5, (row) => (row[1] === "大神版第2期超前聚会" ? null : row));
+    expect(coverage(5, first)).toBe("season_finale_unverified");
+  });
+
+  // S6 closes by its titles (closingTitles) whatever its preview; S5 and S8 only by air dates.
+  test("a clip of a preview does not stand for it", () => {
+    for (const season of [5, 8] as const) {
+      const clipped = collection(season, (row) =>
+        String(row[1]).includes("超前聚会") ? null : row,
+      );
+      const info = {
+        ...clipped,
+        featureEpisodes: [
+          ...clipped.featureEpisodes,
+          ...[1, 2].map((n) => ({
+            index: clipped.featureEpisodes.length + n,
+            title: String(clipped.featureEpisodes.length + n),
+            longTitle: "超前聚会彩蛋：片段",
+            durationSeconds: 1,
+            airDate: `${samples[season].year}-01-01`,
+          })),
+        ],
+      };
+      info.featureEpisodeCount = info.featureEpisodes.length;
+      expect(coverage(season, info)).toBe("season_finale_unverified");
+    }
+  });
+
+  test.each([5, 8] as const)(
+    "S%s's preview must run the catalog's length where both are known",
+    (season) => {
+      const short = collection(season, (row) =>
+        String(row[1]).includes("超前聚会") ? [row[0]!, row[1]!, 600, row[3]!] : row,
+      );
+      expect(coverage(season, short)).toBe("season_finale_unverified");
+    },
+  );
+
   test("a 收官宴 far from the catalog's finale date or runtime does not close S6", () => {
     for (const map of [
       (row: (string | number | null)[]) => [row[0]!, row[1]!, row[2]!, "2024-10-27"],
