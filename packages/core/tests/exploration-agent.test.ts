@@ -3951,6 +3951,51 @@ describe("season coverage of 大神版 collections by grouped air dates and clos
     expect(coverage(8, half)).toBe("season_finale_unverified");
   });
 
+  test("uneven same-day halves are not met by the upper half alone", () => {
+    // Codex on #469: 80- and 15-minute halves sum to 95, which a lone 80-minute 上 meets within
+    // the runtime window; each catalog part must be accounted for.
+    const episodes: SeasonEpisode[] = [
+      { episode: 1, title: "迷雾古堡（上）", airDate: "2026-07-01", runtimeMinutes: 80 },
+      { episode: 2, title: "迷雾古堡（下）", airDate: "2026-07-01", runtimeMinutes: 15 },
+      { episode: 3, title: "迷雾古堡Ⅱ（上）", airDate: "2026-07-08", runtimeMinutes: 80 },
+      { episode: 4, title: "迷雾古堡Ⅱ（下）", airDate: "2026-07-08", runtimeMinutes: 15 },
+    ];
+    const entry = (index: number, seconds: number, airDate: string, n = 1) => ({
+      index,
+      title: String(index),
+      longTitle: `大神版第${n}期：片段${index}`,
+      durationSeconds: seconds,
+      airDate,
+    });
+    const info = (featureEpisodes: CollectionInfo["featureEpisodes"]) => ({
+      ...finaleCollection(samples[8].key),
+      featureEpisodes,
+      featureEpisodeCount: featureEpisodes.length,
+    });
+    const check = (featureEpisodes: CollectionInfo["featureEpisodes"]) =>
+      wholeSeasonCoverage(
+        "109096",
+        "密室大逃脱大神版",
+        8,
+        2026,
+        episodes,
+        info(featureEpisodes),
+        "douban",
+      );
+    expect(check([entry(1, 4800, "2026-07-01", 1), entry(2, 4800, "2026-07-08", 2)])).toBe(
+      "season_finale_unverified",
+    );
+    // Both halves of each present, one to one, line up.
+    expect(
+      check([
+        entry(1, 4800, "2026-07-01", 1),
+        entry(2, 900, "2026-07-01", 1),
+        entry(3, 4800, "2026-07-08", 2),
+        entry(4, 900, "2026-07-08", 2),
+      ]),
+    ).toBeNull();
+  });
+
   test("an opening preview the collection does not list cannot be passed over", () => {
     const noPreview = collection(8, (row) => (String(row[1]).startsWith("超前聚会") ? null : row));
     expect(coverage(8, noPreview)).toBe("season_finale_unverified");

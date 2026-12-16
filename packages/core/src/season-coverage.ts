@@ -736,6 +736,14 @@ const DATED_EPISODE_GAP_DAYS = 2 * DATED_BROADCAST_DAYS + 1;
 const DATED_RUNTIME_SHARE = 0.2;
 
 /**
+ * The least share of a same-day installment's summed runtime each of its catalog parts must run
+ * for entries matching its parts neither by label nor one to one to stand for it: above
+ * DATED_RUNTIME_SHARE with a margin, so the window never hides a missing part (an 80- and a
+ * 15-minute half do not qualify; #469).
+ */
+const GROUPED_PART_MIN_SHARE = 0.3;
+
+/**
  * A catalog installment opening the season as a preview, 「超前聚会（上）」 or 「先导…」, by its leading
  * name, two characters or more after 超前 / 先导 so that no 「超前彩蛋」 bears it: platforms list it as
  * an extra (Mango TV's 「超前聚会：…」), often a week ahead (#469).
@@ -788,7 +796,8 @@ function otherVersionCut(entry: FeatureEpisode, collectionTitle: string): boolea
  * entries (extras such as 精编版 and cuts of a version the collection's title does not name, such as
  * 「Plus版：」 in 「密室大逃脱5 大神版」, left out; the parts (一)(二)(三) of a split installment taken
  * together) running the installment's runtime to within DATED_RUNTIME_SHARE where the catalog lists
- * it and every entry its length. Where a length is missing, a single catalog episode's entries must
+ * it and every entry its length, a same-day installment's catalog parts each accounted for by
+ * label, by length one to one, or by halves too even for the window to hide one. Where a length is missing, a single catalog episode's entries must
  * instead all be labelled one installment and cover it whole (unsplit, or numbered parts unbroken
  * from (一) to at least (二), or 上 and 下), and the finale's parts must have settled
  * (`partsSettled`): an unlabelled entry of unknown length may be a 会员版 or a clip, so it never
@@ -854,6 +863,56 @@ function airDatesReachFinale(
     const keys = new Set(named.map(({ number, part }) => `${number}:${part}`));
     return keys.size > 1 ? undefined : (named[0] ?? null);
   };
+  /**
+   * Whether a day's entries, already running a same-day installment's summed runtime, hold each of
+   * its catalog parts (Codex on #469): 80- and 15-minute halves sum to 95, which a lone 80-minute
+   * 上 meets within DATED_RUNTIME_SHARE. Every part is accounted for when the entries are labelled
+   * with exactly the catalog's parts, one each; or are as many as the parts and pair off with them
+   * one to one, each within DATED_RUNTIME_SHARE of its part's runtime; or, for entries matching
+   * the parts neither way (one broadcast of the whole), when no part runs under
+   * GROUPED_PART_MIN_SHARE of the installment, so a missing part would fall outside the window.
+   */
+  const partsAccountedFor = (
+    episodes: readonly SeasonEpisode[],
+    day: readonly FeatureEpisode[],
+    labels: readonly ({ number: number; part: string } | null | undefined)[],
+    runtime: number,
+  ) => {
+    const catalogParts = episodes.map(
+      (ep) =>
+        ep.title
+          ?.normalize("NFKC")
+          .trim()
+          .match(CATALOG_PART_PATTERN)?.[0]
+          .replace(/[\s（()）]/gu, "") ?? "",
+    );
+    const entryParts = labels.map((label) => label?.part ?? "");
+    if (
+      entryParts.every((part) => part !== "") &&
+      new Set(entryParts).size === entryParts.length &&
+      entryParts.length === catalogParts.length &&
+      catalogParts.every((part) => entryParts.includes(part))
+    )
+      return true;
+    if (day.length === episodes.length) {
+      const fits = (ep: SeasonEpisode, entry: FeatureEpisode) =>
+        Math.abs(entry.durationSeconds! / 60 - ep.runtimeMinutes!) <=
+        ep.runtimeMinutes! * DATED_RUNTIME_SHARE;
+      const used = new Set<FeatureEpisode>();
+      const pair = (i: number): boolean => {
+        if (i === episodes.length) return true;
+        for (const entry of day) {
+          if (used.has(entry) || !fits(episodes[i]!, entry)) continue;
+          used.add(entry);
+          if (pair(i + 1)) return true;
+          used.delete(entry);
+        }
+        return false;
+      };
+      if (pair(0)) return true;
+    }
+    return episodes.every((ep) => ep.runtimeMinutes! >= runtime * GROUPED_PART_MIN_SHARE);
+  };
   /** The installment number a day's entries are labelled with (null for none); false when no broadcast. */
   const broadcastOn = (
     episodes: readonly SeasonEpisode[],
@@ -870,7 +929,10 @@ function airDatesReachFinale(
       : null;
     if (runtime && day.every((entry) => entry.durationSeconds)) {
       const minutes = day.reduce((sum, entry) => sum + entry.durationSeconds!, 0) / 60;
-      return Math.abs(minutes - runtime) <= runtime * DATED_RUNTIME_SHARE ? number : false;
+      if (Math.abs(minutes - runtime) > runtime * DATED_RUNTIME_SHARE) return false;
+      return episodes.length === 1 || partsAccountedFor(episodes, day, installments, runtime)
+        ? number
+        : false;
     }
     if (episodes.length > 1 || number === null || installments.includes(null)) return false;
     const parts = new Set(installments.map((i) => i!.part));
