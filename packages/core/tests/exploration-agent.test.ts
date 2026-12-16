@@ -4059,6 +4059,64 @@ describe("season coverage of 大神版 collections by grouped air dates and clos
     ).toBeNull();
   });
 
+  test("parts named without an installment number settle a same-day installment's parts", () => {
+    // Codex on #469: 「大神版：重播故事（上）」 names its part with no leading 第N期; two 80-minute
+    // entries naming 上 must not stand for 80- and 70-minute 上 and 下 by length.
+    const episodes: SeasonEpisode[] = [
+      { episode: 1, title: "重播故事（上）", airDate: "2026-07-01", runtimeMinutes: 80 },
+      { episode: 2, title: "重播故事（下）", airDate: "2026-07-01", runtimeMinutes: 70 },
+      { episode: 3, title: "绝叫山庄（上）", airDate: "2026-07-08", runtimeMinutes: 80 },
+      { episode: 4, title: "绝叫山庄（下）", airDate: "2026-07-08", runtimeMinutes: 70 },
+    ];
+    const entry = (index: number, label: string, airDate: string) => ({
+      index,
+      title: String(index),
+      longTitle: label,
+      durationSeconds: 4800,
+      airDate,
+    });
+    const check = (featureEpisodes: CollectionInfo["featureEpisodes"]) =>
+      wholeSeasonCoverage(
+        "109096",
+        "密室大逃脱大神版",
+        8,
+        2026,
+        episodes,
+        {
+          ...finaleCollection(samples[8].key),
+          featureEpisodes,
+          featureEpisodeCount: featureEpisodes.length,
+        },
+        "douban",
+      );
+    expect(
+      check([
+        entry(1, "大神版：重播故事（上）", "2026-07-01"),
+        entry(2, "大神版：重播故事（上）", "2026-07-01"),
+        entry(3, "大神版：绝叫山庄（上）", "2026-07-08"),
+        entry(4, "大神版：绝叫山庄（上）", "2026-07-08"),
+      ]),
+    ).toBe("season_finale_unverified");
+    // A bare trailing part before a colon counts as named too.
+    expect(
+      check([
+        entry(1, "重播故事上：开场", "2026-07-01"),
+        entry(2, "重播故事上：解谜", "2026-07-01"),
+        entry(3, "绝叫山庄上：开场", "2026-07-08"),
+        entry(4, "绝叫山庄上：解谜", "2026-07-08"),
+      ]),
+    ).toBe("season_finale_unverified");
+    // Named 上 and 下, the same lengths line up.
+    expect(
+      check([
+        entry(1, "大神版：重播故事（上）", "2026-07-01"),
+        entry(2, "大神版：重播故事（下）", "2026-07-01"),
+        entry(3, "大神版：绝叫山庄【上】", "2026-07-08"),
+        entry(4, "绝叫山庄下", "2026-07-08"),
+      ]),
+    ).toBeNull();
+  });
+
   test("an opening preview the collection does not list cannot be passed over", () => {
     const noPreview = collection(8, (row) => (String(row[1]).startsWith("超前聚会") ? null : row));
     expect(coverage(8, noPreview)).toBe("season_finale_unverified");

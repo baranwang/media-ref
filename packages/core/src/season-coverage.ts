@@ -768,6 +768,35 @@ const PREVIEW_CLIP_PATTERN = /彩蛋|片段|花絮|预告|看点|纯享|加更|�
 const CATALOG_PART_PATTERN = /\s*[（(]\s*[上中下一二三四五六七八九十]\s*[)）]\s*$/u;
 
 /**
+ * A part marker anywhere a platform label conventionally writes one: bracketed, 「（上）」 「(二)」
+ * 「【下】」; or a bare 上 / 中 / 下 right before a colon or at the label's end, 「大神版上：…」.
+ */
+const LABEL_PART_PATTERN =
+  /[（(【[]\s*([上中下一二三四五六七八九十])\s*[)）】\]]|([上中下])\s*(?=[:：]|$)/gu;
+
+/**
+ * The part a platform entry's labels name ("" for none) for a same-day installment's parts (Codex
+ * on #469): 「第N期上」, and parts named without an installment number, 「大神版：重播故事（上）」,
+ * so an entry naming its part is never matched by length alone. Labels naming different parts
+ * give a part no catalog lists ("?"), so an ambiguous entry counts as labelled and matches none.
+ */
+function entryPartMarker(entry: FeatureEpisode): string {
+  const parts = new Set<string>();
+  for (const label of [entry.title, entry.longTitle]) {
+    const text = label?.normalize("NFKC").trim() ?? "";
+    if (!text) continue;
+    const numbered = broadcastInstallment(text)?.part;
+    if (numbered) {
+      parts.add(numbered);
+      continue;
+    }
+    for (const match of text.matchAll(LABEL_PART_PATTERN)) parts.add((match[1] ?? match[2])!);
+  }
+  if (parts.size > 1) return "?";
+  return parts.size ? [...parts][0]! : "";
+}
+
+/**
  * The installment a catalog title names as one of its parts: 「绝叫山庄Ⅰ」 for 「绝叫山庄Ⅰ（上）」;
  * null for a title naming no part. Only parts of one installment aired the same day are one
  * broadcast (#469): distinct shorts sharing a date (加菲猫 S3) are not.
@@ -871,9 +900,10 @@ function airDatesReachFinale(
   /**
    * Whether a day's entries, already running a same-day installment's summed runtime, hold each of
    * its catalog parts (Codex on #469): 80- and 15-minute halves sum to 95, which a lone 80-minute
-   * 上 meets within DATED_RUNTIME_SHARE. Where any entry names a part, labels alone decide: the
-   * entries must be labelled with exactly the catalog's parts, one each, so two 80-minute
-   * 「第N期上」 never stand for 80- and 70-minute 上 and 下 by length. Where none names a part, the
+   * 上 meets within DATED_RUNTIME_SHARE. Where any entry names a part (`entryPartMarker`, with or
+   * without 第N期), labels alone decide: the entries must be labelled with exactly the catalog's
+   * parts, one each, so two 80-minute 「第N期上」 or 「大神版：重播故事（上）」 never stand for 80- and
+   * 70-minute 上 and 下 by length. Where none names a part, the
    * entries must be as many as the parts and pair off with them
    * one to one, each within DATED_RUNTIME_SHARE of its part's runtime; or, for entries matching
    * the parts neither way (one broadcast of the whole), when no part runs under
@@ -882,7 +912,6 @@ function airDatesReachFinale(
   const partsAccountedFor = (
     episodes: readonly SeasonEpisode[],
     day: readonly FeatureEpisode[],
-    labels: readonly ({ number: number; part: string } | null | undefined)[],
     runtime: number,
   ) => {
     const catalogParts = episodes.map(
@@ -893,7 +922,7 @@ function airDatesReachFinale(
           .match(CATALOG_PART_PATTERN)?.[0]
           .replace(/[\s（()）]/gu, "") ?? "",
     );
-    const entryParts = labels.map((label) => label?.part ?? "");
+    const entryParts = day.map(entryPartMarker);
     if (entryParts.some((part) => part !== ""))
       return (
         entryParts.every((part) => part !== "") &&
@@ -937,9 +966,7 @@ function airDatesReachFinale(
     if (runtime && day.every((entry) => entry.durationSeconds)) {
       const minutes = day.reduce((sum, entry) => sum + entry.durationSeconds!, 0) / 60;
       if (Math.abs(minutes - runtime) > runtime * DATED_RUNTIME_SHARE) return false;
-      return episodes.length === 1 || partsAccountedFor(episodes, day, installments, runtime)
-        ? number
-        : false;
+      return episodes.length === 1 || partsAccountedFor(episodes, day, runtime) ? number : false;
     }
     if (episodes.length > 1 || number === null || installments.includes(null)) return false;
     const parts = new Set(installments.map((i) => i!.part));
