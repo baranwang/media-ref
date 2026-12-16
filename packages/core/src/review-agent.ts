@@ -1367,6 +1367,11 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
       lastAired: number | null;
       /** The baseline catalog lists no episodes for this season (episodesUnavailable). */
       withoutEpisodeList?: true;
+      /**
+       * The whole TMDB list dates no episode: get_catalog_season said so (undatedListing), or the
+       * window started at the list's first episode and was not truncated (#473).
+       */
+      listingUndated?: true;
     }> = [];
     const queries: Array<{ tool: string; arguments: Record<string, unknown> }> = [];
     /** Aliases get_catalog_entry showed for the request's own catalog entry, by turn (#471). */
@@ -1378,11 +1383,13 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
       const lastAired: Record<number, number> = {};
       const seasons = new Set<number>();
       const seasonsWithoutEpisodeList = new Set<number>();
+      const seasonsListedUndated = new Set<number>();
       for (const window of seasonWindows) {
         const { season, step, episodes, lastAired: aired } = window;
         if (step >= conclusionStep) continue;
         seasons.add(season);
         if (window.withoutEpisodeList) seasonsWithoutEpisodeList.add(season);
+        if (window.listingUndated) seasonsListedUndated.add(season);
         // From the whole TMDB list, as the model was told, not only the windows it read.
         if (aired !== null) lastAired[season] = aired;
         const byEpisode = new Map((seasonEpisodes[season] ?? []).map((e) => [e.episode, e]));
@@ -1397,6 +1404,7 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
         ),
         seasons,
         seasonsWithoutEpisodeList,
+        seasonsListedUndated,
         seasonEpisodes,
         lastAired,
         checkedAt: ctx.now.toISOString(),
@@ -1630,12 +1638,22 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
               "stillAiring" in result
                 ? (result.stillAiring as { lastAiredEpisode?: unknown })
                 : null;
+            const episodes = result.episodes as SeasonEpisode[];
+            // A window holds at most 80 episodes: undated ones in it say nothing of the rest, so
+            // only the tool's verdict on the whole list, or a window that is the whole list, does.
+            const wholeList =
+              !("episodesTruncated" in result) &&
+              (typeof args.fromEpisode !== "number" || args.fromEpisode <= 1);
+            const listingUndated =
+              ("undatedListing" in result && result.undatedListing === true) ||
+              (wholeList && episodes.every((e) => !e.airDate));
             seasonWindows.push({
               season: args.season,
               step,
-              episodes: result.episodes as SeasonEpisode[],
+              episodes,
               lastAired:
                 typeof airing?.lastAiredEpisode === "number" ? airing.lastAiredEpisode : null,
+              ...(listingUndated ? { listingUndated: true as const } : {}),
             });
           }
         },
@@ -2094,6 +2112,12 @@ interface SessionFetches {
   seasons: ReadonlySet<number>;
   /** Seasons get_catalog_season answered with episodesUnavailable. */
   seasonsWithoutEpisodeList: ReadonlySet<number>;
+  /**
+   * Seasons whose whole TMDB episode list dates no episode, as get_catalog_season showed it
+   * (undatedListing, or an untruncated window from the first episode): the windows in
+   * seasonEpisodes hold at most 80 episodes each, so they cannot say so themselves (#473).
+   */
+  seasonsListedUndated?: ReadonlySet<number>;
   seasonEpisodes: Record<number, SeasonEpisode[]>;
   /** Seasons get_catalog_season reported as still airing, by their last aired episode. */
   lastAired: Record<number, number>;
@@ -2364,11 +2388,19 @@ function episodeAiredIn(
   return false;
 }
 
-/** Whether the catalog dates no episode of the segment's season: no season year, no air date. */
-function seasonUndated(catalog: CatalogEvidence, segment: Pick<NormalizedSegment, "season">) {
+/**
+ * Whether the catalog dates no episode of the segment's season: no season year, no air date in the
+ * whole episode list the session fetched (not only the windows it read), no recorded air year.
+ */
+function seasonUndated(
+  catalog: CatalogEvidence,
+  fetched: SessionFetches,
+  segment: Pick<NormalizedSegment, "season">,
+) {
   const season = catalog.seasons.find((s) => s.season === segment.season);
   return (
     (season?.airYear ?? null) === null &&
+    (fetched.seasonsListedUndated?.has(segment.season) ?? false) &&
     (catalog.seasonEpisodes?.[segment.season] ?? []).every((e) => !e.airDate) &&
     Object.values(catalog.episodeAirYears?.[segment.season] ?? {}).every((y) => y === null)
   );
@@ -2487,7 +2519,8 @@ async function correctionBlocker(
   // undated) has no year a platform year could conflict with: the season's missing year is no
   // evidence either way, whatever year the platform states (贝乐虎睡前故事 tmdb:tv:273374, 81
   // undated episodes, the platform's 2023: #473).
-  const catalogUndated = catalog.year === null && segments.every((s) => seasonUndated(catalog, s));
+  const catalogUndated =
+    catalog.year === null && segments.every((s) => seasonUndated(catalog, fetched, s));
   const step2 = evaluateEvidenceGateStep2({
     catalog,
     collection,

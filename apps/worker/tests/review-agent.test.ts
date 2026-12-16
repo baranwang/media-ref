@@ -6594,14 +6594,17 @@ describe("review agent: a correction on a collection titled by the catalog's ali
 // catalog does not have.
 const BELEHU_KEY = "tmdb:tv:273374";
 
-function belehuStub(firstAirDate: string | null) {
+function belehuStub(
+  firstAirDate: string | null,
+  { lastEpisodeAirDate = null as string | null } = {},
+) {
   return (request: ExternalHttpRequest): ExternalHttpResponse => {
     if (/\/tv\/273374\/season\/1/.test(request.url)) {
       return jsonResponse(request.url, {
         episodes: Array.from({ length: 81 }, (_, i) => ({
           episode_number: i + 1,
           name: i === 0 ? "乌鸦和狐狸" : i === 80 ? "青蛙庸医" : `睡前故事${i + 1}`,
-          air_date: null,
+          air_date: i === 80 ? lastEpisodeAirDate : null,
           runtime: 2,
         })),
       });
@@ -6681,8 +6684,14 @@ describe("review agent: a correction on a catalog that dates nothing (#473)", ()
     ]);
   };
 
-  const run = async (firstAirDate: string | null) => {
-    const ctx = await setup(correctsToOpenEnd, {}, belehuRegistry, {}, belehuStub(firstAirDate));
+  const run = async (firstAirDate: string | null, lastEpisodeAirDate: string | null = null) => {
+    const ctx = await setup(
+      correctsToOpenEnd,
+      {},
+      belehuRegistry,
+      {},
+      belehuStub(firstAirDate, { lastEpisodeAirDate }),
+    );
     handles.push(ctx.testDb);
     const id = await ctx.submit("ss77777", {
       targetExternalKey: BELEHU_KEY,
@@ -6708,6 +6717,18 @@ describe("review agent: a correction on a catalog that dates nothing (#473)", ()
 
   test("a catalog first-aired in another year still blocks the season's missing year", async () => {
     const { cr } = await run("2021-05-01");
+    expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({
+      verdict: "reject",
+      fallback: expect.stringMatching(/^correction_failed_step2: .*segment_year_missing/),
+    });
+  });
+
+  test("a season dated past the first 80 episodes the session read still blocks the season's missing year", async () => {
+    // get_catalog_season shows episodes 1–80, all undated; episode 81, which it truncated, is dated.
+    const { ctx, cr } = await run(null, "2023-06-01");
+    expect(
+      ctx.outbound.modelRequests.some((r) => JSON.stringify(r).includes("episodesTruncated")),
+    ).toBe(true);
     expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({
       verdict: "reject",
       fallback: expect.stringMatching(/^correction_failed_step2: .*segment_year_missing/),
