@@ -1450,20 +1450,43 @@ function normalizeVariantDescriptionForCheck(raw: string): string {
   return out.trim();
 }
 
+/** The language a dub marker names, for the markers whose language a title's script can show. */
+const DUB_MARKER_LANGUAGE = new Map<string, "ja" | "ko">([
+  ["日配", "ja"],
+  ["韩配", "ko"],
+]);
+
+/**
+ * The work's original language as its original title's script shows it: kana is Japanese, hangul
+ * Korean. Null when the script does not tell (kanji alone, Latin) or there is no original title.
+ */
+function originalTitleLanguage(originalTitle: string | null | undefined): "ja" | "ko" | null {
+  if (!originalTitle) return null;
+  if (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(originalTitle)) return "ja";
+  if (/\p{Script=Hangul}/u.test(originalTitle)) return "ko";
+  return null;
+}
+
 /**
  * The dub or recut marker in a collection's title ("中文配音", "精编版"), or null; a marker the
- * work's own title or aliases carry (我是配音演员) names the work, not a version of it.
+ * work's own title or aliases carry (我是配音演员) names the work, not a version of it, and a dub
+ * marker in the work's original language (日配 on ちいかわ) names the original audio (#480).
  */
 function nonOriginalTitleMarker(title: string, catalog: CatalogEvidence): string | null {
   const normalized = normalizeVariantDescriptionForCheck(title);
-  const marker =
-    normalized.match(EXPLICIT_DUB_VARIANT_PATTERN)?.[0] ??
-    normalized.match(NON_ORIGINAL_CUT_VARIANT_PATTERN)?.[0];
-  if (!marker) return null;
+  const markers = [
+    ...normalized.matchAll(new RegExp(EXPLICIT_DUB_VARIANT_PATTERN.source, "giu")),
+    ...normalized.matchAll(new RegExp(NON_ORIGINAL_CUT_VARIANT_PATTERN.source, "giu")),
+  ].map((m) => m[0]);
   const workTitles = [catalog.title, catalog.originalTitle, ...(catalog.aliases ?? [])];
-  return workTitles.some((t) => t && normalizeVariantDescriptionForCheck(t).includes(marker))
-    ? null
-    : marker;
+  const original = originalTitleLanguage(catalog.originalTitle);
+  return (
+    markers.find(
+      (marker) =>
+        !(original !== null && DUB_MARKER_LANGUAGE.get(marker) === original) &&
+        !workTitles.some((t) => t && normalizeVariantDescriptionForCheck(t).includes(marker)),
+    ) ?? null
+  );
 }
 
 export function isNonOriginalVariantDescription(description: string | null | undefined): boolean {

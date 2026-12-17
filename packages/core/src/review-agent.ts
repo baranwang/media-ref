@@ -2355,18 +2355,20 @@ function nonOverridableBlocker(conflictCodes: readonly string[]): string | null 
 
 /**
  * Whether an episode the catalog evidence dates (the session's episode lists, recorded air years)
- * aired in `year`: any such episode, or only those inside `segment`.
+ * aired in `year`: those inside `segment`, or else those of any season but `exceptSeasons`.
  */
 function episodeAiredIn(
   catalog: CatalogEvidence,
   year: number,
   segment?: Pick<NormalizedSegment, "season" | "episodeStart" | "episodeEnd">,
+  exceptSeasons: readonly number[] = [],
 ): boolean {
   const inSegment = (season: number, episode: number) =>
-    !segment ||
-    (season === segment.season &&
-      episode >= segment.episodeStart &&
-      (segment.episodeEnd === null || episode <= segment.episodeEnd));
+    segment
+      ? season === segment.season &&
+        episode >= segment.episodeStart &&
+        (segment.episodeEnd === null || episode <= segment.episodeEnd)
+      : !exceptSeasons.includes(season);
   for (const [season, episodes] of Object.entries(catalog.seasonEpisodes ?? {})) {
     for (const e of episodes) {
       if (
@@ -2490,12 +2492,16 @@ async function correctionBlocker(
     );
   }
   // A collection year that matches no season of the catalog, or no year, says nothing about the season,
-  // unless an episode this session read aired in that year and none of the correction's did: the
-  // year is then another season's (or another part's) airing, not an upload year (小猪佩奇「第12季」
-  // dated 2026 corrected to season 8 of 2023, while season 9 E18–26 aired in 2026: #454).
+  // unless an episode of another season this session read aired in that year and none of the
+  // correction's did: the year is then another season's airing, not an upload year (小猪佩奇「第12季」
+  // dated 2026 corrected to season 8 of 2023, while season 9 E18–26 aired in 2026: #454). Later
+  // episodes of a season the correction maps airing in that year do not make it one: a long season
+  // numbered straight through airs in every year a platform lists a part of it (吉伊卡哇「第二季」
+  // dated 2025 corrected to season 1 E121–228 of 2023–24, while E233 on aired in 2025: #481).
+  const correctedSeasons = segments.map((s) => s.season);
   const yearAiredElsewhere =
     collection.year !== null &&
-    episodeAiredIn(catalog, collection.year) &&
+    episodeAiredIn(catalog, collection.year, undefined, correctedSeasons) &&
     !segments.some((s) => episodeAiredIn(catalog, collection.year!, s));
   const yearUninformative =
     !yearAiredElsewhere &&
