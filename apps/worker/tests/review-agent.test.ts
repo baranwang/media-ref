@@ -20,6 +20,7 @@ import {
   ensureExplorationAgentUser,
   EXPLORATION_AGENT_USER_ID,
   iqiyiAdapter,
+  mgtvAdapter,
   tencentAdapter,
   youkuAdapter,
   type AdapterRegistry,
@@ -6733,5 +6734,248 @@ describe("review agent: a correction on a catalog that dates nothing (#473)", ()
       verdict: "reject",
       fallback: expect.stringMatching(/^correction_failed_step2: .*segment_year_missing/),
     });
+  });
+});
+
+// 吉伊卡哇 (#480, #481): TMDB tv:194916 (original title ちいかわ) has one regular season, S1 of 382
+// episodes from 2022-04-04, and S2, an undated placeholder of 0 episodes. Platforms list 第 121 话
+// on as their own 「第二季」, dated 2025 (the year they listed it): S1 E121 aired 2023-11-28, E228
+// 2024-12-13, E240 2025-01-31, E233–305 in 2025. Exploration submitted each as S2 from episode 1;
+// the model corrected each to S1 from episode 121, checked title by title.
+const CHIIKAWA_KEY = "tmdb:tv:194916";
+
+const CHIIKAWA_AIR_ANCHORS: Array<[number, string]> = [
+  [1, "2022-04-04"],
+  [121, "2023-11-28"],
+  [228, "2024-12-13"],
+  [233, "2025-01-10"],
+  [240, "2025-01-31"],
+  [305, "2025-11-28"],
+  [382, "2026-09-25"],
+];
+
+/** S1 episode `episode`'s air date, spread evenly between the dates above. */
+function chiikawaAirDate(episode: number): string {
+  const i = CHIIKAWA_AIR_ANCHORS.findIndex(([e]) => e >= episode);
+  const [e1, d1] = CHIIKAWA_AIR_ANCHORS[Math.max(i - 1, 0)]!;
+  const [e2, d2] = CHIIKAWA_AIR_ANCHORS[i]!;
+  const t1 = Date.parse(d1);
+  const t = e2 === e1 ? t1 : t1 + ((Date.parse(d2) - t1) * (episode - e1)) / (e2 - e1);
+  return new Date(Math.round(t / 86400000) * 86400000).toISOString().slice(0, 10);
+}
+
+function chiikawaStub({
+  originalName = "ちいかわ",
+  season2 = null as { count: number; airDate: string } | null,
+} = {}) {
+  return (request: ExternalHttpRequest): ExternalHttpResponse => {
+    const url = request.url;
+    const show =
+      request.namespace === "tmdb" ? url.match(/\/tv\/194916(?:\/season\/(\d+))?/) : null;
+    if (show?.[1]) {
+      const season = Number(show[1]);
+      const count = season === 1 ? 382 : (season2?.count ?? 0);
+      return jsonResponse(url, {
+        episodes: Array.from({ length: count }, (_, i) => ({
+          episode_number: i + 1,
+          name: `第${i + 1}话`,
+          air_date: season === 1 ? chiikawaAirDate(i + 1) : season2!.airDate,
+          runtime: 2,
+        })),
+      });
+    }
+    if (show) {
+      return jsonResponse(url, {
+        id: 194916,
+        name: "吉伊卡哇",
+        original_name: originalName,
+        first_air_date: "2022-04-04",
+        seasons: [
+          { season_number: 1, episode_count: 382, air_date: "2022-04-04" },
+          {
+            season_number: 2,
+            episode_count: season2?.count ?? 0,
+            air_date: season2?.airDate ?? null,
+          },
+        ],
+        external_ids: { imdb_id: null, tvdb_id: null },
+      });
+    }
+    return httpStub(request);
+  };
+}
+
+/** 优酷 and 芒果TV 「第二季」 collections of 吉伊卡哇 第 121 话 on: `count` entries, dated 2025. */
+const chiikawaRegistry = (youkuTitle: string, count: number) =>
+  createAdapterRegistry(
+    [
+      [youkuAdapter, youkuTitle],
+      [mgtvAdapter, "吉伊卡哇 第二季"],
+    ].map(([adapter, title]) => ({
+      ...(adapter as typeof youkuAdapter),
+      async canonicalize(raw: string) {
+        return raw;
+      },
+      async fetchCollection(id: string) {
+        return {
+          status: "found" as const,
+          info: {
+            namespace: (adapter as typeof youkuAdapter).namespace,
+            canonicalId: id,
+            title: title as string,
+            year: 2025,
+            mediaType: "tv" as const,
+            featureEpisodeCount: count,
+            featureEpisodes: Array.from({ length: count }, (_, i) => ({
+              index: i + 1,
+              title: `第${121 + i}话`,
+              durationSeconds: 120,
+            })),
+          },
+        };
+      },
+    })),
+  );
+
+describe("review agent: 吉伊卡哇「第二季」corrected to season 1 from episode 121 (#480, #481)", () => {
+  const handles: TestDbHandle[] = [];
+
+  afterEach(async () => {
+    while (handles.length > 0) {
+      await handles.pop()!.cleanup();
+    }
+  });
+
+  const YOUKU_ID = "eacd52e924384f22a3de";
+  const MGTV_ID = "780565";
+
+  /** Reads the collection and S1 from episode 121, then corrects to S1 121–(120 + count). */
+  const correctsToSeason1 =
+    (namespace: "youku" | "mgtv", id: string, count: number): ScriptedModel =>
+    (request) => {
+      const turn = turnOf(request);
+      if (turn === 0) {
+        return reply(turn, [
+          ["get_collection", { namespace, id }],
+          ["get_collection", { namespace, id, fromPosition: 81 }],
+          ["get_catalog_season", { season: 1, fromEpisode: 121 }],
+          ["get_catalog_season", { season: 1, fromEpisode: 201 }],
+          ["get_catalog_season", { season: 2 }],
+        ]);
+      }
+      return reply(turn, [
+        [
+          "reject_with_correction",
+          {
+            opinion:
+              "平台「第二季」是吉伊卡哇第 121 话起，TMDB 第 2 季是空占位：集名逐条核对，对应第 1 季",
+            season: 1,
+            segments: [
+              { season: 1, episodeStart: 121, episodeEnd: 120 + count, targetEpisodeStart: 1 },
+            ],
+            reasons: [...new Set([...conflictCodes(request), "segment_year_mismatch"])].map(
+              (code) => ({
+                code,
+                reason:
+                  "作品原语言是日语，日配版即日语原声；平台标示 2025 是其合集年份，目录第一季从 2022 年开播并持续多年，首尾集标题与第 121 话起吻合",
+              }),
+            ),
+          },
+        ],
+      ]);
+    };
+
+  const run = async (
+    namespace: "youku" | "mgtv",
+    {
+      youkuTitle = "吉伊卡哇 第二季 日配版",
+      count = namespace === "youku" ? 120 : 108,
+      stub = chiikawaStub(),
+    } = {},
+  ) => {
+    const id = namespace === "youku" ? YOUKU_ID : MGTV_ID;
+    const ctx = await setup(
+      correctsToSeason1(namespace, id, count),
+      {},
+      chiikawaRegistry(youkuTitle, count),
+      {},
+      stub,
+    );
+    handles.push(ctx.testDb);
+    const crId = await ctx.submit(id, {
+      namespace,
+      targetExternalKey: CHIIKAWA_KEY,
+      segments: [
+        { season: 2, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1, baseline: "tmdb" },
+      ],
+    });
+    await ctx.drain();
+    const cr = await ctx.changeRequest(crId);
+    return {
+      gateCodes: conflictCodes(ctx.outbound.modelRequests[0]!),
+      reviewAgent: (cr.evidence as Record<string, any>).reviewAgent,
+      leads: await ctx.testDb.readDb.selectFrom("leads").selectAll().execute(),
+    };
+  };
+
+  test("优酷「吉伊卡哇 第二季 日配版」: 日配 on a Japanese original is its original audio, so the correction to S1 121–240 holds (#480)", async () => {
+    const { gateCodes, reviewAgent, leads } = await run("youku");
+    expect(gateCodes).not.toContain("non_original_collection_title");
+    expect(reviewAgent).toMatchObject({
+      verdict: "reject_with_correction",
+      fallback: null,
+      correction: { season: 1 },
+    });
+    expect(leads).toEqual([expect.objectContaining({ native_id: YOUKU_ID, season: 1 })]);
+  });
+
+  test("a 日配版 of a work whose original title does not show Japanese still blocks the correction (#480)", async () => {
+    const { gateCodes, reviewAgent, leads } = await run("youku", {
+      stub: chiikawaStub({ originalName: "Chiikawa" }),
+    });
+    expect(gateCodes).toContain("non_original_collection_title");
+    expect(reviewAgent).toMatchObject({
+      concluded: "reject_with_correction",
+      fallback: expect.stringMatching(/^correction_failed_step2: .*non_original_collection_title/),
+    });
+    expect(leads).toEqual([]);
+  });
+
+  test("a 速看 cut of the Japanese original still blocks the correction (#480)", async () => {
+    const { gateCodes, reviewAgent, leads } = await run("youku", {
+      youkuTitle: "吉伊卡哇 第二季 日配版 速看",
+    });
+    expect(gateCodes).toContain("non_original_collection_title");
+    expect(reviewAgent).toMatchObject({
+      concluded: "reject_with_correction",
+      fallback: expect.stringMatching(/速看|non_original_collection_title/),
+    });
+    expect(leads).toEqual([]);
+  });
+
+  test("芒果TV「吉伊卡哇 第二季」dated 2025: later S1 episodes airing in 2025 do not make it another season's year, so the correction to S1 121–228 holds (#481)", async () => {
+    const { gateCodes, reviewAgent, leads } = await run("mgtv");
+    expect(gateCodes).toContain("segment_year_missing");
+    expect(gateCodes).not.toContain("segment_year_mismatch");
+    expect(reviewAgent).toMatchObject({
+      verdict: "reject_with_correction",
+      fallback: null,
+      correction: {
+        season: 1,
+        segments: [{ season: 1, episodeStart: 121, episodeEnd: 228, targetEpisodeStart: 1 }],
+      },
+    });
+    expect(leads).toEqual([expect.objectContaining({ native_id: MGTV_ID, season: 1 })]);
+  });
+
+  test("the same correction is still blocked when another season the session read aired in 2025 (#481, #454)", async () => {
+    const { reviewAgent, leads } = await run("mgtv", {
+      stub: chiikawaStub({ season2: { count: 12, airDate: "2025-03-01" } }),
+    });
+    expect(reviewAgent).toMatchObject({
+      concluded: "reject_with_correction",
+      fallback: expect.stringMatching(/^correction_failed_step2: .*segment_year_mismatch/),
+    });
+    expect(leads).toEqual([]);
   });
 });

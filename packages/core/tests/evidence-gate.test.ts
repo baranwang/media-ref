@@ -1589,6 +1589,45 @@ describe("a collection whose title marks a dub or recut", () => {
       "non_original_collection_title",
     );
   });
+
+  // 优酷「吉伊卡哇 第二季 日配版」(eacd52e924384f22a3de) on tmdb:tv:194916, original title ちいかわ:
+  // 日配 on a Japanese work is its original audio (#480).
+  const chiikawa = (title: string, originalTitle: string | null, variantDescription = null) =>
+    evaluateEvidenceGate({
+      catalog: makeTvCatalog({ title: "吉伊卡哇", originalTitle, aliases: [] }),
+      collection: makeBilibiliCollection({ namespace: "youku", title, originalTitle: null }),
+      segments,
+      variantDescription,
+      setDefaultVariant: true,
+    }).conflicts.map((c) => c.code);
+
+  test("吉伊卡哇 第二季 日配版 on ちいかわ is the original audio, not a dub (#480)", () => {
+    expect(chiikawa("吉伊卡哇 第二季 日配版", "ちいかわ")).not.toContain(
+      "non_original_collection_title",
+    );
+  });
+
+  test("a dub marker in another language than the original title's, or an original language the title does not show, is still held (#480)", () => {
+    expect(chiikawa("吉伊卡哇 第二季 国配版", "ちいかわ")).toContain(
+      "non_original_collection_title",
+    );
+    expect(chiikawa("吉伊卡哇 第二季 韩配版", "ちいかわ")).toContain(
+      "non_original_collection_title",
+    );
+    // A foreign work's 日配 version submitted as the original.
+    expect(chiikawa("小猪佩奇 日配版", "Peppa Pig")).toContain("non_original_collection_title");
+    // Kanji alone, or no original title, cannot show the original language.
+    expect(chiikawa("咒术回战 日配版", "呪術廻戦")).toContain("non_original_collection_title");
+    expect(chiikawa("吉伊卡哇 第二季 日配版", null)).toContain("non_original_collection_title");
+    // 韩配 on a Korean original title is its original audio too.
+    expect(chiikawa("黑暗荣耀 韩配", "더 글로리")).not.toContain("non_original_collection_title");
+  });
+
+  test("a recut marker beside an original-language 日配 is still held (#480)", () => {
+    expect(chiikawa("吉伊卡哇 日配版 解说", "ちいかわ")).toContain("non_original_collection_title");
+    expect(chiikawa("吉伊卡哇 日配 速看", "ちいかわ")).toContain("non_original_collection_title");
+    expect(chiikawa("吉伊卡哇 重剪版", "ちいかわ")).toContain("non_original_collection_title");
+  });
 });
 
 describe("Evidence Gate rules from the needs_review queue", () => {
