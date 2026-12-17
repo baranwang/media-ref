@@ -2395,6 +2395,10 @@ describe("catalog-group exploration", () => {
     tmdbCast?: string[];
     tvId: number;
     seriesName: string;
+    /** Douban's original title, TMDB's original name and the parent's title, when set. */
+    originalTitle?: string;
+    seriesOriginalName?: string;
+    parentTitle?: string;
     /** TMDB's seasons: number, name, air date, and each episode's name and air date. */
     seasons: Array<{ season: number; name: string; episodes: Array<[string, string | null]> }>;
     submitSeason: number;
@@ -2469,7 +2473,7 @@ describe("catalog-group exploration", () => {
       baseline: "douban",
       type: "tv",
       title: c.title,
-      originalTitle: null,
+      originalTitle: c.originalTitle ?? null,
       year: c.year,
       seasons: [{ season: 1, episodeCount: c.episodes, airYear: c.year }],
       externalIds: [],
@@ -2480,6 +2484,7 @@ describe("catalog-group exploration", () => {
         if (url.hostname === "frodo.douban.com" && url.pathname.endsWith(`/subject/${c.doubanId}`))
           return json(request.url, {
             title: c.title,
+            ...(c.originalTitle ? { original_title: c.originalTitle } : {}),
             year: String(c.year),
             is_tv: true,
             subtype: "tv",
@@ -2506,7 +2511,7 @@ describe("catalog-group exploration", () => {
           return json(request.url, {
             id: c.tvId,
             name: c.seriesName,
-            original_name: c.seriesName,
+            original_name: c.seriesOriginalName ?? c.seriesName,
             first_air_date: c.seasons[0]!.episodes[0]![1],
             seasons: c.seasons.map((s) => ({
               season_number: s.season,
@@ -2534,7 +2539,8 @@ describe("catalog-group exploration", () => {
       .values({
         type: "tv",
         baseline: "tmdb",
-        title: c.seriesName,
+        title: c.parentTitle ?? c.seriesName,
+        ...(c.seriesOriginalName ? { original_title: c.seriesOriginalName } : {}),
         year: Number(c.seasons[0]!.episodes[0]![1]!.slice(0, 4)),
         seasons: JSON.stringify(
           c.seasons.map((s) => ({
@@ -2832,6 +2838,164 @@ describe("catalog-group exploration", () => {
     expect(era.toolReplies[0]).toMatchObject({ ok: false });
     expect(await era.mergedInto()).toBeNull();
   });
+
+  // #482: 「来吧！营业中2：星之沙龙」 (Douban 36083360, 2023, 17 集) is tv:196493's S2 (2023, 17), whose
+  // parent 「来吧！营业中」 holds it confirmed: the season number comes before the subtitle.
+  const COME_ON_OPEN = {
+    id: 196_493,
+    name: "来吧！营业中",
+    originalName: "來吧！營業中",
+    seasons: [
+      [1, 20, 2022],
+      [2, 17, 2023],
+    ] satisfies SeriesSeason[],
+  };
+  const comeOnOpen2 = {
+    title: "来吧！营业中2：星之沙龙",
+    originalTitle: "來吧！營業中2：星之沙龍",
+    douban: "36083360",
+    entry: { year: 2023, episodes: 17 },
+    series: COME_ON_OPEN,
+    submit: { nativeId: "tv:196493", season: 2 },
+  };
+
+  test("a season numbered before its subtitle joins its parent's series (#482): 来吧！营业中2：星之沙龙", async () => {
+    const { testDb, mediaId, runJobs, toolReplies, parentId, mergedInto } =
+      await setupNumberedSeason({ ...comeOnOpen2, parent: true });
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies).toEqual([]);
+    expect(await mergedInto()).toBe(parentId);
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+  });
+
+  test.each<[string, Parameters<typeof setupNumberedSeason>[0]]>([
+    ["no media holds the series", { ...comeOnOpen2, parent: false }],
+    [
+      // Illustrative: a near-named show whose titles differ once the season number is gone.
+      "titles and originals differ without the season number",
+      {
+        ...comeOnOpen2,
+        series: { ...COME_ON_OPEN, name: "来吧！开张中", originalName: "來吧！開張中" },
+        parent: true,
+      },
+    ],
+    [
+      // Illustrative: the number before the subtitle is not the season submitted.
+      "the number before the subtitle names another season",
+      {
+        ...comeOnOpen2,
+        title: "来吧！营业中3：星之沙龙",
+        originalTitle: "來吧！營業中3：星之沙龍",
+        parent: true,
+      },
+    ],
+  ])("a season numbered before its subtitle is still refused when %s (#482)", async (_, sample) => {
+    const { testDb, mediaId, runJobs, toolReplies, mergedInto } = await setupNumberedSeason(sample);
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({
+      ok: false,
+      error: "IDENTITY_CHECK_FAILED",
+      reason: "title_mismatch",
+    });
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+    expect(await mergedInto()).toBeNull();
+  });
+
+  // #482: 「玉琳成长日记3」 (Douban 2907218, 50 集 from 2006-03-05, original 「반올림3」) is tv:52723's
+  // S3 「玉琳成长日记」 (51 episodes, E1 2006-03-05; original 「성장드라마 반올림#」), whose parent
+  // 「玉琳成长日记1」 holds it confirmed. The title ends in the bare season number; TMDB counts one
+  // episode more (#291). Episode dates past each season's first are illustrative weekly ones.
+  const weekly = (count: number, from: [number, number, number]) =>
+    Array.from({ length: count }, (_, i): [string, string | null] => [
+      `第${i + 1}集`,
+      new Date(Date.UTC(from[0], from[1] - 1, from[2] + 7 * i)).toISOString().slice(0, 10),
+    ]);
+  const SHARP3: PremiereGateCase = {
+    doubanId: "2907218",
+    title: "玉琳成长日记3",
+    originalTitle: "반올림3",
+    year: 2006,
+    episodes: 50,
+    pubdate: ["2006-03-05(韩国)"],
+    cast: ["高雅拉", "朴泰仁"],
+    tvId: 52723,
+    seriesName: "玉琳成长日记",
+    seriesOriginalName: "성장드라마 반올림#",
+    parentTitle: "玉琳成长日记1",
+    seasons: [
+      { season: 1, name: "第 1 季", episodes: weekly(64, [2003, 11, 29]) },
+      { season: 2, name: "第 2 季", episodes: weekly(50, [2005, 3, 6]) },
+      { season: 3, name: "第 3 季", episodes: weekly(51, [2006, 3, 5]) },
+    ],
+    submitSeason: 3,
+  };
+
+  test("a season titled with a bare trailing number joins its parent's series (#482): 玉琳成长日记3", async () => {
+    const { testDb, mediaId, runJobs, toolReplies, parentId } = await setupPremiereGate(SHARP3, {
+      parent: true,
+    });
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies).toEqual([]);
+    const row = await testDb.readDb
+      .selectFrom("media")
+      .select("merged_into_media_id")
+      .where("id", "=", mediaId)
+      .executeTakeFirstOrThrow();
+    expect(row.merged_into_media_id).toBe(parentId);
+  });
+
+  test.each<[string, PremiereGateCase, object]>([
+    [
+      // Illustrative: TMDB's S3 counts far more episodes than the entry's 50.
+      "the placed season counts other episodes",
+      {
+        ...SHARP3,
+        seasons: [
+          ...SHARP3.seasons.slice(0, 2),
+          { season: 3, name: "第 3 季", episodes: weekly(80, [2006, 3, 5]) },
+        ],
+      },
+      { ok: false },
+    ],
+    [
+      // Illustrative: TMDB's S3 aired a year later than the entry.
+      "the placed season is of another year",
+      {
+        ...SHARP3,
+        seasons: [
+          ...SHARP3.seasons.slice(0, 2),
+          { season: 3, name: "第 3 季", episodes: weekly(51, [2007, 3, 4]) },
+        ],
+      },
+      { ok: false },
+    ],
+    [
+      // Illustrative: a near-named show whose titles differ once the season number is gone.
+      "titles and originals differ without the season number",
+      {
+        ...SHARP3,
+        seriesName: "玉琳日记",
+        seriesOriginalName: "반짝반짝",
+        parentTitle: "玉琳日记",
+      },
+      { ok: false, error: "IDENTITY_CHECK_FAILED", reason: "title_mismatch" },
+    ],
+  ])(
+    "a season titled with a bare trailing number is still refused when %s (#482)",
+    async (_, c, reply) => {
+      const { testDb, mediaId, runJobs, toolReplies } = await setupPremiereGate(c, {
+        parent: true,
+      });
+      expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+      expect(toolReplies[0]).toMatchObject(reply);
+      const row = await testDb.readDb
+        .selectFrom("media")
+        .select("merged_into_media_id")
+        .where("id", "=", mediaId)
+        .executeTakeFirstOrThrow();
+      expect(row.merged_into_media_id).toBeNull();
+    },
+  );
 
   test("a title naming another season than the premiere's is refused (#463)", async () => {
     // The premiere is S2's E1, the title says 第三季.
@@ -3807,6 +3971,8 @@ describe("catalog-group exploration", () => {
     submit: { nativeId: string; season?: number };
     /** A media already holds the series' TMDB ID, confirmed, in TMDB's baseline. */
     parent?: boolean;
+    /** The parent's title, when it isn't TMDB's name (「海豹六队 第一季」). */
+    parentTitle?: string;
   }) {
     const toolReplies: unknown[] = [];
     const tmdbSeries = (s: NonNullable<typeof options.others>[number]) => ({
@@ -3892,7 +4058,7 @@ describe("catalog-group exploration", () => {
         .values({
           type: "tv",
           baseline: "tmdb",
-          title: options.series.name,
+          title: options.parentTitle ?? options.series.name,
           original_title: options.series.originalName,
           year: options.series.seasons[0]![2],
           seasons: JSON.stringify(
@@ -4785,6 +4951,89 @@ describe("catalog-group exploration", () => {
       expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
       expect(await mergedInto()).toBe(parentId);
       expect(await externalIds(testDb, mediaId)).toEqual([]);
+    },
+  );
+
+  // #483: 「海豹六队 第二季」 (Douban 26982787, 2018, 10 集, 「Six Season 2」) is tv:66871 S2 (2018, 10),
+  // whose parent 「海豹六队 第一季」 holds it confirmed. The Bengali 「Six」 tv:84847 has only S1, of
+  // 2018 and 10 episodes too.
+  const SIX = {
+    id: 66_871,
+    name: "海豹六队",
+    originalName: "SIX",
+    seasons: [
+      [1, 8, 2017],
+      [2, 10, 2018],
+    ] satisfies SeriesSeason[],
+  };
+  const SIX_HOICHOI = {
+    id: 84_847,
+    name: "Six",
+    originalName: "Six",
+    seasons: [[1, 10, 2018]] satisfies SeriesSeason[],
+  };
+  const six2 = {
+    title: "海豹六队 第二季",
+    originalTitle: "Six Season 2",
+    douban: "26982787",
+    entry: { year: 2018, episodes: 10 },
+    series: SIX,
+    others: [SIX_HOICHOI],
+    submit: { nativeId: "tv:66871", season: 2 },
+    parentTitle: "海豹六队 第一季",
+  };
+
+  test("a same-title show lacking the named season doesn't block it for another season of the entry's year and count (#483): 海豹六队 第二季", async () => {
+    const { testDb, mediaId, parentId, mergedInto, runJobs, toolReplies } =
+      await setupNumberedSeason({ ...six2, parent: true });
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies).toEqual([]);
+    expect(await mergedInto()).toBe(parentId);
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+  });
+
+  test.each<[string, Parameters<typeof setupNumberedSeason>[0]]>([
+    ["no media holds the series", { ...six2, parent: false }],
+    [
+      // Illustrative: the rival lists S2 of the entry's year and count too.
+      "the show has the named season of the entry's year and count",
+      {
+        ...six2,
+        others: [
+          {
+            ...SIX_HOICHOI,
+            seasons: [
+              [1, 10, 2018],
+              [2, 10, 2018],
+            ] satisfies SeriesSeason[],
+          },
+        ],
+        parent: true,
+      },
+    ],
+    [
+      // Illustrative: the show lacking S2 shares both of the submission's titles (as 老友记's
+      // same-name remake does, #271).
+      "the show lacking the named season shares as many titles",
+      {
+        ...six2,
+        others: [{ ...SIX_HOICHOI, name: "海豹六队", originalName: "SIX" }],
+        parent: true,
+      },
+    ],
+  ])(
+    "a same-title show of the entry's year and count stays a rival when %s (#483)",
+    async (_, sample) => {
+      const { testDb, mediaId, toolReplies, mergedInto, runJobs } =
+        await setupNumberedSeason(sample);
+      expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+      expect(toolReplies[0]).toMatchObject({
+        ok: false,
+        error: "IDENTITY_CHECK_FAILED",
+        reason: "ambiguous_tmdb_find",
+      });
+      expect(await externalIds(testDb, mediaId)).toEqual([]);
+      expect(await mergedInto()).toBeNull();
     },
   );
 

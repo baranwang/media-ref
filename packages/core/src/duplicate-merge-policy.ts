@@ -488,7 +488,7 @@ export function holdsCatalogEntryInParts(
  * an entry of its own (「万物生灵 第二季」, 6 集 on Douban, 7 in TMDB S2 2021, #291). The entry is
  * then that season's E1–E(N); the extra last episode is not the entry's.
  */
-function isTrailingExtraEpisodeCount(entryCount: number, tmdbCount: number): boolean {
+export function isTrailingExtraEpisodeCount(entryCount: number, tmdbCount: number): boolean {
   return entryCount >= MIN_SPLIT_ENTRY_EPISODES && tmdbCount === entryCount + 1;
 }
 

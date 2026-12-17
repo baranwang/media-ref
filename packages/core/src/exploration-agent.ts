@@ -88,6 +88,7 @@ import {
 } from "./duplicate-merge.ts";
 import {
   isSplitEpisodeCount,
+  isTrailingExtraEpisodeCount,
   placeCatalogEntryByPremiere,
   placeCatalogEntrySeason,
   type PremierePlacementResult,
@@ -2282,38 +2283,85 @@ const SUBTITLE_SEPARATOR = /[\p{P}\p{S}]/gu;
  * do (#474): the original titles are the same without their season markers, case and punctuation
  * aside (「чернобыль зона отчуждения 2 сезон」 and 「Чернобыль. Зона отчуждения」), or one title is
  * another and a subtitle set apart by punctuation (「切尔诺贝利·禁区-无人原样而归」 is 「切尔诺贝利：禁区」
- * and 「无人原样而归」). Never enough by itself: the caller wants the season placed on the parent's
- * confirmed series, with the entry's year and count.
+ * and 「无人原样而归」). A bare number, 「S2」 or roman numeral that is the placed `season` (from 2 on)
+ * is a season marker too, at the end of the entry's title or before its subtitle (#482):
+ * 「玉琳成长日记3」 placed on S3 is 「玉琳成长日记」, and 「来吧！营业中2：星之沙龙」 placed on S2 is
+ * 「来吧！营业中」 and 「星之沙龙」. Any other number stays: 「银翼杀手2049」 is a title. Never enough by
+ * itself: the caller wants the season placed on the parent's confirmed series, with the entry's
+ * year and count.
  */
 function hasNearTitle(
   media: ExplorationTargetMedia,
   source: TmdbLookupSourceContext,
   candidate: TmdbIdentityDetails,
+  season: number | null = null,
 ): boolean {
-  const bare = (title: string | null | undefined) =>
-    title ? title.trim().replace(ANY_SCRIPT_SEASON_SUFFIX, "").trim() : "";
   const key = (title: string) => normalizeTitleForComparison(title);
-  const ownOriginal = key(bare(media.snapshot.originalTitle));
-  if (ownOriginal.length >= 2 && ownOriginal === key(bare(candidate.snapshot.originalTitle)))
+  const withoutSeasonNumber = (title: string) => {
+    if (season === null || season < 2) return title;
+    const suffix = titleSeasonSuffix(title);
+    return suffix && !suffix.explicit && suffix.season === season && key(suffix.base).length >= 2
+      ? suffix.base
+      : title;
+  };
+  const strip = (title: string | null | undefined) =>
+    title ? title.trim().replace(ANY_SCRIPT_SEASON_SUFFIX, "").trim() : "";
+  const bareOwn = (title: string | null | undefined) => withoutSeasonNumber(strip(title));
+  const ownOriginal = key(bareOwn(media.snapshot.originalTitle));
+  if (ownOriginal.length >= 2 && ownOriginal === key(strip(candidate.snapshot.originalTitle)))
     return true;
-  const own = [media.snapshot.title, media.snapshot.originalTitle, ...source.aliases].map(bare);
+  const own = [media.snapshot.title, media.snapshot.originalTitle, ...source.aliases].map(strip);
   const theirs = [
     candidate.snapshot.title,
     candidate.snapshot.originalTitle,
     ...candidate.aliases,
-  ].map(bare);
-  const withSubtitle = (long: string, short: string) => {
+  ].map(strip);
+  // Only the entry's own titles lose a bare season number: it is the season placed.
+  const sameWithoutNumber = (a: string, b: string) => {
+    const bareKey = key(withoutSeasonNumber(a));
+    return bareKey !== key(a) && bareKey.length >= 2 && bareKey === key(b);
+  };
+  const withSubtitle = (long: string, short: string, ownLong: boolean) => {
     const shortKey = key(short);
     if (shortKey.length < 4) return false;
     for (const { index } of long.matchAll(SUBTITLE_SEPARATOR)) {
-      if (key(long.slice(0, index)) !== shortKey) continue;
+      const head = long.slice(0, index);
+      if (key(head) !== shortKey && !(ownLong && key(withoutSeasonNumber(head)) === shortKey))
+        continue;
       // A year or number after it is no subtitle: 「某剧 (2019)」 is that year's 「某剧」.
       const subtitle = key(long.slice(index + 1));
       return subtitle.length >= 2 && !/^\d+$/u.test(subtitle);
     }
     return false;
   };
-  return own.some((a) => theirs.some((b) => withSubtitle(a, b) || withSubtitle(b, a)));
+  return own.some((a) =>
+    theirs.some(
+      (b) => sameWithoutNumber(a, b) || withSubtitle(a, b, true) || withSubtitle(b, a, false),
+    ),
+  );
+}
+
+/**
+ * Whether `candidate`'s season `season` is the entry's by air year and episode count, as the
+ * placement rules count them: the same count, the entry's episodes in parts, or one trailing extra
+ * episode (「玉琳成长日记3」, 50 集 in 2006, is tv:52723's S3 of 51, #482).
+ */
+function placedSeasonOfYearAndCount(
+  media: ExplorationTargetMedia,
+  candidate: TmdbIdentityDetails,
+  season: number | null,
+): boolean {
+  const own = media.snapshot.seasons.filter((s) => s.season > 0);
+  if (season === null || own.length !== 1) return false;
+  const entry = own[0]!;
+  const placed = candidate.snapshot.seasons.find((s) => s.season === season && s.season > 0);
+  if (!placed || placed.airYear == null || placed.airYear !== entry.airYear) return false;
+  if (placed.episodeCount < MIN_IDENTITY_SEASON_EPISODES) return false;
+  return (
+    placed.episodeCount === entry.episodeCount ||
+    isSplitEpisodeCount(entry.episodeCount, placed.episodeCount) ||
+    isTrailingExtraEpisodeCount(entry.episodeCount, placed.episodeCount)
+  );
 }
 
 function evaluateTmdbIdentityMatch(
@@ -2336,6 +2384,11 @@ function evaluateTmdbIdentityMatch(
    * title (`hasNearTitle`) through to the other evidence (#474).
    */
   parentSeries = false,
+  /**
+   * The season the entry was submitted as: its year and count, with the placement rules' counts,
+   * and a bare number naming it in the title count for a near title (#482).
+   */
+  season: number | null = null,
 ): TmdbIdentityMatch {
   if (candidate.type !== media.type) return { reason: "type_mismatch" };
 
@@ -2368,12 +2421,17 @@ function evaluateTmdbIdentityMatch(
           (target) => target.airYear === s.airYear && target.episodeCount === s.episodeCount,
         ),
     );
-  // A season placed on the parent's confirmed series, of the entry's own year and count, lets a
-  // near title through to the other evidence (#474); anything else whose titles differ is another
-  // work.
+  // A season placed on the parent's confirmed series, of the entry's own year and count (#474), or
+  // the submitted season of its year with its count as placement counts it (#482), lets a near
+  // title through to the other evidence; anything else whose titles differ is another work.
   if (
     titleCount === 0 &&
-    !(placedSeason && parentSeries && sameSeason && hasNearTitle(media, source, candidate))
+    !(
+      placedSeason &&
+      parentSeries &&
+      (sameSeason || placedSeasonOfYearAndCount(media, candidate, season)) &&
+      hasNearTitle(media, source, candidate, season)
+    )
   )
     return { reason: "title_mismatch" };
   const targetYears = [source.year, ...source.seasons.map((s) => s.airYear)].filter(
@@ -3031,7 +3089,8 @@ function createTmdbLookup(
    * Whether a same-title `rival` is shown to be another show by the season the entry's title names.
    * It is only asked once the parent's series holds the entry on that season by its own air year
    * and count, and the rival lists every regular season's year and count, none of them the entry's
-   * year and count. The rival is then another show when:
+   * year and count unless the rival lacks the season named (from 2 on, #483). The rival is then
+   * another show when:
    * - it lists that season dated in another year than the entry (无耻之徒 第九季 2012 vs US tv:34307
    *   S9 2018, #393): a year apart is enough, so 超级宝贝JOJO 第二季 (2021) is tv:106142 S2 (2021),
    *   not the renamed re-listing tv:287759, whose S2 aired in 2020 (#414);
@@ -3075,6 +3134,21 @@ function createTmdbLookup(
     );
     if (laterAired || (season === last && lastShort)) return true;
     return seasonEndedYearBefore(rival, season.season, signal);
+  };
+  /**
+   * Whether the entry's title or original title names a season from 2 on in so many words
+   * (「第二季」, 「Season 2」), and `rival` lists no such regular season (#483). A bare 「X2」 could
+   * be a show's own title, so it names nothing here.
+   */
+  const lacksNamedLaterSeason = (rival: TmdbIdentityDetails) => {
+    const named =
+      titleSeasonNumber(ctx.media.snapshot.title) ??
+      titleSeasonNumber(ctx.media.snapshot.originalTitle);
+    return (
+      named !== null &&
+      named >= 2 &&
+      !rival.snapshot.seasons.some((s) => s.season > 0 && s.season === named)
+    );
   };
   /**
    * Whether TMDB dates `rival`'s season `season` last episode more than a year before this check,
@@ -3294,6 +3368,8 @@ function createTmdbLookup(
     budget = taskBudget,
     placedSeason = false,
     entryRange: { season: number; firstEpisode: number } | null = null,
+    /** The season the agent named and the placement reached, for a near title (#482). */
+    season: number | null = null,
   ) => {
     if (budget.expired()) throw new Error(BUDGET_EXCEEDED);
     const match = evaluateTmdbIdentityMatch(
@@ -3304,6 +3380,7 @@ function createTmdbLookup(
       placedSeason,
       entryRange !== null,
       placedSeason && (await isConfirmedParentOnce(candidate)),
+      placedSeason ? season : null,
     );
     if ("reason" in match) return match;
     const byTitle = match.matchedBy === "title";
@@ -3330,8 +3407,18 @@ function createTmdbLookup(
       }
       // A rival the same placement rules reach has the same evidence the submission relied on.
       const rivalRange = entryRange !== null && (await couldHoldEntryRange(other, budget.signal));
+      // The submission holds the entry on the season its title names; a rival without that season,
+      // sharing fewer of the entry's titles than the submission, reaches it only through another
+      // season of the entry's year and count (#483). One sharing as many (a same-name remake,
+      // 老友记 tv:311871, #271) stays a rival.
+      const rivalLacksNamed =
+        parentPlaced &&
+        lacksNamedLaterSeason(other) &&
+        countMatchedIndependentTitles(ctx.media, source, other) <
+          countMatchedIndependentTitles(ctx.media, source, candidate);
       const rivalPlaced =
         (seasonPlaced &&
+          !rivalLacksNamed &&
           (countPlacesEntry(other) ||
             (await namedSeasonPlacesEntry(other)) ||
             (await premierePlacesEntry(other, budget.signal)))) ||
@@ -3342,12 +3429,15 @@ function createTmdbLookup(
       // (#393), and so is one lacking that season or whose season of that number is over and counts
       // far other episodes (#446). A rival with any regular season's year or count unlisted, or with
       // a regular season of the entry's year and count that the placement rules can't pick (two of
-      // them), can't be ruled out this way.
+      // them), can't be ruled out this way, unless the title names a season from 2 on that the
+      // rival lacks and the rival shares fewer titles (`rivalLacksNamed`): 海豹六队 第二季 (2018, 10
+      // 集) is tv:66871 S2, not the Bengali 「Six」 tv:84847, whose only season is 2018's 10 (#483).
       if (
         parentPlaced &&
         !rivalPlaced &&
         listsAllSeasonYearsAndCounts(other) &&
-        !listsSeasonOfYearAndCount(other, [...ctx.media.snapshot.seasons, ...source.seasons]) &&
+        (!listsSeasonOfYearAndCount(other, [...ctx.media.snapshot.seasons, ...source.seasons]) ||
+          rivalLacksNamed) &&
         (await namedSeasonRulesOut(other, budget.signal))
       ) {
         const rival = evaluateTmdbIdentityMatch(ctx.media, source, finds, other);
@@ -3363,6 +3453,7 @@ function createTmdbLookup(
         rivalPlaced,
         rivalRange,
         rivalPlaced && (await isConfirmedParentOnce(other)),
+        rivalPlaced ? season : null,
       );
       if ("matchedBy" in rival && (byTitle || rival.matchedBy !== "title")) {
         return { reason: "ambiguous_tmdb_find" };
@@ -3609,7 +3700,13 @@ async function runTmdbAgentFallback(
             byPremiere.placement.season === args.season &&
             (await lookup.premierePlacesEntry(candidate, budget.signal)));
       }
-      const result = await lookup.submit(candidate, budget, placedSeason);
+      const result = await lookup.submit(
+        candidate,
+        budget,
+        placedSeason,
+        null,
+        namedSeason && typeof args.season === "number" ? args.season : null,
+      );
       if (!("status" in result))
         return { ok: false, error: "IDENTITY_CHECK_FAILED", reason: result.reason };
       outcome = result;
