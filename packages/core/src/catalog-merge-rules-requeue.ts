@@ -1,0 +1,133 @@
+/**
+ * Explores catalog demands again after the merge and season-placement rules change (#493).
+ *
+ * Catalog exploration is where an orphan season's media meets its series: the exploration agent
+ * merges it, places it on a season, or records a conflict (`exploration-agent.ts`,
+ * `duplicate-merge-policy.ts`, `duplicate-merge.ts`, `tmdb-sync.ts`). A demand explored under rules
+ * that could not merge or place it settles as `not_found` and backs off for up to 30 days
+ * (`computeNotFoundBackoffSeconds`). Nothing else reads it again: it has no open alert, and no
+ * re-check job covers it. So a rule fix would reach it only a month later.
+ *
+ * Each time `CATALOG_MERGE_RULES_VERSION` goes up, the first sweep records when that version took
+ * effect in `sync_state`. Every sweep then moves the next batch of catalog demands that are
+ * `not_found`, last explored before that time and still backing off, to be eligible now; the
+ * scheduler leases them within its daily budget as it does any other due demand. `not_found_count`
+ * stays as it is, so a demand the new rules still can't settle backs off further than before:
+ * no retry loop. A demand moved once is due (and no longer backing off) until it is explored again,
+ * after which it was explored under the current version: each demand moves at most once per
+ * version, with no cursor to keep.
+ */
+import type { Db } from "@media-ref/db";
+import { sql } from "kysely";
+
+/**
+ * The version of the orphan-season merge, season placement and merge-conflict rules catalog
+ * exploration applies. Raise it in any PR that changes those rules (AGENTS.md), so catalog demands
+ * that fell into `not_found` under the older rules are explored once more.
+ * - 1: the rules as of #478, #484 and #485 (orphan seasons attached to confirmed TMDB parents, near
+ *   titles with season numbers, rivals lacking the named season); the backlog before #493.
+ */
+export const CATALOG_MERGE_RULES_VERSION = 1;
+
+/** Demands moved per sweep. The scheduler's daily budget still bounds how many run. */
+export const CATALOG_MERGE_RULES_REQUEUE_BATCH_SIZE = 100;
+
+export const CATALOG_MERGE_RULES_SYNC_KEY = "catalog_merge_rules";
+
+export interface CatalogMergeRulesRequeueResult {
+  /** The version the sweep ran for; null when the stored version is newer (a rolled-back deploy). */
+  version: number | null;
+  /** When that version took effect: demands explored before it are moved. */
+  effectiveAt: Date | null;
+  requeued: number;
+}
+
+/**
+ * Records when the current `CATALOG_MERGE_RULES_VERSION` took effect, then makes the next batch of
+ * catalog demands that settled as `not_found` before it due now. Safe to run at any time and from
+ * concurrent ticks: the sync_state row is taken for update and the demands with SKIP LOCKED.
+ */
+export async function requeueCatalogDemandsForMergeRules(
+  db: Db,
+  {
+    now,
+    batchSize = CATALOG_MERGE_RULES_REQUEUE_BATCH_SIZE,
+    version = CATALOG_MERGE_RULES_VERSION,
+  }: {
+    now: Date;
+    batchSize?: number;
+    /** Tests only. */
+    version?: number;
+  },
+): Promise<CatalogMergeRulesRequeueResult> {
+  return db.transaction().execute(async (trx) => {
+    await trx
+      .insertInto("sync_state")
+      .values({
+        sync_key: CATALOG_MERGE_RULES_SYNC_KEY,
+        last_synced_date: now.toISOString().slice(0, 10),
+        metadata: JSON.stringify({ version: 0, requeued: 0 }),
+        updated_at: now,
+      })
+      .onConflict((oc) => oc.column("sync_key").doNothing())
+      .execute();
+    const state = await trx
+      .selectFrom("sync_state")
+      .select("metadata")
+      .where("sync_key", "=", CATALOG_MERGE_RULES_SYNC_KEY)
+      .forUpdate()
+      .executeTakeFirstOrThrow();
+    const storedVersion = typeof state.metadata.version === "number" ? state.metadata.version : 0;
+    if (storedVersion > version) return { version: null, effectiveAt: null, requeued: 0 };
+
+    const raised = storedVersion < version;
+    const storedAt =
+      typeof state.metadata.effectiveAt === "string" ? new Date(state.metadata.effectiveAt) : null;
+    const effectiveAt = raised || !storedAt || Number.isNaN(storedAt.getTime()) ? now : storedAt;
+    const requeuedBefore =
+      !raised && typeof state.metadata.requeued === "number" ? state.metadata.requeued : 0;
+
+    const due =
+      batchSize > 0
+        ? trx
+            .selectFrom("demands")
+            .select("id")
+            .where("namespace_group", "=", "catalog")
+            .where("status", "=", "not_found")
+            // Still backing off: one already due waits for the scheduler, not for this sweep.
+            .where("next_eligible_at", ">", now)
+            .where((eb) =>
+              eb.or([eb("last_explored_at", "is", null), eb("last_explored_at", "<", effectiveAt)]),
+            )
+            .orderBy(sql`last_explored_at asc nulls first`)
+            .orderBy("id")
+            .limit(batchSize)
+            .forUpdate()
+            .skipLocked()
+        : null;
+    const moved = due
+      ? await trx
+          .updateTable("demands")
+          .set({ next_eligible_at: now, updated_at: now })
+          .where("id", "in", due)
+          .returning("id")
+          .execute()
+      : [];
+
+    await trx
+      .updateTable("sync_state")
+      .set({
+        last_synced_date: now.toISOString().slice(0, 10),
+        metadata: JSON.stringify({
+          version,
+          effectiveAt: effectiveAt.toISOString(),
+          requeued: requeuedBefore + moved.length,
+          lastRunAt: now.toISOString(),
+        }),
+        updated_at: now,
+      })
+      .where("sync_key", "=", CATALOG_MERGE_RULES_SYNC_KEY)
+      .execute();
+    return { version, effectiveAt, requeued: moved.length };
+  });
+}

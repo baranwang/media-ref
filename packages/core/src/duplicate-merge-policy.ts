@@ -1,3 +1,6 @@
+// Changing the orphan-season merge, season placement or conflict rules here: raise
+// CATALOG_MERGE_RULES_VERSION (catalog-merge-rules-requeue.ts), so catalog demands that fell into
+// not_found under the old rules are explored again (#493, AGENTS.md).
 import {
   BASELINE_PRIORITY,
   EXTERNAL_ID_NAMESPACES,

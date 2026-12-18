@@ -38,6 +38,14 @@ Install with `bun install`, then run `vp run gen` once: generated files (Protobu
 
 Read [`CONSTITUTION.md`](./CONSTITUTION.md) before designing anything. In short: no maintainer intervenes at runtime; every flow ends automatically (approved or rejected, never "wait for a human"); outside people may take part, but their input is evidence that goes through the same gates. It overrides ADRs, the glossary, code and prompts.
 
+## Rules versions
+
+Rule fixes must reach data already settled under the old rules, without editing the data by hand. Three version constants make that happen. Raise the matching one, and add a line to its doc comment, in the same PR that changes the rules:
+
+- `REVIEW_RULES_VERSION` (`packages/core/src/review-rules-recheck.ts`): the review agent's code-enforced rejection rules that can be judged from a confirmed platform association alone. Each confirmed association is checked once more.
+- `CATALOG_SEASON_RULES_VERSION` (`packages/core/src/catalog-season-recheck.ts`): where a recorded Douban/Bangumi entry belongs among its media's seasons. Each candidate entry is checked once more.
+- `CATALOG_MERGE_RULES_VERSION` (`packages/core/src/catalog-merge-rules-requeue.ts`): orphan-season merges, season placement and merge-conflict rules applied in catalog exploration (`exploration-agent.ts`, `duplicate-merge-policy.ts`, `duplicate-merge.ts`, catalog placement in `tmdb-sync.ts`). Catalog demands that settled as `not_found` before the new version took effect become due again, in hourly batches. `not_found_count` is left as it is.
+
 ## Agent skills
 
 ### Issue tracker

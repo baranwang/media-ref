@@ -319,6 +319,13 @@ export {
   type ReviewRulesRecheckJobOptions,
 } from "./review-rules-recheck.ts";
 export {
+  CATALOG_MERGE_RULES_REQUEUE_BATCH_SIZE,
+  CATALOG_MERGE_RULES_SYNC_KEY,
+  CATALOG_MERGE_RULES_VERSION,
+  requeueCatalogDemandsForMergeRules,
+  type CatalogMergeRulesRequeueResult,
+} from "./catalog-merge-rules-requeue.ts";
+export {
   CATALOG_SEASON_RECHECK_BATCH_SIZE,
   CATALOG_SEASON_RECHECK_JOB_TYPE,
   CATALOG_SEASON_RECHECK_REASON,
