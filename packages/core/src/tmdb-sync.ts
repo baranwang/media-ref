@@ -42,6 +42,8 @@ import {
   rebaseCatalogEntrySegments,
   requestedCatalogEntrySeason,
   retainedTargetVariantSegments,
+  joinsSeasonsOfOneCollection,
+  joinedCollectionSegments,
   resolveCanonicalMediaIdInTx,
   verifyAutoMergeEligibilityInTx,
   type CatalogEntrySeasonPlacement,
@@ -289,6 +291,13 @@ export interface MergeMediaInput {
    * delisted, with a revision that says why.
    */
   displacedSeedAssociationIds?: readonly string[];
+  /**
+   * Shared platform collections the merge eligibility check found to hold the placed source and
+   * the target as distinct seasons (#499): the target's association keeps its own segments and
+   * takes the source's beside them, ordered by season. Checked again here; one that no longer
+   * joins that way stops the merge.
+   */
+  joinedSeasonCollections?: readonly { namespace: string; nativeId: string }[];
   now?: Date;
 }
 
@@ -2969,10 +2978,41 @@ export async function mergeMediaInTx(
     status: a.status,
     segments: segmentsByAssoc.get(a.id) ?? [],
   });
+  // Shared collections holding the source's season beside the target's (#499), as the eligibility
+  // check found them: still distinct seasons, ordered as the collection lists them.
+  const joinedKeys = new Set(
+    (input.joinedSeasonCollections ?? []).map((c) => `${c.namespace}:${c.nativeId}`),
+  );
+  for (const key of joinedKeys) {
+    const incoming = sourceAssociations.find((a) => `${a.namespace}:${a.native_id}` === key);
+    const existing = targetAssocByKey.get(key);
+    if (
+      !incoming ||
+      !existing ||
+      placement === null ||
+      incoming.status !== "confirmed" ||
+      existing.status !== "confirmed" ||
+      incoming.needs_review ||
+      existing.needs_review ||
+      !joinsSeasonsOfOneCollection(
+        segmentsByAssoc.get(incoming.id) ?? [],
+        segmentsByAssoc.get(existing.id) ?? [],
+        placement.season,
+        canonicalTarget.baseline,
+        adoptedSeasons ?? targetSeasons,
+      )
+    )
+      throw new MediaSyncError(
+        "SEGMENT_OVERLAP",
+        409,
+        `Collection ${key} no longer holds season ${placement?.season ?? "?"} beside the target's own seasons`,
+      );
+  }
   const { groups: activeTargetSegmentsByVariant, conflict } = retainedTargetVariantSegments(
     sourceAssociations.map(withSegments),
     targetAssociations.map(withSegments),
     canonicalTarget.baseline,
+    joinedKeys,
   );
   if (conflict) {
     throw new MediaSyncError(
@@ -3068,7 +3108,62 @@ export async function mergeMediaInTx(
     } else {
       const saSegs = segmentsByAssoc.get(sa.id) ?? [];
       const tgtSegs = segmentsByAssoc.get(existingTarget.id) ?? [];
-      if (preferSourceAssociation(sa.status, saSegs, existingTarget.status, tgtSegs)) {
+      if (joinedKeys.has(key)) {
+        // The source's season joins the target's in one collection (#499): both kept, in order.
+        // Both confirmed and unflagged, as checked above.
+        const joined = joinedCollectionSegments(tgtSegs, saSegs);
+        const status = existingTarget.status;
+        await trx
+          .updateTable("associations")
+          .set({
+            variant_id: existingTarget.variant_id ?? nextVariantId,
+            locked: Boolean(existingTarget.locked || sa.locked),
+            source: existingTarget.source ?? sa.source,
+            updated_at: now,
+          })
+          .where("id", "=", existingTarget.id)
+          .execute();
+        await trx.deleteFrom("segments").where("association_id", "=", existingTarget.id).execute();
+        await trx
+          .insertInto("segments")
+          .values(
+            joined.map((seg) => ({
+              association_id: existingTarget.id,
+              season: seg.season,
+              episode_start: seg.episodeStart,
+              episode_end: seg.episodeEnd,
+              target_episode_start: seg.targetEpisodeStart,
+              baseline: seg.baseline,
+              non_linear: seg.nonLinear,
+              needs_review: seg.needsReview,
+            })),
+          )
+          .execute();
+        const maxRevRow = await trx
+          .selectFrom("association_revisions")
+          .select(sql<number | null>`max(revision_number)`.as("max_rev"))
+          .where("association_id", "=", existingTarget.id)
+          .executeTakeFirst();
+        const revRow = await trx
+          .insertInto("association_revisions")
+          .values({
+            association_id: existingTarget.id,
+            revision_number: (maxRevRow?.max_rev ?? 0) + 1,
+            change_request_id: null,
+            variant_id: existingTarget.variant_id ?? nextVariantId,
+            status,
+            segments: JSON.stringify(joined),
+            actor_user_id: input.actorUserId,
+            reason: `${reason ?? "media_merge"}; joined_season_collection: S${placement!.season}`,
+          })
+          .returning("id")
+          .executeTakeFirstOrThrow();
+        await trx
+          .updateTable("associations")
+          .set({ current_revision_id: revRow.id, updated_at: now })
+          .where("id", "=", existingTarget.id)
+          .execute();
+      } else if (preferSourceAssociation(sa.status, saSegs, existingTarget.status, tgtSegs)) {
         await trx
           .updateTable("associations")
           .set({

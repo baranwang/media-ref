@@ -26,8 +26,11 @@ import { sql } from "kysely";
  * that fell into `not_found` under the older rules are explored once more.
  * - 1: the rules as of #478, #484 and #485 (orphan seasons attached to confirmed TMDB parents, near
  *   titles with season numbers, rivals lacking the named season); the backlog before #493.
+ * - 2: a season its title names at exactly its count, dated a year off on TMDB, placed on a
+ *   confirmed parent (`named_season_adjacent_year`, #497); seasons sharing one platform
+ *   collection merged side by side, not blocked as `disjoint_collection_positions` (#499).
  */
-export const CATALOG_MERGE_RULES_VERSION = 1;
+export const CATALOG_MERGE_RULES_VERSION = 2;
 
 /** Demands moved per sweep. The scheduler's daily budget still bounds how many run. */
 export const CATALOG_MERGE_RULES_REQUEUE_BATCH_SIZE = 100;

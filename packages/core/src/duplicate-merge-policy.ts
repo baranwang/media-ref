@@ -46,6 +46,8 @@ export interface MergeCandidateAssociation {
   episodeCount?: number | null;
   /** The collection's own title, where known (a Douban entry's 「京剧猫（上）」, #395). */
   title?: string | null;
+  /** The association's own review flag, where loaded. */
+  needsReview?: boolean;
 }
 
 const ASSOCIATION_STATUS_RANK: Record<AssociationStatusRow, number> = {
@@ -76,13 +78,26 @@ export function retainedTargetVariantSegments(
   source: readonly VariantMergeAssociation[],
   target: readonly VariantMergeAssociation[],
   baseline: BaselineSource | null,
+  /** Shared keys whose target row keeps its own segments and the source's beside them (#499). */
+  joined: ReadonlySet<string> = new Set(),
 ) {
   const byKey = new Map(source.map((a) => [`${a.namespace}:${a.nativeId}`, a]));
   const groups = new Map<string, Array<{ associationId: string; segments: NormalizedSegment[] }>>();
   const changed = new Set<string>();
   for (const row of target) {
     if (!row.variantId) continue;
-    const incoming = byKey.get(`${row.namespace}:${row.nativeId}`);
+    const key = `${row.namespace}:${row.nativeId}`;
+    const incoming = byKey.get(key);
+    if (incoming && joined.has(key)) {
+      changed.add(row.variantId);
+      const entries = groups.get(row.variantId) ?? [];
+      entries.push({
+        associationId: row.id,
+        segments: joinedCollectionSegments(row.segments, incoming.segments),
+      });
+      groups.set(row.variantId, entries);
+      continue;
+    }
     const retained =
       incoming &&
       preferSourceAssociation(incoming.status, incoming.segments, row.status, row.segments)
@@ -100,6 +115,21 @@ export function retainedTargetVariantSegments(
       return { groups, conflict: { variantId, errors: result.errors.map((e) => e.message) } };
   }
   return { groups, conflict: null };
+}
+
+/**
+ * The segments one platform collection keeps when a merge joins the source's season to the
+ * target's in it (#499): both sides' segments, ordered by season and episode.
+ */
+export function joinedCollectionSegments<
+  S extends { season: number; episodeStart: number; targetEpisodeStart: number },
+>(existing: readonly S[], incoming: readonly S[]): S[] {
+  return [...existing, ...incoming].sort(
+    (a, b) =>
+      a.season - b.season ||
+      a.episodeStart - b.episodeStart ||
+      a.targetEpisodeStart - b.targetEpisodeStart,
+  );
 }
 
 /** A catalog entry a merge leaves on the target: its own (`fromTarget`) or the source's. */
@@ -244,6 +274,12 @@ export type AutoMergeEligibilityResult =
       target: MergeCandidateMediaSnapshot;
       matchingExternalIds: Array<{ namespace: ExternalIdNamespace; nativeId: string }>;
       sharedCollections: Array<{ namespace: AssociationNamespaceRow; nativeId: string }>;
+      /**
+       * The shared platform collections that hold the placed source and the target as distinct
+       * seasons (#499): `mergeMediaInTx` keeps both sides' segments there. Pass them on as
+       * `joinedSeasonCollections`.
+       */
+      joinedCollections: Array<{ namespace: AssociationNamespaceRow; nativeId: string }>;
       /**
        * The entry's verified range, or the episode gap it was placed in (#312), for
        * `mergeMediaInTx`'s targetSeason / targetEpisodeStart: pass it on, as the merge doesn't
@@ -391,7 +427,9 @@ export function titleSeasonSuffix(title: string | null | undefined): TitleSeason
  * year while its episode count is still unknown, on a series other evidence confirms (#394), the
  * season its title names with its episode count while TMDB doesn't date that season yet, on a
  * series other evidence confirms (#436), the season TMDB names as the entry is, with its count, a
- * year off the entry's (#433), or a season a reviewer named on `MergeMedia` (#211).
+ * year off the entry's (#433), the season its title names with its exact count a year off the
+ * entry's, on a series other evidence confirms (#497), or a season a reviewer named on
+ * `MergeMedia` (#211).
  */
 export type CatalogEntrySeasonRule =
   | "same_year_and_count"
@@ -403,6 +441,7 @@ export type CatalogEntrySeasonRule =
   | "named_season_unknown_count"
   | "named_season_undated_count"
   | "season_name_adjacent_year"
+  | "named_season_adjacent_year"
   | "premiere_date"
   | "requested";
 
@@ -567,7 +606,9 @@ function catalogEntryOwnSeason(
  * An entry whose episode count is still unknown (0: Douban lists none while a season airs) places
  * only by the season its title names (`namedSeasonUnknownCount`, #394). One whose title names its
  * season while TMDB lists that season's episodes undated places there at exactly its count, on a
- * confirmed series (`namedSeasonUndatedCount`, #436).
+ * confirmed series (`namedSeasonUndatedCount`, #436). One whose title names its season, at exactly
+ * that season's count while TMDB dates it a year off the entry, places there on a confirmed series
+ * when no other season could be it (`namedSeasonAdjacentYear`, #497).
  *
  * Two same-year regular seasons at the entry's count go by the season its title (or original
  * title) names explicitly, when that is one of them (「新西游记 第六季」, 2018, 5 集 → tv:70123's S6,
@@ -637,7 +678,9 @@ export function placeCatalogEntrySeason(
       rule: "first_annual_part",
       entryEpisodes: only.episodeCount,
     };
-  return namedSeasonUndatedCount(only, source, target);
+  return (
+    namedSeasonUndatedCount(only, source, target) ?? namedSeasonAdjacentYear(only, source, target)
+  );
 }
 
 /**
@@ -706,6 +749,63 @@ function namedSeasonUndatedCount(
     later.every((s) => s.airYear! >= airYear)
     ? { season: named, rule: "named_season_undated_count" }
     : null;
+}
+
+/**
+ * Where an entry goes whose title names its season, at exactly that season's episode count, while
+ * TMDB dates that season a year off the entry (#497): 「海底小纵队 第三季」 (The Octonauts Season 3,
+ * 2014, 20 集) is tv:37472's S3 (20 episodes from 2013-09, aired on into 2014). A season that
+ * starts late in one year and runs into the next, or reaches China a year after its premiere, is
+ * dated by its first episode on TMDB and by its Chinese run on Douban. Every other rule needs the
+ * entry's own year, so this one asks for everything else (`named_season_adjacent_year`):
+ *
+ * - the title and original title name season N explicitly, from 2 on, and never different ones:
+ *   a bare trailing number (「1917」) does not count;
+ * - TMDB's season N is dated exactly one year before or after the entry, with exactly the entry's
+ *   episode count, at least four;
+ * - no other regular season is dated in the entry's year, none is undated or within a year of
+ *   the entry at its count, and the seasons keep their order: every earlier season is dated no
+ *   later than both years, every later dated season no earlier than season N;
+ * - the target's series is confirmed by other evidence (`confirmedSeries`), as the title alone
+ *   names the season.
+ *
+ * A neighbouring season of the entry's year or count, two or more years apart, another count, a
+ * bare number or an unconfirmed series places nothing: a same-titled show of another year, or a
+ * season the entry's title numbers differently, is left as it is.
+ */
+function namedSeasonAdjacentYear(
+  only: SeasonSnapshot,
+  source: SeasonPlacementSide,
+  target: SeasonPlacementSide,
+): CatalogEntrySeasonPlacement | null {
+  const airYear = only.airYear;
+  if (target.confirmedSeries !== true || airYear == null) return null;
+  if (only.episodeCount < MIN_SPLIT_ENTRY_EPISODES) return null;
+  const named = entryExplicitSeason(source);
+  if (named === null || named < 2) return null;
+  const regular = target.seasons.filter((s) => s.season > 0);
+  const season = regular.find((s) => s.season === named);
+  if (
+    !season ||
+    season.airYear == null ||
+    Math.abs(season.airYear - airYear) !== 1 ||
+    season.episodeCount !== only.episodeCount
+  )
+    return null;
+  const seasonYear = season.airYear;
+  const others = regular.filter((s) => s.season !== named);
+  const conflicting = others.some(
+    (s) =>
+      s.airYear === airYear ||
+      (s.episodeCount === only.episodeCount &&
+        (s.airYear == null || Math.abs(s.airYear - airYear) <= 1)),
+  );
+  const ordered = others.every((s) =>
+    s.season < named
+      ? s.airYear != null && s.airYear <= Math.min(seasonYear, airYear)
+      : s.airYear == null || s.airYear >= seasonYear,
+  );
+  return !conflicting && ordered ? { season: named, rule: "named_season_adjacent_year" } : null;
 }
 
 /**
@@ -1472,13 +1572,14 @@ export function placeCatalogEntrySeasonWithTmdb(
   )
     return none;
   if (extended || targetPlacement) return { placement, seasons: tmdbSeasons, targetPlacement };
-  // A season the target doesn't list yet, named by an entry of unknown count (#394) or one TMDB
-  // doesn't date (#436), is as sure as one its year and count name: TMDB sync just hasn't brought
-  // it in.
+  // A season the target doesn't list yet, named by an entry of unknown count (#394), one TMDB
+  // doesn't date (#436) or dates a year off at the entry's exact count (#497), is as sure as one
+  // its year and count name: TMDB sync just hasn't brought it in.
   return placement.rule === "same_year_and_count" ||
     placement.rule === "split_episodes" ||
     placement.rule === "named_season_unknown_count" ||
-    placement.rule === "named_season_undated_count"
+    placement.rule === "named_season_undated_count" ||
+    placement.rule === "named_season_adjacent_year"
     ? besideTargetOwnSeasons(placement, target, tmdbSeasons)
     : none;
 }
@@ -2182,6 +2283,80 @@ export function collectionPositionsOverlap(
   );
 }
 
+/**
+ * Whether one platform collection's segments from two media are distinct seasons of one series
+ * that the collection lists one after another (#499): Tencent keeps 「魔道祖师」 S1–S3 in one
+ * collection (k4mutekomtrdbux), positions 1–15 S1, 16–23 S2, 24–35 S3, so the orphan 「第二季」
+ * holds 16–23 and its parent 「第一季」 1–15. Positions that don't overlap then say the two are
+ * neighbouring seasons, not two works. Called with the source's segments already rebased onto the
+ * target season it was placed on (`season`), in the target's baseline. It holds only when:
+ *
+ * - both sides have segments, all linear, none flagged for review, in the target's baseline, on a
+ *   regular season: positions are proven;
+ * - every incoming segment is on `season`, and no existing one is: distinct seasons;
+ * - every segment's positions are known (an open end runs to its season's episode count in
+ *   `seasons`) and the collection orders them as the seasons are: an earlier season's last
+ *   position before a later season's first.
+ */
+export function joinsSeasonsOfOneCollection(
+  incoming: readonly NormalizedSegment[],
+  existing: readonly NormalizedSegment[],
+  season: number,
+  baseline: BaselineSource | null,
+  seasons: readonly SeasonSnapshot[],
+): boolean {
+  if (baseline === null || season < 1 || incoming.length === 0 || existing.length === 0)
+    return false;
+  const proven = (s: NormalizedSegment) =>
+    !s.nonLinear && !s.needsReview && s.baseline === baseline && s.season > 0;
+  if (!incoming.every((s) => proven(s) && s.season === season)) return false;
+  if (!existing.every((s) => proven(s) && s.season !== season)) return false;
+  const span = (s: NormalizedSegment) => {
+    const count = seasons.find((x) => x.season === s.season)?.episodeCount ?? 0;
+    const end = s.episodeEnd ?? (count > 0 ? count : null);
+    if (end === null || end < s.episodeStart) return null;
+    return {
+      season: s.season,
+      from: s.targetEpisodeStart,
+      to: s.targetEpisodeStart + end - s.episodeStart,
+    };
+  };
+  const incomingSpans = incoming.map(span);
+  const existingSpans = existing.map(span);
+  return incomingSpans.every(
+    (a) =>
+      a !== null &&
+      existingSpans.every(
+        (b) => b !== null && (a.season < b.season ? a.to < b.from : b.to < a.from),
+      ),
+  );
+}
+
+/**
+ * Whether a merge's placement says the source is a distinct season of the target's own series, so
+ * that one platform collection may hold both side by side (`joinsSeasonsOfOneCollection`, #499):
+ * the target's seasons are those of a TMDB series it holds confirmed (its baseline is TMDB), and
+ * the source was placed on one of them whole, by a rule that fixes which season it is. A season
+ * still airing (`airing_same_year`), a 年番's first part, or a reviewer's or verified range's
+ * season (`requested`, which a 年番 numbered on in one season uses) says nothing of that.
+ */
+export function placesDistinctSeasonOfHeldSeries(
+  placement: CatalogEntrySeasonPlacement | null,
+  target: Pick<MergeCandidateMediaSnapshot, "baseline" | "externalIds">,
+): boolean {
+  if (placement === null || placement.episodeOffset) return false;
+  if (
+    placement.rule === "requested" ||
+    placement.rule === "airing_same_year" ||
+    placement.rule === "first_annual_part"
+  )
+    return false;
+  return (
+    target.baseline === "tmdb" &&
+    target.externalIds.some((e) => e.namespace === "tmdb" && e.status === "confirmed")
+  );
+}
+
 function collectExpandedNormalizedTitles(
   titles: readonly (string | null | undefined)[],
 ): Set<string> {
@@ -2461,6 +2636,7 @@ export async function loadMediaMergeCandidateSnapshotInTx(
         "variant_id",
         "status",
         "locked",
+        "needs_review",
         "episode_count",
         "title",
       ])
@@ -2535,6 +2711,7 @@ export async function loadMediaMergeCandidateSnapshotInTx(
       segments: segmentsByAssoc.get(assoc.id) ?? [],
       episodeCount: assoc.episode_count,
       title: assoc.title,
+      needsReview: Boolean(assoc.needs_review),
     })),
   };
 }
@@ -2852,12 +3029,38 @@ export async function verifyAutoMergeEligibilityInTx(
     };
 
   const sharedCollections: Array<{ namespace: AssociationNamespaceRow; nativeId: string }> = [];
+  // Platform collections holding the placed source and the target as distinct seasons (#499).
+  const joinedCollections: Array<{ namespace: AssociationNamespaceRow; nativeId: string }> = [];
   const targetAssocByKey = new Map(
     target.associations.map((a) => [`${a.namespace}:${a.nativeId}`, a]),
   );
+  const distinctSeason = placesDistinctSeasonOfHeldSeries(placement, target);
   for (const incoming of source.associations) {
     const existing = targetAssocByKey.get(`${incoming.namespace}:${incoming.nativeId}`);
     if (!existing) continue;
+    // One collection listing the series' seasons one after another (魔道祖师 S1–S3 on Tencent): the
+    // placed source's season joins the target's in it, each at its own positions.
+    if (
+      distinctSeason &&
+      !isCatalogNamespace(incoming.namespace) &&
+      // Confirmed on both sides: joining never lends one side's confirmation to the other's
+      // unconfirmed or flagged positions.
+      incoming.status === "confirmed" &&
+      existing.status === "confirmed" &&
+      incoming.needsReview !== true &&
+      existing.needsReview !== true &&
+      joinsSeasonsOfOneCollection(
+        incoming.segments,
+        existing.segments,
+        placement!.season,
+        target.baseline,
+        target.seasons,
+      )
+    ) {
+      joinedCollections.push({ namespace: incoming.namespace, nativeId: incoming.nativeId });
+      sharedCollections.push({ namespace: incoming.namespace, nativeId: incoming.nativeId });
+      continue;
+    }
     if (!collectionPositionsOverlap(incoming.segments, existing.segments)) {
       return {
         eligible: false,
@@ -2984,6 +3187,7 @@ export async function verifyAutoMergeEligibilityInTx(
       sourcePlatform,
       [...target.associations, ...dormant.map((a) => ({ ...a, segments: [] }))],
       target.baseline,
+      new Set(joinedCollections.map((c) => `${c.namespace}:${c.nativeId}`)),
     );
     if (conflict) {
       return {
@@ -3064,6 +3268,7 @@ export async function verifyAutoMergeEligibilityInTx(
     target,
     matchingExternalIds,
     sharedCollections,
+    joinedCollections,
     placedSeason: placement?.season ?? null,
     displacedSeedAssociationIds,
     ...(range

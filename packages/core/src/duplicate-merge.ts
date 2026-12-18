@@ -184,6 +184,7 @@ export async function verifyAndAutoMergeDuplicateMediaInTx(
         : {}),
       targetTmdbSeasons: input.targetTmdbSeasons ?? null,
       displacedSeedAssociationIds: eligibility.displacedSeedAssociationIds,
+      joinedSeasonCollections: eligibility.joinedCollections,
       now,
     });
   } catch (error) {

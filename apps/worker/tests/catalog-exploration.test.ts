@@ -2997,6 +2997,113 @@ describe("catalog-group exploration", () => {
     },
   );
 
+  // #497: 「海底小纵队 第三季」 (Douban 26952865, The Octonauts Season 3, 2014, 20 集) is tv:37472's
+  // S3 (20 episodes from 2013-09-04, aired on into 2014), whose parent 「海底小纵队」 holds it
+  // confirmed. Douban dates it by its Chinese run, a year after TMDB's first episode. The Douban
+  // premiere date and the episode dates past each season's first are illustrative.
+  const OCTONAUTS3: PremiereGateCase = {
+    doubanId: "26952865",
+    title: "海底小纵队 第三季",
+    originalTitle: "The Octonauts Season 3",
+    year: 2014,
+    episodes: 20,
+    pubdate: ["2014-07-01(中国大陆)"],
+    cast: ["西蒙·格林诺", "保罗·帕纳赫", "杰米·奥德"],
+    tvId: 37472,
+    seriesName: "海底小纵队",
+    seriesOriginalName: "Octonauts",
+    seasons: [
+      { season: 1, name: "第 1 季", episodes: weekly(50, [2010, 10, 4]) },
+      { season: 2, name: "第 2 季", episodes: weekly(22, [2012, 11, 19]) },
+      { season: 3, name: "第 3 季", episodes: weekly(20, [2013, 9, 4]) },
+      { season: 4, name: "第 4 季", episodes: weekly(24, [2015, 9, 23]) },
+    ],
+    submitSeason: 3,
+  };
+
+  test("a named season a year off its TMDB season at the same count joins its parent's series (#497): 海底小纵队 第三季", async () => {
+    const { testDb, mediaId, runJobs, toolReplies, parentId } = await setupPremiereGate(
+      OCTONAUTS3,
+      { parent: true },
+    );
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies).toEqual([]);
+    const row = await testDb.readDb
+      .selectFrom("media")
+      .select("merged_into_media_id")
+      .where("id", "=", mediaId)
+      .executeTakeFirstOrThrow();
+    expect(row.merged_into_media_id).toBe(parentId);
+    const segments = await testDb.readDb
+      .selectFrom("segments")
+      .innerJoin("associations", "associations.id", "segments.association_id")
+      .select(["segments.season", "segments.episode_start", "segments.episode_end"])
+      .where("associations.namespace", "=", "douban")
+      .where("associations.native_id", "=", OCTONAUTS3.doubanId)
+      .where("associations.media_id", "=", parentId!)
+      .execute();
+    expect(segments).toEqual([{ season: 3, episode_start: 1, episode_end: 20 }]);
+  });
+
+  test.each<[string, PremiereGateCase, { parent: boolean }]>([
+    ["no media holds the series", OCTONAUTS3, { parent: false }],
+    [
+      // Illustrative: TMDB's S3 aired two years before the entry.
+      "the named season is two years off",
+      {
+        ...OCTONAUTS3,
+        seasons: [
+          ...OCTONAUTS3.seasons.slice(0, 2),
+          { season: 3, name: "第 3 季", episodes: weekly(20, [2012, 12, 3]) },
+          OCTONAUTS3.seasons[3]!,
+        ],
+      },
+      { parent: true },
+    ],
+    [
+      // Illustrative: TMDB's S3 counts other episodes than the entry's 20.
+      "the named season counts other episodes",
+      {
+        ...OCTONAUTS3,
+        seasons: [
+          ...OCTONAUTS3.seasons.slice(0, 2),
+          { season: 3, name: "第 3 季", episodes: weekly(26, [2013, 9, 4]) },
+          OCTONAUTS3.seasons[3]!,
+        ],
+      },
+      { parent: true },
+    ],
+    [
+      // Illustrative: S4 aired in the entry's year, so the year no longer points to S3 alone.
+      "a neighbouring season aired in the entry's year",
+      {
+        ...OCTONAUTS3,
+        seasons: [
+          ...OCTONAUTS3.seasons.slice(0, 3),
+          { season: 4, name: "第 4 季", episodes: weekly(24, [2014, 9, 22]) },
+        ],
+      },
+      { parent: true },
+    ],
+    [
+      // Illustrative: the title names no season, only a bare number.
+      "the title names no season explicitly",
+      { ...OCTONAUTS3, title: "海底小纵队3", originalTitle: "The Octonauts 3" },
+      { parent: true },
+    ],
+  ])("a named season a year off is still refused when %s (#497)", async (_, c, options) => {
+    const { testDb, mediaId, runJobs, toolReplies } = await setupPremiereGate(c, options);
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({ ok: false });
+    const row = await testDb.readDb
+      .selectFrom("media")
+      .select("merged_into_media_id")
+      .where("id", "=", mediaId)
+      .executeTakeFirstOrThrow();
+    expect(row.merged_into_media_id).toBeNull();
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+  });
+
   test("a title naming another season than the premiere's is refused (#463)", async () => {
     // The premiere is S2's E1, the title says 第三季.
     const { runJobs, toolReplies } = await setupPremiereGate(
