@@ -24,7 +24,7 @@
     "@tailwindcss/vite": "catalog:",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
-    "shadcn": "^4.23.1",
+    "shadcn": "^4.24.1",
     "tailwindcss": "catalog:",
     "typescript": "catalog:"
   }
