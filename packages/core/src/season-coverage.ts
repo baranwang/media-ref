@@ -1762,6 +1762,79 @@ function uploadedAfterSeason(
   );
 }
 
+/** A label naming nothing but its episode number, once the collection's title is taken off. */
+const NUMBERED_EPISODE_PATTERN = /^第\s*(\d{1,4})\s*集$/u;
+
+/**
+ * Whether a collection re-listed long after the season aired numbers its episodes as exactly this
+ * whole season (#498): iQIYI re-listed 唐宫燕 (2013, TMDB S1 46 episodes) in 2025 as 「唐宫燕第1集」 …
+ * 「唐宫燕第46集」, all dated 2025-05-21. Neither side names its episodes (TMDB 「第 1 集」), so no title
+ * reaches the finale, and the upload dates place nothing; the platform's own numbering is the
+ * evidence. Kept narrow, because a count alone cannot tell seasons or cuts apart:
+ * - a whole-season claim on a regular season the collection cannot be confused with another of:
+ *   the catalog has no other regular season, or the collection's title names this one (a title
+ *   naming another season always fails);
+ * - the catalog lists the whole season, 1..count, every episode dated and none an extra, its
+ *   finale aired at least FINISHED_SEASON_DAYS before the check, so no more episodes are coming;
+ * - the collection, within the segment's range, has exactly `count` entries, none an extra, each
+ *   labelled only 第N集 (bar the collection's title) with one number, together 1..count: a partial
+ *   cut (豆瓣's 30-episode version), a longer or shorter version, or a gap or duplicate fails;
+ * - where the catalog gives runtimes, each entry runs one episode's (ONE_EPISODE_RUNTIME_RATIO).
+ * The caller further requires every platform date to come long after the season
+ * (`uploadedAfterSeason`), so this only replaces dates that say nothing, never dates that disagree.
+ */
+function numberedThroughFinale(
+  info: CollectionInfo,
+  scope: CoverageScope,
+  episodes: readonly SeasonEpisode[],
+  catalog: CatalogEvidence,
+): boolean {
+  const { season, count } = scope;
+  if (scope.prefixEnd !== null || season <= 0 || count < 2 || isVarietyExtraCollection(info.title))
+    return false;
+  const regularSeasons = catalog.seasons.filter((s) => s.season > 0);
+  const onlySeason = regularSeasons.length === 1 && regularSeasons[0]!.season === season;
+  const named = titleSeasonNumber(info.title);
+  // A title naming another season contradicts the claim, even when the catalog has one season.
+  if (named !== null ? named !== season : !onlySeason) return false;
+  const sorted = episodes.toSorted((a, b) => a.episode - b.episode);
+  if (
+    sorted.length !== count ||
+    sorted.some(
+      (ep, i) =>
+        ep.episode !== i + 1 || !ep.airDate || (!!ep.title && hasVarietyExtraMarker(ep.title)),
+    ) ||
+    !finishedLongAgo(sorted.at(-1), catalog)
+  )
+    return false;
+  const entries = info.featureEpisodes.filter(
+    (ep) => ep.index >= scope.targetStart && ep.index <= scope.targetEnd,
+  );
+  if (entries.length !== count) return false;
+  const numbers = new Set<number>();
+  for (const ep of entries) {
+    if (isVarietyExtraEpisode(ep)) return false;
+    const labelled = new Set(
+      [ep.title, ep.longTitle].flatMap((label) => {
+        const match =
+          label && withoutCollectionTitle(label, info.title).match(NUMBERED_EPISODE_PATTERN);
+        return match ? [Number(match[1])] : [];
+      }),
+    );
+    if (labelled.size !== 1) return false;
+    numbers.add([...labelled][0]!);
+  }
+  if (numbers.size !== count || [...numbers].some((n) => n < 1 || n > count)) return false;
+  const runtime = median(sorted.flatMap((ep) => (ep.runtimeMinutes ? [ep.runtimeMinutes] : [])));
+  return (
+    runtime === null ||
+    entries.every((ep) => {
+      const ratio = (ep.durationSeconds ?? 0) / 60 / runtime;
+      return ratio >= ONE_EPISODE_RUNTIME_RATIO[0] && ratio <= ONE_EPISODE_RUNTIME_RATIO[1];
+    })
+  );
+}
+
 /** An episode TMDB lists with nothing but its number: no air date, no name beyond 第 N 集 / Episode N. */
 export function isPlaceholderEpisode(ep: SeasonEpisode): boolean {
   if (ep.airDate !== null) return false;
@@ -1855,14 +1928,21 @@ export function seasonCoverageConflict(
       // A collection counted against the season (#412), or matched to it three stories or more an
       // entry with its title naming the season (#443), is this season; dates the platform gave it
       // long after the season aired are uploads, so they need not match.
+      // A collection so dated whose own 第N集 numbers run exactly 1..count of the season's only
+      // candidate (#498) is this season through its finale too: `relisted` stands in for both the
+      // season and the finale, and only where the platform's dates say nothing.
+      const afterSeason = uploadedAfterSeason(info, scope, episodes);
+      const relisted = afterSeason && numberedThroughFinale(info, scope, episodes, catalog);
       const uploaded =
-        (byCount || (manyStories && titleSeasonNumber(info.title) === scope.season)) &&
-        uploadedAfterSeason(info, scope, episodes);
+        ((byCount || (manyStories && titleSeasonNumber(info.title) === scope.season)) &&
+          afterSeason) ||
+        relisted;
       const sameSeason =
         sameBaseline ||
         (!isVarietyExtraCollection(info.title) && (premieresIn(info, scope, airYear) || uploaded));
       const byList =
         (sameBaseline && datedParts) ||
+        relisted ||
         (reachesFinale &&
           (sameBaseline || airsWithCollection(info, scope, finale?.airDate ?? null) || uploaded));
       // Installments against the count, only where the review saw the season: listed without

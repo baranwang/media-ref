@@ -9,6 +9,7 @@ import {
   type CollectionInfo,
   type EvidenceGateStep2Evaluator,
 } from "../src/index.ts";
+import tanggongyan from "./fixtures/iqiyi/tanggongyan-210339401.json" with { type: "json" };
 import placeholderTailTmdbSeason from "./fixtures/variety/placeholder-tail-tmdb-season.json" with { type: "json" };
 
 function makeTvCatalog(overrides: Partial<CatalogEvidence> = {}): CatalogEvidence {
@@ -3351,5 +3352,113 @@ describe("Evidence Gate Step 2: parts of one installment mapped linearly (#354)"
     });
     const result = gate(catalog, collection, [seasonSegment(1, 1), seasonSegment(2, 3)]);
     expect(codes(result)).not.toContain("segment_split_installment_entries");
+  });
+});
+
+// #498: iQIYI re-listed 唐宫燕 (2013; Douban counts 30 episodes, TMDB tv:44265 S1 46) in 2025 as
+// 「唐宫燕第1集」…「唐宫燕第46集」, every entry dated 2025-05-21. Neither side names its episodes, so
+// only the platform's own episode numbers can show the Douban-counted whole-season claim reaches
+// TMDB's finale.
+describe("re-listed numbered season (#498)", () => {
+  const seasonEpisodes = tanggongyan.tmdbSeason1.map((ep) => ({ ...ep, runtimeMinutes: null }));
+  const catalogOf = (overrides: Partial<CatalogEvidence> = {}): CatalogEvidence => ({
+    namespace: "tmdb",
+    canonicalId: "tv:44265",
+    mediaType: "tv",
+    title: "唐宫燕",
+    originalTitle: "唐宫燕",
+    aliases: [],
+    year: 2013,
+    seasons: [{ season: 1, episodeCount: 46, airYear: 2013 }],
+    seasonEpisodes: { 1: seasonEpisodes },
+    checkedAt: "2026-12-18T07:16:44Z",
+    externalIds: { tmdb: "tv:44265" },
+    ...overrides,
+  });
+  const collectionOf = (entries = tanggongyan.iqiyiEpisodes, title = "唐宫燕"): CollectionInfo => ({
+    namespace: "iqiyi",
+    canonicalId: "210339401",
+    title,
+    originalTitle: null,
+    year: 2025,
+    mediaType: "tv",
+    featureEpisodeCount: entries.length,
+    featureEpisodes: entries.map((ep, i) => ({ index: i + 1, ...ep })),
+  });
+  const segments = [
+    {
+      season: 1,
+      episodeStart: 1,
+      episodeEnd: null,
+      targetEpisodeStart: 1,
+      baseline: "douban" as const,
+      nonLinear: true,
+      needsReview: false,
+    },
+  ];
+  const codes = (catalog: CatalogEvidence, collection: CollectionInfo) =>
+    evaluateEvidenceGate({ catalog, collection, segments }).conflicts.map((c) => c.code);
+
+  test("the whole season numbered 第1集…第46集 reaches TMDB's finale", () => {
+    expect(codes(catalogOf(), collectionOf())).not.toContain("season_finale_unverified");
+  });
+
+  test("entries running one episode's TMDB runtime still pass; clips do not", () => {
+    const timed = catalogOf({
+      seasonEpisodes: { 1: seasonEpisodes.map((ep) => ({ ...ep, runtimeMinutes: 45 })) },
+    });
+    expect(codes(timed, collectionOf())).not.toContain("season_finale_unverified");
+    const clips = tanggongyan.iqiyiEpisodes.map((ep) => ({ ...ep, durationSeconds: 300 }));
+    expect(codes(timed, collectionOf(clips))).toContain("season_finale_unverified");
+  });
+
+  test("a partial collection, 第1集…第30集, is still rejected", () => {
+    expect(codes(catalogOf(), collectionOf(tanggongyan.iqiyiEpisodes.slice(0, 30)))).toContain(
+      "season_finale_unverified",
+    );
+  });
+
+  test("a gap, a duplicate number or an extra entry is still rejected", () => {
+    const eps = tanggongyan.iqiyiEpisodes;
+    const duplicate = eps.map((ep, i) => (i === 45 ? { ...ep, title: "唐宫燕第45集" } : ep));
+    const extra = [...eps, { ...eps[45]!, title: "唐宫燕第47集" }];
+    const unlabelled = eps.map((ep, i) => (i === 10 ? { ...ep, title: "孟氏姐妹入宫" } : ep));
+    for (const entries of [duplicate, extra, unlabelled])
+      expect(codes(catalogOf(), collectionOf(entries))).toContain("season_finale_unverified");
+  });
+
+  test("another season of the same count is ambiguous unless the collection names it", () => {
+    const twoSeasons = catalogOf({
+      seasons: [
+        { season: 1, episodeCount: 46, airYear: 2013 },
+        { season: 2, episodeCount: 46, airYear: 2015 },
+      ],
+    });
+    // Entries labelled with the collection's own title, as iQIYI does: 「唐宫燕 第一季第1集」.
+    const titled = (title: string) =>
+      collectionOf(
+        tanggongyan.iqiyiEpisodes.map((ep, i) => ({ ...ep, title: `${title}第${i + 1}集` })),
+        title,
+      );
+    expect(codes(twoSeasons, collectionOf())).toContain("season_finale_unverified");
+    expect(codes(twoSeasons, titled("唐宫燕 第一季"))).not.toContain("season_finale_unverified");
+    expect(codes(twoSeasons, titled("唐宫燕 第二季"))).toContain("season_finale_unverified");
+  });
+
+  test("a collection naming another season fails even when the catalog has one season", () => {
+    const titled = (title: string) =>
+      collectionOf(
+        tanggongyan.iqiyiEpisodes.map((ep, i) => ({ ...ep, title: `${title}第${i + 1}集` })),
+        title,
+      );
+    expect(codes(catalogOf(), titled("唐宫燕 第二季"))).toContain("season_finale_unverified");
+    expect(codes(catalogOf(), titled("唐宫燕 第一季"))).not.toContain("season_finale_unverified");
+  });
+
+  test("only dates long after the season let the numbering decide", () => {
+    const aired = tanggongyan.iqiyiEpisodes.map((ep) => ({ ...ep, airDate: "2016-01-01" }));
+    expect(codes(catalogOf(), collectionOf(aired))).not.toContain("season_finale_unverified");
+    const soon = tanggongyan.iqiyiEpisodes.map((ep) => ({ ...ep, airDate: "2013-11-01" }));
+    expect(codes(catalogOf(), collectionOf(soon))).toContain("season_finale_unverified");
   });
 });

@@ -1,0 +1,467 @@
+{
+  "_source": "Issue #498: TMDB tv:44265 season 1 (zh-CN episode list) and iQIYI album 210339401 (avlistinfo), fetched 2026-12-18.",
+  "tmdbSeason1": [
+    {
+      "episode": 1,
+      "title": "第 1 集",
+      "airDate": "2013-08-24"
+    },
+    {
+      "episode": 2,
+      "title": "第 2 集",
+      "airDate": "2013-08-25"
+    },
+    {
+      "episode": 3,
+      "title": "第 3 集",
+      "airDate": "2013-08-26"
+    },
+    {
+      "episode": 4,
+      "title": "第 4 集",
+      "airDate": "2013-08-27"
+    },
+    {
+      "episode": 5,
+      "title": "第 5 集",
+      "airDate": "2013-08-28"
+    },
+    {
+      "episode": 6,
+      "title": "第 6 集",
+      "airDate": "2013-08-29"
+    },
+    {
+      "episode": 7,
+      "title": "第 7 集",
+      "airDate": "2013-08-30"
+    },
+    {
+      "episode": 8,
+      "title": "第 8 集",
+      "airDate": "2013-08-31"
+    },
+    {
+      "episode": 9,
+      "title": "第 9 集",
+      "airDate": "2013-09-01"
+    },
+    {
+      "episode": 10,
+      "title": "第 10 集",
+      "airDate": "2013-09-02"
+    },
+    {
+      "episode": 11,
+      "title": "第 11 集",
+      "airDate": "2013-09-03"
+    },
+    {
+      "episode": 12,
+      "title": "第 12 集",
+      "airDate": "2013-09-04"
+    },
+    {
+      "episode": 13,
+      "title": "第 13 集",
+      "airDate": "2013-09-05"
+    },
+    {
+      "episode": 14,
+      "title": "第 14 集",
+      "airDate": "2013-09-06"
+    },
+    {
+      "episode": 15,
+      "title": "第 15 集",
+      "airDate": "2013-09-07"
+    },
+    {
+      "episode": 16,
+      "title": "第 16 集",
+      "airDate": "2013-09-08"
+    },
+    {
+      "episode": 17,
+      "title": "第 17 集",
+      "airDate": "2013-09-09"
+    },
+    {
+      "episode": 18,
+      "title": "第 18 集",
+      "airDate": "2013-09-10"
+    },
+    {
+      "episode": 19,
+      "title": "第 19 集",
+      "airDate": "2013-09-11"
+    },
+    {
+      "episode": 20,
+      "title": "第 20 集",
+      "airDate": "2013-09-12"
+    },
+    {
+      "episode": 21,
+      "title": "第 21 集",
+      "airDate": "2013-09-13"
+    },
+    {
+      "episode": 22,
+      "title": "第 22 集",
+      "airDate": "2013-09-14"
+    },
+    {
+      "episode": 23,
+      "title": "第 23 集",
+      "airDate": "2013-09-15"
+    },
+    {
+      "episode": 24,
+      "title": "第 24 集",
+      "airDate": "2013-09-16"
+    },
+    {
+      "episode": 25,
+      "title": "第 25 集",
+      "airDate": "2013-09-17"
+    },
+    {
+      "episode": 26,
+      "title": "第 26 集",
+      "airDate": "2013-09-18"
+    },
+    {
+      "episode": 27,
+      "title": "第 27 集",
+      "airDate": "2013-09-19"
+    },
+    {
+      "episode": 28,
+      "title": "第 28 集",
+      "airDate": "2013-09-20"
+    },
+    {
+      "episode": 29,
+      "title": "第 29 集",
+      "airDate": "2013-09-21"
+    },
+    {
+      "episode": 30,
+      "title": "第 30 集",
+      "airDate": "2013-09-22"
+    },
+    {
+      "episode": 31,
+      "title": "第 31 集",
+      "airDate": "2013-09-23"
+    },
+    {
+      "episode": 32,
+      "title": "第 32 集",
+      "airDate": "2013-09-24"
+    },
+    {
+      "episode": 33,
+      "title": "第 33 集",
+      "airDate": "2013-09-25"
+    },
+    {
+      "episode": 34,
+      "title": "第 34 集",
+      "airDate": "2013-09-26"
+    },
+    {
+      "episode": 35,
+      "title": "第 35 集",
+      "airDate": "2013-09-27"
+    },
+    {
+      "episode": 36,
+      "title": "第 36 集",
+      "airDate": "2013-09-28"
+    },
+    {
+      "episode": 37,
+      "title": "第 37 集",
+      "airDate": "2013-09-29"
+    },
+    {
+      "episode": 38,
+      "title": "第 38 集",
+      "airDate": "2013-09-30"
+    },
+    {
+      "episode": 39,
+      "title": "第 39 集",
+      "airDate": "2013-10-01"
+    },
+    {
+      "episode": 40,
+      "title": "第 40 集",
+      "airDate": "2013-10-02"
+    },
+    {
+      "episode": 41,
+      "title": "第 41 集",
+      "airDate": "2013-10-03"
+    },
+    {
+      "episode": 42,
+      "title": "第 42 集",
+      "airDate": "2013-10-04"
+    },
+    {
+      "episode": 43,
+      "title": "第 43 集",
+      "airDate": "2013-10-05"
+    },
+    {
+      "episode": 44,
+      "title": "第 44 集",
+      "airDate": "2013-10-06"
+    },
+    {
+      "episode": 45,
+      "title": "第 45 集",
+      "airDate": "2013-10-07"
+    },
+    {
+      "episode": 46,
+      "title": "第 46 集",
+      "airDate": "2013-10-08"
+    }
+  ],
+  "iqiyiEpisodes": [
+    {
+      "title": "唐宫燕第1集",
+      "durationSeconds": 2589,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第2集",
+      "durationSeconds": 2624,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第3集",
+      "durationSeconds": 2632,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第4集",
+      "durationSeconds": 2631,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第5集",
+      "durationSeconds": 2576,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第6集",
+      "durationSeconds": 2607,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第7集",
+      "durationSeconds": 2628,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第8集",
+      "durationSeconds": 2620,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第9集",
+      "durationSeconds": 2588,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第10集",
+      "durationSeconds": 2623,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第11集",
+      "durationSeconds": 2597,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第12集",
+      "durationSeconds": 2582,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第13集",
+      "durationSeconds": 2716,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第14集",
+      "durationSeconds": 2682,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第15集",
+      "durationSeconds": 2753,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第16集",
+      "durationSeconds": 2596,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第17集",
+      "durationSeconds": 2594,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第18集",
+      "durationSeconds": 2577,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第19集",
+      "durationSeconds": 2623,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第20集",
+      "durationSeconds": 2637,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第21集",
+      "durationSeconds": 2592,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第22集",
+      "durationSeconds": 2614,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第23集",
+      "durationSeconds": 2627,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第24集",
+      "durationSeconds": 2593,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第25集",
+      "durationSeconds": 2582,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第26集",
+      "durationSeconds": 2576,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第27集",
+      "durationSeconds": 2629,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第28集",
+      "durationSeconds": 2622,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第29集",
+      "durationSeconds": 2594,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第30集",
+      "durationSeconds": 2752,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第31集",
+      "durationSeconds": 2657,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第32集",
+      "durationSeconds": 2642,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第33集",
+      "durationSeconds": 2623,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第34集",
+      "durationSeconds": 2604,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第35集",
+      "durationSeconds": 2625,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第36集",
+      "durationSeconds": 2731,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第37集",
+      "durationSeconds": 2584,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第38集",
+      "durationSeconds": 2590,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第39集",
+      "durationSeconds": 2622,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第40集",
+      "durationSeconds": 2684,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第41集",
+      "durationSeconds": 2599,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第42集",
+      "durationSeconds": 2658,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第43集",
+      "durationSeconds": 2634,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第44集",
+      "durationSeconds": 2669,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第45集",
+      "durationSeconds": 2573,
+      "airDate": "2025-05-21"
+    },
+    {
+      "title": "唐宫燕第46集",
+      "durationSeconds": 2624,
+      "airDate": "2025-05-21"
+    }
+  ]
+}
