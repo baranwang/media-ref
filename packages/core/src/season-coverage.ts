@@ -1888,6 +1888,8 @@ export function seasonCoverageConflict(
   segments: readonly SegmentInput[],
 ): Pick<EvidenceGateConflict, "code" | "message"> | null {
   for (let scope of seasonCoverageScopes(catalog, info.namespace, segments)) {
+    // A season the catalog counts and lists no episode in has no finale to reach (#495).
+    if (scope.count <= 0 && catalog.seasonsListingNoEpisodes?.includes(scope.season)) continue;
     const sameBaseline = segments.every(
       (s) => s.season !== scope.season || s.baseline === catalog.namespace,
     );

@@ -372,6 +372,12 @@ export interface CatalogEvidence {
    * count, when the catalog's episode titles do not name them (第一回 …, a closing 特辑) (#269).
    */
   reviewedSeasons?: readonly number[];
+  /**
+   * Seasons the review agent fetched whole with get_catalog_season, whose catalog count and episode
+   * list are both empty (百家讲坛 tmdb:tv:103389 season 20 「2020」: #495): the catalog names no
+   * finale, so a whole-season non-linear mapping has none to verify.
+   */
+  seasonsListingNoEpisodes?: readonly number[];
   /** Optional explicit episode count for single-season catalogs (e.g., Douban/Bangumi) or movies. */
   episodeCount?: number | null;
   /**

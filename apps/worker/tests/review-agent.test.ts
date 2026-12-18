@@ -2391,6 +2391,243 @@ describe("review agent: reject with correction (#76)", () => {
     expect(cr.status).toBe("approved");
   });
 
+  // 百家讲坛 badcase (#495): TMDB tv:103389 names season 20 「2020」 and lists no episode in it
+  // (episode_count 0, episodes []); the Youku collection 《百家讲坛 2020》 holds that year's
+  // broadcasts. Mapped open-ended and non-linear, the season was fetched but showed no episode.
+  const baijiaStub: typeof httpStub = (request) => {
+    if (/\/tv\/70001\/season\/20/.test(request.url)) {
+      return jsonResponse(request.url, { name: "2020", episodes: [] });
+    }
+    if (/\/tv\/70001\/season\/19/.test(request.url)) {
+      return jsonResponse(request.url, {
+        episodes: Array.from({ length: 3 }, (_, i) => ({
+          episode_number: i + 1,
+          name: `第${i + 1}期`,
+          air_date: `2019-01-0${i + 1}`,
+        })),
+      });
+    }
+    if (/\/tv\/70001(\?|$)/.test(request.url)) {
+      return jsonResponse(request.url, {
+        id: 70001,
+        name: "百家讲坛",
+        original_name: "百家讲坛",
+        first_air_date: "2001-07-09",
+        seasons: [
+          { season_number: 19, episode_count: 3, air_date: "2019-01-01", name: "2019" },
+          { season_number: 20, episode_count: 0, air_date: "2020-01-01", name: "2020" },
+        ],
+        external_ids: { imdb_id: null, tvdb_id: null },
+      });
+    }
+    return httpStub(request);
+  };
+  const baijiaCollection = (title = "百家讲坛 2020") =>
+    createAdapterRegistry([
+      {
+        ...bilibiliAdapter,
+        async fetchCollection(id, outbound) {
+          const result = await bilibiliAdapter.fetchCollection(id, outbound);
+          if (result.status !== "found") return result;
+          const featureEpisodes = Array.from({ length: 30 }, (_, i) => ({
+            index: i + 1,
+            title: `百家讲坛 2020 第${i + 1}期`,
+          }));
+          return {
+            ...result,
+            info: {
+              ...result.info,
+              title,
+              year: 2020,
+              featureEpisodes,
+              featureEpisodeCount: featureEpisodes.length,
+            },
+          };
+        },
+      },
+    ]);
+  const baijiaSegments: SegmentInput[] = [
+    {
+      season: 20,
+      episodeStart: 1,
+      episodeEnd: null,
+      targetEpisodeStart: 1,
+      baseline: "tmdb",
+      nonLinear: true,
+    },
+  ];
+  const approvesAfterSeason =
+    (season: number, seasonArgs: Record<string, unknown> = {}): ScriptedModel =>
+    (request) => {
+      const turn = turnOf(request);
+      if (turn === 0) {
+        return reply(turn, [
+          ["get_collection", { namespace: "bilibili", id: "ss77777" }],
+          ["get_catalog_season", { season, ...seasonArgs }],
+        ]);
+      }
+      return reply(turn, [["approve", { reasons: reasonsFor(request) }]]);
+    };
+
+  test("百家讲坛: a catalog season that lists no episode was fetched, so an open non-linear map can be approved (#495)", async () => {
+    const ctx = track(await setup(approvesAfterSeason(20), {}, baijiaCollection(), {}, baijiaStub));
+    const id = await submitAsHuman(ctx, 20, baijiaSegments);
+
+    await ctx.drain();
+
+    const catalogReply = ctx.outbound.modelRequests[1]!.messages.filter((m) => m.role === "tool")
+      .map((m) => JSON.parse(m.content) as Record<string, unknown>)
+      .find((r) => r.season === 20);
+    expect(catalogReply).toMatchObject({ live: true, episodes: [] });
+    const cr = await ctx.changeRequest(id);
+    expect(cr.evidence).toMatchObject({ reviewAgent: { verdict: "approve", fallback: null } });
+    expect(cr.status).toBe("approved");
+  });
+
+  test("百家讲坛: an empty window past the list's first episode does not count as fetching the season (#495)", async () => {
+    const ctx = track(
+      await setup(
+        approvesAfterSeason(20, { fromEpisode: 2 }),
+        {},
+        baijiaCollection(),
+        {},
+        baijiaStub,
+      ),
+    );
+    const id = await submitAsHuman(ctx, 20, baijiaSegments);
+
+    await ctx.drain();
+
+    const cr = await ctx.changeRequest(id);
+    expect(cr.evidence).toMatchObject({
+      reviewAgent: { verdict: "reject", fallback: "season_not_fetched: 20" },
+    });
+    expect(cr.status).toBe("rejected");
+  });
+
+  test("百家讲坛: an empty list for a season the catalog counts episodes in does not count as fetching it (#495)", async () => {
+    // TMDB counts 3 episodes in season 19 but its list came back empty: not the season.
+    const emptied: typeof httpStub = (request) =>
+      /\/tv\/70001\/season\/19/.test(request.url)
+        ? jsonResponse(request.url, { episodes: [] })
+        : baijiaStub(request);
+    const ctx = track(await setup(approvesAfterSeason(19), {}, baijiaCollection(), {}, emptied));
+    const id = await submitAsHuman(ctx, 19, [{ ...baijiaSegments[0]!, season: 19 }]);
+
+    await ctx.drain();
+
+    const cr = await ctx.changeRequest(id);
+    expect(cr.evidence).toMatchObject({
+      reviewAgent: { verdict: "reject", fallback: "season_not_fetched: 19" },
+    });
+    expect(cr.status).toBe("rejected");
+  });
+
+  test("百家讲坛: a derivative collection on the empty season is still refused (#495)", async () => {
+    const ctx = track(
+      await setup(
+        approvesAfterSeason(20),
+        {},
+        baijiaCollection("百家讲坛 2020 解说"),
+        {},
+        baijiaStub,
+      ),
+    );
+    const id = await submitAsHuman(ctx, 20, baijiaSegments);
+
+    await ctx.drain();
+
+    const cr = await ctx.changeRequest(id);
+    expect(cr.status).toBe("rejected");
+    expect((cr.evidence as { reviewAgent: { fallback: string } }).reviewAgent.fallback).toMatch(
+      /derivative/,
+    );
+  });
+
+  // 金枝 badcase (#496): TMDB tv:287722 lists season 1 as one undated placeholder episode, no first
+  // air date (undatedListing); 腾讯视频's page mzc002001bw7ao5 has trailers only, no feature yet.
+  const placeholderStub =
+    (airDate: string | null, count = 1): typeof httpStub =>
+    (request) => {
+      if (/\/tv\/70001\/season\/1/.test(request.url)) {
+        return jsonResponse(request.url, {
+          episodes: Array.from({ length: count }, (_, i) => ({
+            episode_number: i + 1,
+            name: `第 ${i + 1} 集`,
+            air_date: airDate,
+          })),
+        });
+      }
+      if (/\/tv\/70001(\?|$)/.test(request.url)) {
+        return jsonResponse(request.url, {
+          id: 70001,
+          name: "金枝",
+          original_name: "金枝",
+          first_air_date: airDate,
+          seasons: [{ season_number: 1, episode_count: count, air_date: airDate }],
+          external_ids: { imdb_id: null, tvdb_id: null },
+        });
+      }
+      return httpStub(request);
+    };
+  const trailersOnly = createAdapterRegistry([
+    {
+      ...bilibiliAdapter,
+      async fetchCollection(id, outbound) {
+        const result = await bilibiliAdapter.fetchCollection(id, outbound);
+        return result.status === "found"
+          ? {
+              ...result,
+              info: {
+                ...result.info,
+                title: "金枝",
+                year: null,
+                featureEpisodes: [],
+                featureEpisodeCount: 0,
+              },
+            }
+          : result;
+      },
+    },
+  ]);
+  const jinzhiOpen: SegmentInput[] = [
+    { season: 1, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1, baseline: "tmdb" },
+  ];
+
+  test("金枝: an open end over an undated placeholder season can be approved over a trailers-only collection (#496)", async () => {
+    const ctx = track(
+      await setup(approvesAfterSeason(1), {}, trailersOnly, {}, placeholderStub(null)),
+    );
+    const id = await submitAsHuman(ctx, 1, jinzhiOpen);
+
+    await ctx.drain();
+
+    const catalogReply = ctx.outbound.modelRequests[1]!.messages.filter((m) => m.role === "tool")
+      .map((m) => JSON.parse(m.content) as Record<string, unknown>)
+      .find((r) => r.season === 1);
+    expect(catalogReply).toMatchObject({ undatedListing: true });
+    expect(catalogReply).not.toHaveProperty("stillAiring");
+    const cr = await ctx.changeRequest(id);
+    expect(cr.evidence).toMatchObject({ reviewAgent: { verdict: "approve", fallback: null } });
+    expect(cr.status).toBe("approved");
+  });
+
+  test("金枝: a season with aired episodes is not excused by an empty collection (#496)", async () => {
+    // The same season, dated and finished: the collection must hold its episodes.
+    const ctx = track(
+      await setup(approvesAfterSeason(1), {}, trailersOnly, {}, placeholderStub("2024-03-01", 12)),
+    );
+    const id = await submitAsHuman(ctx, 1, jinzhiOpen);
+
+    await ctx.drain();
+
+    const cr = await ctx.changeRequest(id);
+    expect(cr.status).toBe("rejected");
+    expect(cr.evidence).toMatchObject({
+      reviewAgent: { verdict: "reject", fallback: "episodeEnd must not be before episodeStart" },
+    });
+  });
+
   test("without a reason for it, the submission's own title or year conflict still blocks the correction", async () => {
     const ctx = track(
       await setup(correctsTo(8), {}, relabelled({ year: 2031, title: "妻子的浪漫旅行" })),
