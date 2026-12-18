@@ -1772,7 +1772,8 @@ const NUMBERED_EPISODE_PATTERN = /^第\s*(\d{1,4})\s*集$/u;
  * reaches the finale, and the upload dates place nothing; the platform's own numbering is the
  * evidence. Kept narrow, because a count alone cannot tell seasons or cuts apart:
  * - a whole-season claim on a regular season the collection cannot be confused with another of:
- *   the catalog has no other regular season, or the collection's title names this one;
+ *   the catalog has no other regular season, or the collection's title names this one (a title
+ *   naming another season always fails);
  * - the catalog lists the whole season, 1..count, every episode dated and none an extra, its
  *   finale aired at least FINISHED_SEASON_DAYS before the check, so no more episodes are coming;
  * - the collection, within the segment's range, has exactly `count` entries, none an extra, each
@@ -1793,7 +1794,9 @@ function numberedThroughFinale(
     return false;
   const regularSeasons = catalog.seasons.filter((s) => s.season > 0);
   const onlySeason = regularSeasons.length === 1 && regularSeasons[0]!.season === season;
-  if (!onlySeason && titleSeasonNumber(info.title) !== season) return false;
+  const named = titleSeasonNumber(info.title);
+  // A title naming another season contradicts the claim, even when the catalog has one season.
+  if (named !== null ? named !== season : !onlySeason) return false;
   const sorted = episodes.toSorted((a, b) => a.episode - b.episode);
   if (
     sorted.length !== count ||

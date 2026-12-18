@@ -3445,6 +3445,16 @@ describe("re-listed numbered season (#498)", () => {
     expect(codes(twoSeasons, titled("唐宫燕 第二季"))).toContain("season_finale_unverified");
   });
 
+  test("a collection naming another season fails even when the catalog has one season", () => {
+    const titled = (title: string) =>
+      collectionOf(
+        tanggongyan.iqiyiEpisodes.map((ep, i) => ({ ...ep, title: `${title}第${i + 1}集` })),
+        title,
+      );
+    expect(codes(catalogOf(), titled("唐宫燕 第二季"))).toContain("season_finale_unverified");
+    expect(codes(catalogOf(), titled("唐宫燕 第一季"))).not.toContain("season_finale_unverified");
+  });
+
   test("only dates long after the season let the numbering decide", () => {
     const aired = tanggongyan.iqiyiEpisodes.map((ep) => ({ ...ep, airDate: "2016-01-01" }));
     expect(codes(catalogOf(), collectionOf(aired))).not.toContain("season_finale_unverified");
