@@ -2362,7 +2362,8 @@ function hasNearTitle(
 /**
  * Whether `candidate`'s season `season` is the entry's by air year and episode count, as the
  * placement rules count them: the same count, the entry's episodes in parts, or one trailing extra
- * episode (「玉琳成长日记3」, 50 集 in 2006, is tv:52723's S3 of 51, #482).
+ * episode (「玉琳成长日记3」, 50 集 in 2006, is tv:52723's S3 of 51, #482), or the season the title
+ * names a year off at its exact count (`named_season_adjacent_year`, #497).
  */
 function placedSeasonOfYearAndCount(
   media: ExplorationTargetMedia,
@@ -2373,8 +2374,22 @@ function placedSeasonOfYearAndCount(
   if (season === null || own.length !== 1) return false;
   const entry = own[0]!;
   const placed = candidate.snapshot.seasons.find((s) => s.season === season && s.season > 0);
-  if (!placed || placed.airYear == null || placed.airYear !== entry.airYear) return false;
+  if (!placed || placed.airYear == null) return false;
   if (placed.episodeCount < MIN_IDENTITY_SEASON_EPISODES) return false;
+  // A year off only for the season the title names at its exact count, no other season in the way
+  // (「海底小纵队 第三季」, 2014, 20 集 → tv:37472 S3, 2013, 20, #497): the placement rule decides.
+  if (placed.airYear !== entry.airYear)
+    return (
+      placeCatalogEntrySeason(
+        {
+          baseline: media.baseline,
+          seasons: media.snapshot.seasons,
+          title: media.snapshot.title,
+          originalTitle: media.snapshot.originalTitle,
+        },
+        { baseline: "tmdb", seasons: candidate.snapshot.seasons, confirmedSeries: true },
+      )?.rule === "named_season_adjacent_year" && placed.episodeCount === entry.episodeCount
+    );
   return (
     placed.episodeCount === entry.episodeCount ||
     isSplitEpisodeCount(entry.episodeCount, placed.episodeCount) ||
@@ -3355,11 +3370,15 @@ function createTmdbLookup(
    * confirmed (#394). The parent's own link stands in for the count no Douban 0 集 can match, so
    * it is identity evidence like a count match (我合成了全世界第3季 → tv:337644 S3, #434); the
    * merge into the parent checks the placement again. A same-title show no media holds places
-   * nothing this way: 全球死考…第三季 is not tv:342276's S3 by its title alone.
+   * nothing this way: 全球死考…第三季 is not tv:342276's S3 by its title alone. On such a series,
+   * the season its title names at exactly its count but dated a year off the entry, with no other
+   * season in the way, is the same evidence (海底小纵队 第三季, 2014, 20 集 → tv:37472 S3, 2013, 20, #497).
    */
   const namedSeasonPlacesEntry = async (candidate: TmdbIdentityDetails) => {
     if (ctx.media.type !== "tv" || !candidate.externalIds.tmdb) return false;
-    if (placeEntrySeason(candidate, true)?.rule !== "named_season_unknown_count") return false;
+    const rule = placeEntrySeason(candidate, true)?.rule;
+    if (rule !== "named_season_unknown_count" && rule !== "named_season_adjacent_year")
+      return false;
     return isConfirmedParentOnce(candidate);
   };
   /**
