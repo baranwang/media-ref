@@ -9,7 +9,7 @@
     "./app": "./src/app.ts"
   },
   "dependencies": {
-    "@better-auth/api-key": "1.7.27",
+    "@better-auth/api-key": "1.7.30",
     "@bufbuild/protobuf": "catalog:",
     "@connectrpc/connect": "catalog:",
     "@media-ref/client": "workspace:*",
