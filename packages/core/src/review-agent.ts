@@ -160,12 +160,37 @@ function knownEpisodeCount(
   return count !== null && count > 0 ? count : null;
 }
 
+/**
+ * An open end over the whole of a season whose catalog lists only undated placeholders
+ * (get_catalog_season's undatedListing), from its first episode at the collection's first
+ * position, on a collection with no feature episode yet: the season has not been released, so the
+ * mapping holds no position yet (#496). Any other segment, a season with a dated episode or a
+ * collection with episodes still runs against the collection.
+ */
+function unreleasedPlaceholder(
+  s: Pick<NormalizedSegment, "season" | "episodeStart" | "episodeEnd" | "targetEpisodeStart"> & {
+    nonLinear?: boolean | null;
+  },
+  available: number,
+  placeholderSeasons: ReadonlySet<number>,
+): boolean {
+  return (
+    !s.nonLinear &&
+    s.episodeEnd === null &&
+    s.episodeStart === 1 &&
+    s.targetEpisodeStart === 1 &&
+    available === 0 &&
+    placeholderSeasons.has(s.season)
+  );
+}
+
 /** Why the segments' platform positions don't fit the collection: empty, past its end, or overlapping. */
 export function positionMisfit(
   segments: readonly NormalizedSegment[],
   collection: CollectionInfo,
   seasons: CatalogEvidence["seasons"],
   lastAired: SessionFetches["lastAired"] = {},
+  placeholderSeasons: ReadonlySet<number> = new Set(),
 ): string | null {
   // A season count of 0 means the catalog (豆瓣) has not recorded it yet: unknown, as in
   // checkSegmentsFitCollection, not a season with no episodes (#314).
@@ -183,12 +208,15 @@ export function positionMisfit(
     }
   }
   // An open end whose episodes have not aired yet (before the premiere), on a collection with
-  // nothing from its first position on, holds no position yet. Otherwise it runs as above.
+  // nothing from its first position on, holds no position yet. So does the whole season from its
+  // first episode at the first position, on a collection with no feature episode yet, when the
+  // catalog lists only undated placeholders for it (金枝 tmdb:tv:287722 on 腾讯视频, trailers only:
+  // #496). Otherwise it runs as above.
   const notAired = (s: NormalizedSegment) =>
     !s.nonLinear &&
     s.episodeEnd === null &&
-    (lastAired[s.season] ?? Infinity) < s.episodeStart &&
-    available < s.targetEpisodeStart;
+    (((lastAired[s.season] ?? Infinity) < s.episodeStart && available < s.targetEpisodeStart) ||
+      unreleasedPlaceholder(s, available, placeholderSeasons));
   const ended = segments
     .filter((s) => !s.nonLinear && !notAired(s))
     .map((s) => ({
@@ -1372,6 +1400,8 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
        * window started at the list's first episode and was not truncated (#473).
        */
       listingUndated?: true;
+      /** get_catalog_season said undatedListing: the newest season lists only undated placeholders. */
+      placeholderListing?: true;
     }> = [];
     const queries: Array<{ tool: string; arguments: Record<string, unknown> }> = [];
     /** Aliases get_catalog_entry showed for the request's own catalog entry, by turn (#471). */
@@ -1384,12 +1414,14 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
       const seasons = new Set<number>();
       const seasonsWithoutEpisodeList = new Set<number>();
       const seasonsListedUndated = new Set<number>();
+      const seasonsListingPlaceholders = new Set<number>();
       for (const window of seasonWindows) {
         const { season, step, episodes, lastAired: aired } = window;
         if (step >= conclusionStep) continue;
         seasons.add(season);
         if (window.withoutEpisodeList) seasonsWithoutEpisodeList.add(season);
         if (window.listingUndated) seasonsListedUndated.add(season);
+        if (window.placeholderListing) seasonsListingPlaceholders.add(season);
         // From the whole TMDB list, as the model was told, not only the windows it read.
         if (aired !== null) lastAired[season] = aired;
         const byEpisode = new Map((seasonEpisodes[season] ?? []).map((e) => [e.episode, e]));
@@ -1405,6 +1437,7 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
         seasons,
         seasonsWithoutEpisodeList,
         seasonsListedUndated,
+        seasonsListingPlaceholders,
         seasonEpisodes,
         lastAired,
         checkedAt: ctx.now.toISOString(),
@@ -1604,6 +1637,21 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
             });
             return;
           }
+          // A season window from the list's first episode that holds none is the whole list: the
+          // catalog counts and lists no episode for that season (百家讲坛 tmdb:tv:103389 season 20
+          // 「2020」: #495). A window starting further on that holds none only ran past the list's
+          // end, and an empty list for a season the catalog counts episodes in is not the season.
+          const emptySeasonListed =
+            call.name === "get_catalog_season" &&
+            typeof result === "object" &&
+            result !== null &&
+            !("episodesTruncated" in result) &&
+            !(
+              "episodeCount" in result &&
+              typeof result.episodeCount === "number" &&
+              result.episodeCount > 0
+            ) &&
+            (typeof args.fromEpisode !== "number" || args.fromEpisode <= 1);
           if (
             typeof result !== "object" ||
             result === null ||
@@ -1612,8 +1660,10 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
             !("episodes" in result) ||
             !Array.isArray(result.episodes) ||
             // An empty window shows nothing, unless the whole collection is empty (a film whose
-            // platform lists no feature episode): then the model saw all there is.
+            // platform lists no feature episode) or the whole season list is: then the model saw
+            // all there is.
             (result.episodes.length === 0 &&
+              !emptySeasonListed &&
               !("featureEpisodeCount" in result && result.featureEpisodeCount === 0))
           ) {
             return;
@@ -1644,9 +1694,11 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
             const wholeList =
               !("episodesTruncated" in result) &&
               (typeof args.fromEpisode !== "number" || args.fromEpisode <= 1);
+            // An empty list dates nothing, but holds no placeholder either: it is not undated.
+            const toolUndated = "undatedListing" in result && result.undatedListing === true;
             const listingUndated =
-              ("undatedListing" in result && result.undatedListing === true) ||
-              (wholeList && episodes.every((e) => !e.airDate));
+              toolUndated ||
+              (wholeList && episodes.length > 0 && episodes.every((e) => !e.airDate));
             seasonWindows.push({
               season: args.season,
               step,
@@ -1654,6 +1706,7 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
               lastAired:
                 typeof airing?.lastAiredEpisode === "number" ? airing.lastAiredEpisode : null,
               ...(listingUndated ? { listingUndated: true as const } : {}),
+              ...(toolUndated ? { placeholderListing: true as const } : {}),
             });
           }
         },
@@ -2118,6 +2171,11 @@ interface SessionFetches {
    * seasonEpisodes hold at most 80 episodes each, so they cannot say so themselves (#473).
    */
   seasonsListedUndated?: ReadonlySet<number>;
+  /**
+   * Seasons get_catalog_season answered with undatedListing: the newest season, undated, listing
+   * only placeholders that lag the platform (#372, #496).
+   */
+  seasonsListingPlaceholders?: ReadonlySet<number>;
   seasonEpisodes: Record<number, SeasonEpisode[]>;
   /** Seasons get_catalog_season reported as still airing, by their last aired episode. */
   lastAired: Record<number, number>;
@@ -2155,6 +2213,13 @@ function withSessionSeasons(catalog: CatalogEvidence, fetched: SessionFetches): 
     seasonEpisodes: fetched.seasonEpisodes,
     seasonsWithoutEpisodeList: [...fetched.seasonsWithoutEpisodeList],
     reviewedSeasons: [...fetched.seasons],
+    // A TMDB season fetched whole that lists no episode, and that the catalog counts none in (#495).
+    seasonsListingNoEpisodes: [...fetched.seasons].filter(
+      (season) =>
+        !fetched.seasonsWithoutEpisodeList.has(season) &&
+        (fetched.seasonEpisodes[season] ?? []).length === 0 &&
+        (catalog.seasons.find((s) => s.season === season)?.episodeCount ?? 0) <= 0,
+    ),
     checkedAt: fetched.checkedAt,
   };
 }
@@ -2216,7 +2281,13 @@ function approvalBlocker(
   const coverage = live && seasonCoverageConflict(live, collection, cr.segments);
   return (
     coverage?.code ??
-    positionMisfit(cr.segments, collection, catalog?.seasons ?? [], fetched.lastAired)
+    positionMisfit(
+      cr.segments,
+      collection,
+      catalog?.seasons ?? [],
+      fetched.lastAired,
+      fetched.seasonsListingPlaceholders,
+    )
   );
 }
 
@@ -2239,6 +2310,10 @@ function boundToCollection(
     ...correction,
     segments: correction.segments.map((s) => {
       if (s.nonLinear) {
+        return s;
+      }
+      // A season not released yet keeps its open end until its first episode is out (#496).
+      if (unreleasedPlaceholder(s, available, fetched.seasonsListingPlaceholders ?? new Set())) {
         return s;
       }
       const lastSeen = s.episodeStart + available - s.targetEpisodeStart;
@@ -2535,7 +2610,13 @@ async function correctionBlocker(
     variantDescription: cr.variantDescription,
     step1,
   });
-  const misfit = positionMisfit(segments, collection, catalog.seasons, fetched.lastAired);
+  const misfit = positionMisfit(
+    segments,
+    collection,
+    catalog.seasons,
+    fetched.lastAired,
+    fetched.seasonsListingPlaceholders,
+  );
   // A season whose count the catalog has not recorded (豆瓣 0) cannot bound an open end, but a
   // correction that ends every linear segment on the platform's own entries needs no count (#329).
   const bounded = misfit === null && segments.every((s) => !s.nonLinear && s.episodeEnd !== null);

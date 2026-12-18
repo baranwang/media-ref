@@ -2970,7 +2970,7 @@ describe("Exploration agent: discover → judge → gate", () => {
    */
   async function tencentCase(opts: {
     title: string;
-    seasons: Array<{ season: number; episodeCount: number; airYear: number }>;
+    seasons: Array<{ season: number; episodeCount: number; airYear: number | null }>;
     demandSeason: number;
     tmdbSeason?: Array<{ episode_number: number; air_date: string | null }>;
     cover: { cid: string; year: number; features: number };
@@ -3213,6 +3213,96 @@ describe("Exploration agent: discover → judge → gate", () => {
         segments: [expect.objectContaining({ season: 1, episodeStart: 1, episodeEnd: null })],
       },
     ]);
+  });
+
+  // 心诉 (iqiyi 2832146796149801, tmdb:tv:279405) and 金枝 (tencent mzc002001bw7ao5,
+  // tmdb:tv:287722) badcase (#496): TMDB lists season 1 as one undated placeholder episode, no
+  // season year; the platform page holds trailers only.
+  const placeholderCase = (
+    tmdbSeason: Array<{ episode_number: number; air_date: string | null }>,
+    script: (cid: string) => Array<[string, ModelToolCall["arguments"]]>,
+  ) => {
+    const cid = "mzc002001bw7ao5";
+    return tencentCase({
+      title: "金枝",
+      seasons: [{ season: 1, episodeCount: tmdbSeason.length, airYear: null }],
+      demandSeason: 1,
+      tmdbSeason,
+      cover: { cid, year: 2026, features: 0 },
+      script: script(cid),
+    });
+  };
+  const submitOpen = (cid: string): [string, ModelToolCall["arguments"]] => [
+    "submit_mapping",
+    {
+      namespace: "tencent",
+      canonicalId: cid,
+      segments: [{ season: 1, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1 }],
+    },
+  ];
+  const submitsOpen = (cid: string): Array<[string, ModelToolCall["arguments"]]> => [
+    ["get_collection", { namespace: "tencent", id: coverUrl(cid) }],
+    submitOpen(cid),
+    // The gate's conflicts (no year anywhere, no feature episode yet) go to the review agent.
+    submitOpen(cid),
+  ];
+
+  test("an open end over an undated placeholder season is submitted for a trailers-only collection (#496 心诉, 金枝)", async () => {
+    const { toolResult, changeRequests } = await placeholderCase(
+      [{ episode_number: 1, air_date: null }],
+      submitsOpen,
+    );
+    expect(toolResult(1)).toMatchObject({
+      ok: false,
+      error: "GATE_CONFLICTS",
+      conflicts: expect.arrayContaining([expect.objectContaining({ code: "year_missing" })]),
+    });
+    expect(toolResult(2)).toMatchObject({ ok: true });
+    expect(changeRequests).toEqual([
+      {
+        native_id: "mzc002001bw7ao5",
+        segments: [
+          expect.objectContaining({
+            season: 1,
+            episodeStart: 1,
+            episodeEnd: null,
+            targetEpisodeStart: 1,
+          }),
+        ],
+      },
+    ]);
+  });
+
+  test("a season with an aired episode is not excused by a trailers-only collection (#496)", async () => {
+    // Episode 1 aired before T0: the season has started, so the collection must hold it.
+    const { toolResult, changeRequests } = await placeholderCase(
+      [
+        { episode_number: 1, air_date: "2026-11-20" },
+        { episode_number: 2, air_date: null },
+      ],
+      submitsOpen,
+    );
+    expect(toolResult(1)).toMatchObject({ ok: false, error: "SEGMENTS_OUTSIDE_COLLECTION" });
+    expect(changeRequests).toEqual([]);
+  });
+
+  test("an undated placeholder season does not excuse a finite range on a trailers-only collection (#496)", async () => {
+    const { toolResult, changeRequests } = await placeholderCase(
+      [{ episode_number: 1, air_date: null }],
+      (cid) => [
+        ["get_collection", { namespace: "tencent", id: coverUrl(cid) }],
+        [
+          "submit_mapping",
+          {
+            namespace: "tencent",
+            canonicalId: cid,
+            segments: [{ season: 1, episodeStart: 1, episodeEnd: 1, targetEpisodeStart: 1 }],
+          },
+        ],
+      ],
+    );
+    expect(toolResult(1)).toMatchObject({ ok: false, error: "SEGMENTS_OUTSIDE_COLLECTION" });
+    expect(changeRequests).toEqual([]);
   });
 
   test("season 1 is submitted when a newer season exists, and season 2 does not take season 1's collection (#199 青之芦苇)", async () => {

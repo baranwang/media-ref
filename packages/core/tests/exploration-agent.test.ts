@@ -9,7 +9,7 @@ import {
   subtitle,
   type SeasonEpisode,
 } from "../src/season-coverage.ts";
-import type { SegmentInput } from "@media-ref/client";
+import type { NormalizedSegment, SegmentInput } from "@media-ref/client";
 import { createAdapterRegistry } from "../src/adapters/index.ts";
 import { DOUBAN_API } from "../src/adapters/douban-api.ts";
 import { tencentAdapter } from "../src/adapters/tencent.ts";
@@ -198,6 +198,103 @@ describe("checkSegmentsFitCollection", () => {
       positionMisfit([{ ...open(1), episodeEnd: 5 }, open(3, 6)], collection(8), seasons),
     ).toBe("segments overlap on platform positions");
     expect(positionMisfit([open(1)], collection(0), seasons)).not.toBeNull();
+  });
+
+  // 金枝 (tencent mzc002001bw7ao5, tmdb:tv:287722) and 心诉 (iqiyi 2832146796149801,
+  // tmdb:tv:279405): TMDB lists season 1 as one undated placeholder episode (undatedListing), and
+  // the platform's page has trailers only, no feature episode yet (#496).
+  const placeholderSeasons = [{ season: 1, episodeCount: 1, airYear: null }];
+  const placeholderOpen: NormalizedSegment = {
+    season: 1,
+    episodeStart: 1,
+    episodeEnd: null,
+    targetEpisodeStart: 1,
+    baseline: "tmdb",
+    nonLinear: false,
+    needsReview: false,
+  };
+  const placeholderOf = (season: number) => (season === 1 ? 1 : null);
+  const listsPlaceholders = (season: number) => season === 1;
+
+  test("an open end from episode 1 over an undated placeholder season fits an empty collection (#496)", () => {
+    expect(
+      checkSegmentsFitCollection(
+        [placeholderOpen],
+        collection(0),
+        placeholderOf,
+        () => null,
+        listsPlaceholders,
+      ),
+    ).toBeNull();
+    expect(
+      positionMisfit([placeholderOpen], collection(0), placeholderSeasons, {}, new Set([1])),
+    ).toBeNull();
+    // Without the placeholder verdict it is still refused, as before.
+    expect(checkSegmentsFitCollection([placeholderOpen], collection(0), placeholderOf)).toMatch(
+      /reaches collection episode 1, but ss1 has 0/,
+    );
+    expect(positionMisfit([placeholderOpen], collection(0), placeholderSeasons)).toBe(
+      "episodeEnd must not be before episodeStart",
+    );
+  });
+
+  test("an undated placeholder season does not excuse other segments or a collection with episodes (#496)", () => {
+    const misfit = (segment: typeof placeholderOpen, available = 0) => ({
+      explore: checkSegmentsFitCollection(
+        [segment],
+        collection(available),
+        placeholderOf,
+        () => null,
+        listsPlaceholders,
+      ),
+      review: positionMisfit(
+        [segment],
+        collection(available),
+        placeholderSeasons,
+        {},
+        new Set([1]),
+      ),
+    });
+    // A finite range, a later start, a later position, a non-linear map, another season.
+    for (const segment of [
+      { ...placeholderOpen, episodeEnd: 1 },
+      { ...placeholderOpen, targetEpisodeStart: 2 },
+      { ...placeholderOpen, nonLinear: true },
+    ]) {
+      const { explore, review } = misfit(segment);
+      expect(explore).not.toBeNull();
+      expect(review).not.toBeNull();
+    }
+    expect(
+      checkSegmentsFitCollection(
+        [{ ...placeholderOpen, season: 2 }],
+        collection(0),
+        (season) => (season === 2 ? 12 : null),
+        () => null,
+        listsPlaceholders,
+      ),
+    ).not.toBeNull();
+    expect(
+      positionMisfit(
+        [{ ...placeholderOpen, season: 2 }],
+        collection(0),
+        [...placeholderSeasons, { season: 2, episodeCount: 12, airYear: 2024 }],
+        {},
+        new Set([1]),
+      ),
+    ).not.toBeNull();
+    // Feature episodes already out run against the collection as before: the open end covers the
+    // placeholder count at least.
+    expect(misfit(placeholderOpen, 3)).toEqual({ explore: null, review: null });
+    expect(
+      checkSegmentsFitCollection(
+        [placeholderOpen],
+        collection(0),
+        (season) => (season === 1 ? 12 : null),
+        () => null,
+        () => false,
+      ),
+    ).toMatch(/reaches collection episode 12/);
   });
 
   test("an open end with an unknown season length is refused", () => {
