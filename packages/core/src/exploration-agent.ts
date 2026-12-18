@@ -589,12 +589,18 @@ function parseModelSegments(
  * against the episodes aired so far, none before its premiere). Non-linear segments map the
  * season at collection level rather than 1:1 to episode indexes, requiring only a non-empty
  * collection and valid segment bounds. Returns a reason when a segment does not fit.
+ *
+ * `placeholderListing` names the seasons the catalog lists only as undated placeholders (a new
+ * TMDB entry, get_catalog_season's undatedListing): on a collection with no feature episode yet
+ * (trailers only), an open end over the whole season from position 1 is a season not released yet
+ * and holds no position (心诉 tmdb:tv:279405 on 爱奇艺: #496).
  */
 export function checkSegmentsFitCollection(
   segments: readonly SegmentInput[],
   info: CollectionInfo,
   seasonEpisodeCount: (season: number) => number | null,
   lastAired: (season: number) => number | null = () => null,
+  placeholderListing: (season: number) => boolean = () => false,
 ): string | null {
   const available = info.featureEpisodes.length;
   for (const seg of segments) {
@@ -631,6 +637,9 @@ export function checkSegmentsFitCollection(
     }
     let end = rawEnd;
     if (end === null) {
+      if (start === 1 && targetStart === 1 && available === 0 && placeholderListing(seg.season)) {
+        continue;
+      }
       const aired = lastAired(seg.season);
       // None of its episodes has aired (a season not yet premiered): nothing may sit there yet, so
       // a collection already holding episodes from its first position is another season's.
@@ -1079,6 +1088,11 @@ interface JobRun {
 interface AiringSeason {
   season: number;
   aired: number | null;
+  /**
+   * The catalog lists the season only as undated placeholders (no season year, every TMDB episode
+   * undated), as get_catalog_season's undatedListing: the listing lags the platform (#496).
+   */
+  placeholderListing?: true;
 }
 
 /**
@@ -1124,7 +1138,10 @@ async function loadAiringSeason(
     if (aired !== null) return { season, aired };
     // null with a dated past broadcast is a finished season; with none, TMDB cannot tell.
     const today = ctx.now.toISOString().slice(0, 10);
-    return episodes.some((ep) => ep.airDate !== null && ep.airDate < today) ? null : unknown;
+    if (episodes.some((ep) => ep.airDate !== null && ep.airDate < today)) return null;
+    const placeholders =
+      airYear === null && episodes.length > 0 && episodes.every((ep) => ep.airDate === null);
+    return unknown && placeholders ? { ...unknown, placeholderListing: true } : unknown;
   } catch {
     return unknown;
   }
@@ -1159,6 +1176,7 @@ async function createJobRun(
           ? null
           : (airing.aired ??
             (info.featureEpisodes.length > 0 ? info.featureEpisodes.length : null)),
+      (season) => season === airing?.season && airing.placeholderListing === true,
     );
   const baseSegments = defaultSegments(ctx.media, ctx.season, airing);
   const openSegments =
