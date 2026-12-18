@@ -41,6 +41,7 @@ import {
   rescheduleJobWithFencing,
   enqueueAvailabilityRefreshes,
   enqueueCatalogSeasonRechecks,
+  requeueCatalogDemandsForMergeRules,
   enqueueReviewRulesRechecks,
   enqueuePendingEvidenceChecks,
   enqueuePendingReviews,
@@ -524,6 +525,13 @@ export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWo
         await runScheduledStep("tmdb_lookup_schedule_failed", EXPLORATION_JOB_TYPE, () =>
           enqueueTmdbLookupDemands(deps.db, { now }),
         );
+        // Catalog demands that fell into not_found under older merge and season-placement rules:
+        // once per CATALOG_MERGE_RULES_VERSION, make them due again, one batch an hour (#493).
+        if (now.getUTCMinutes() === 3) {
+          await runScheduledStep("catalog_merge_rules_requeue_failed", EXPLORATION_JOB_TYPE, () =>
+            requeueCatalogDemandsForMergeRules(deps.db, { now }),
+          );
+        }
         await runScheduledStep("exploration_schedule_failed", EXPLORATION_JOB_TYPE, () =>
           scheduleExplorationJobs(deps.db, {
             now,
