@@ -36,6 +36,7 @@ import {
   rethrowDomainError,
   scheduleBackgroundTask,
 } from "./context.ts";
+import { retryOnceOnHyperdriveSevered } from "./hyperdrive-retry.ts";
 import { usageClientFromHeaders } from "./usage.ts";
 
 const MAX_SEASON_NUMBER = 2_147_483_647;
@@ -82,7 +83,8 @@ function resolveNamespaceGroupParam(group: proto.NamespaceGroup): NamespaceGroup
 
 export const mediaServiceImpl: ServiceImpl<typeof proto.MediaService> = {
   async getMedia(req, ctx) {
-    const apiKey = await authorizePublicRead(ctx);
+    // Both reads are SELECT-only: retry once if Hyperdrive loses the origin connection (#503).
+    const apiKey = await retryOnceOnHyperdriveSevered(() => authorizePublicRead(ctx));
 
     const runtime = getRuntime(ctx);
     const season = validateSeasonParam(req.season);
@@ -97,9 +99,11 @@ export const mediaServiceImpl: ServiceImpl<typeof proto.MediaService> = {
     }
     const rawKey = decoded.key;
 
-    const result = await queryMediaByKey(runtime.dbRead, rawKey, {
-      includeUnconfirmed: req.includeUnconfirmed,
-    });
+    const result = await retryOnceOnHyperdriveSevered(() =>
+      queryMediaByKey(runtime.dbRead, rawKey, {
+        includeUnconfirmed: req.includeUnconfirmed,
+      }),
+    );
 
     if (result.kind === "invalid_key") {
       throw createDomainConnectError({
