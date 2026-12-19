@@ -135,7 +135,7 @@ export function buildQueryTools(ctx: ToolContext): ModelToolDefinition[] {
     },
     {
       name: "get_catalog_season",
-      description: `Get the target media's season from the baseline catalog: episode count, air year and, when available, each episode's number, title and air date (at most ${MAX_EPISODES_IN_TOOL_RESULT} episodes per call). episodesUnavailable means the baseline catalog lists no episodes: the count and year are all it has.`,
+      description: `Get the target media's season from the baseline catalog: episode count, air year and, when available, each episode's number, title and air date (at most ${MAX_EPISODES_IN_TOOL_RESULT} episodes per call). episodesUnavailable means the baseline catalog lists no episodes: the count and year are all it has. emptySeason means the catalog lists and counts no episode in this season yet.`,
       parameters: {
         type: "object",
         properties: {
@@ -408,6 +408,9 @@ async function getCatalogSeason(
     (known.airYear ?? null) === null &&
     all.length > 0 &&
     all.every((e) => e.airDate === null);
+  // TMDB names the season but lists and counts no episode in it (百家讲坛 tmdb:tv:103389 season 20
+  // 「2020」, 海底小纵队 tmdb:tv:37472 season 11): there is no episode to bound or date it (#495, #509).
+  const empty = all.length === 0 && !(known.episodeCount > 0);
   const listed = all.filter((e) => e.episode >= from);
   const episodes = listed.slice(0, MAX_EPISODES_IN_TOOL_RESULT);
   const next = listed[MAX_EPISODES_IN_TOOL_RESULT];
@@ -416,6 +419,7 @@ async function getCatalogSeason(
     ...(ctx.reportLiveFetch ? { live: true } : {}),
     ...(lastAired !== null ? { stillAiring: { lastAiredEpisode: lastAired } } : {}),
     ...(undated ? { undatedListing: true } : {}),
+    ...(empty ? { emptySeason: true } : {}),
     episodes,
     ...(next ? { episodesTruncated: { total: all.length, nextFromEpisode: next.episode } } : {}),
   };
