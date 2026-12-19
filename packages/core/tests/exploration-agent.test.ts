@@ -2787,6 +2787,49 @@ describe("get_catalog_season stillAiring", () => {
   });
 });
 
+describe("get_catalog_season emptySeason", () => {
+  // 海底小纵队 badcase (#509): TMDB tv:37472 names season 11 but counts and lists no episode in it.
+  const ctx = {
+    seasons: [
+      { season: 10, episodeCount: 2, airYear: 2024 },
+      { season: 11, episodeCount: 0, airYear: null },
+    ],
+    tmdbTvId: "37472",
+    tmdb: {
+      fetchSeasonEpisodes: async (_id: string, season: number) =>
+        season === 11
+          ? []
+          : [
+              { episode: 1, title: null, airDate: "2024-01-01" },
+              { episode: 2, title: null, airDate: "2024-01-08" },
+            ],
+    },
+  } as unknown as ToolContext;
+  const read = (season: number, fromEpisode?: number) =>
+    runQueryTool(ctx, "get_catalog_season", { season, fromEpisode }) as Promise<
+      Record<string, unknown>
+    >;
+
+  test("marks a season the catalog lists and counts no episode in, and only that", async () => {
+    const empty = await read(11);
+    expect(empty).toMatchObject({ season: 11, emptySeason: true, episodes: [] });
+    expect(empty).not.toHaveProperty("undatedListing");
+    expect(await read(10)).not.toHaveProperty("emptySeason");
+    // A window past the end of a listed season is empty, but the season is not.
+    expect(await read(10, 5)).not.toHaveProperty("emptySeason");
+  });
+
+  test("an empty list for a season the catalog counts episodes in is not an empty season", async () => {
+    const lagging = {
+      ...ctx,
+      tmdb: { fetchSeasonEpisodes: async () => [] },
+    } as unknown as ToolContext;
+    expect(await runQueryTool(lagging, "get_catalog_season", { season: 10 })).not.toHaveProperty(
+      "emptySeason",
+    );
+  });
+});
+
 describe("Douban vendor deep links (#197)", () => {
   DOUBAN_API.minIntervalMs = 0;
   // Vendors as frodo returned them for 缅北电诈覆灭纪实 (38923469) on 2026-11-30, trimmed.
