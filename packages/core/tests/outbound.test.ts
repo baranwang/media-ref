@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vite-plus/test";
+import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import { createFakeOutboundClient, createLiveOutboundClient } from "../src/index.ts";
 
 function inputToUrl(input: Parameters<typeof fetch>[0]): string {
@@ -417,6 +417,121 @@ describe("OutboundClient live HTTP routing", () => {
     await expect(
       outbound.invokeModel({ messages: [{ role: "user", content: "hi" }] }),
     ).rejects.toThrow(/magpie \(group\/auto\) error/);
+  });
+
+  describe("magpie Responses streams with non-JSON SSE events", () => {
+    const replyEvents = (text: string) => {
+      const item = {
+        type: "message",
+        id: "msg_1",
+        role: "assistant",
+        content: [{ type: "output_text", text }],
+      };
+      return [
+        { type: "response.created", response: { id: "resp_1", status: "in_progress" } },
+        { type: "response.output_item.added", output_index: 0, item: { ...item, content: [] } },
+        { type: "response.output_item.done", output_index: 0, item },
+        {
+          type: "response.completed",
+          response: {
+            id: "resp_1",
+            status: "completed",
+            usage: { input_tokens: 3, output_tokens: 1, total_tokens: 4 },
+          },
+        },
+      ].map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
+    };
+    /** A stream whose frames arrive in small pieces, so events and CRLFs split across chunks. */
+    const sseResponse = (body: string) => {
+      const bytes = new TextEncoder().encode(body);
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (let i = 0; i < bytes.length; i += 7) {
+              controller.enqueue(bytes.slice(i, i + 7));
+            }
+            controller.close();
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    };
+    const clientFor = (bodies: string[]) => {
+      let calls = 0;
+      const outbound = createLiveOutboundClient({
+        magpie: {
+          fetcher: {
+            fetch: async () => {
+              const body = bodies[calls] ?? bodies.at(-1)!;
+              calls += 1;
+              return sseResponse(body);
+            },
+          },
+          apiKey: "magpie-key",
+        },
+      });
+      return { outbound, calls: () => calls };
+    };
+    const ask = (outbound: ReturnType<typeof createLiveOutboundClient>) =>
+      outbound.invokeModel({ messages: [{ role: "user", content: "hi" }] });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    test("events without content are dropped and the stream reads to the end", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      const [created, ...rest] = replyEvents("done");
+      const body = [
+        ": keep-alive\n\n",
+        created,
+        "event: response.in_progress\n\n",
+        "data:\n\n",
+        "data: \r\n\r\n",
+        "data: : keepalive\n\n",
+        "event: ping\r\ndata:\r\n\r\n",
+        ...rest,
+      ].join("");
+      const { outbound, calls } = clientFor([body]);
+      await expect(ask(outbound)).resolves.toMatchObject({ text: "done", finishReason: "stop" });
+      expect(calls()).toBe(1);
+      expect(warn).not.toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
+    });
+
+    test("a truncated JSON frame is logged by shape and the call is retried once", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const [created] = replyEvents("lost");
+      const truncated = `${created}event: response.output_item.added\ndata: {"type":"response.out\n\n`;
+      const { outbound, calls } = clientFor([truncated, replyEvents("second try").join("")]);
+      await expect(ask(outbound)).resolves.toMatchObject({ text: "second try" });
+      expect(calls()).toBe(2);
+      const logged = warn.mock.calls.map(([line]) => JSON.parse(String(line)));
+      expect(logged).toEqual([
+        {
+          event: "magpie_sse_malformed_frame",
+          shape: "truncated_json",
+          length: '{"type":"response.out'.length,
+          eventName: "response.output_item.added",
+        },
+        { event: "magpie_sse_malformed_retry", model: "group/auto" },
+      ]);
+    });
+
+    test("a second malformed stream still fails the call", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const { outbound, calls } = clientFor(["data: <html>bad gateway</html>\n\n"]);
+      await expect(ask(outbound)).rejects.toThrow(/malformed server-sent event JSON/);
+      expect(calls()).toBe(2);
+      expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)).shape)).toEqual([
+        "html",
+        undefined,
+        "html",
+      ]);
+    });
   });
 
   test("intercepts external HTTP, email, and model calls and records them without hitting the network", async () => {

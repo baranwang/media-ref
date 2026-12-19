@@ -450,7 +450,7 @@ function magpieFetch(magpie: MagpieConfig): typeof fetch {
     headers.set("x-hk-service", "magpie");
     headers.set("authorization", `Bearer ${magpie.apiKey}`);
     const url = new URL(request.url);
-    return magpie.fetcher.fetch(`${MAGPIE_ORIGIN}${url.pathname}${url.search}`, {
+    const response = await magpie.fetcher.fetch(`${MAGPIE_ORIGIN}${url.pathname}${url.search}`, {
       method: request.method,
       headers,
       ...(request.method !== "GET" && request.method !== "HEAD"
@@ -458,10 +458,161 @@ function magpieFetch(magpie: MagpieConfig): typeof fetch {
         : {}),
       signal: init?.signal ?? request.signal,
     });
+    const isResponsesStream =
+      url.pathname.endsWith("/responses") &&
+      (response.headers.get("content-type") ?? "").includes("text/event-stream");
+    if (!isResponsesStream || !response.body) {
+      return response;
+    }
+    return new Response(response.body.pipeThrough(contentlessSseEventFilter()), {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
   };
 }
 
-/** One Responses API call to magpie; the model id is a magpie model or group. */
+/** What a non-JSON SSE `data` looks like, without any of its content. */
+function malformedSseShape(data: string): "truncated_json" | "html" | "other" {
+  const start = data.trimStart();
+  if (start.startsWith("{") || start.startsWith("[")) {
+    return "truncated_json";
+  }
+  return start.startsWith("<") ? "html" : "other";
+}
+
+/**
+ * Drops the SSE events of a Responses stream that carry no content: no `data:` field, empty
+ * `data`, or `data` that is itself a `:` keepalive. The openai SDK hands each of them to
+ * `JSON.parse` and fails the whole call ("malformed server-sent event JSON"), though none can be a
+ * Responses event. Any other non-JSON `data` is logged by shape only and passed on, so the SDK
+ * still fails on it. Kept events go out as the raw text they came in.
+ */
+function contentlessSseEventFilter(): TransformStream<Uint8Array, Uint8Array> {
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+  let buffer = "";
+  // The raw lines (with their terminators) of the event being read.
+  let eventText = "";
+  let eventName: string | null = null;
+  let hasData = false;
+  const data: string[] = [];
+
+  const reset = () => {
+    eventText = "";
+    eventName = null;
+    hasData = false;
+    data.length = 0;
+  };
+
+  /** The event's raw text to send on, or "" to drop it. */
+  const finishEvent = (): string => {
+    const text = eventText;
+    const joined = data.join("\n");
+    const named = eventName !== null && eventName !== "";
+    if (!named && !hasData) {
+      // Only comments, `id:` or `retry:`: the SDK skips these itself.
+      return text;
+    }
+    if (!hasData || joined.trim() === "" || joined.trimStart().startsWith(":")) {
+      return "";
+    }
+    if (joined !== "[DONE]") {
+      try {
+        JSON.parse(joined);
+      } catch {
+        console.warn(
+          JSON.stringify({
+            event: "magpie_sse_malformed_frame",
+            shape: malformedSseShape(joined),
+            length: joined.length,
+            eventName,
+          }),
+        );
+      }
+    }
+    return text;
+  };
+
+  const readLine = (line: string, terminator: string): string => {
+    if (line === "") {
+      if (eventText === "") {
+        // A blank line with no event before it passes through as is.
+        return terminator;
+      }
+      const kept = finishEvent();
+      reset();
+      return kept === "" ? "" : kept + terminator;
+    }
+    eventText += line + terminator;
+    if (line.startsWith(":")) {
+      return "";
+    }
+    const colon = line.indexOf(":");
+    const field = colon === -1 ? line : line.slice(0, colon);
+    let value = colon === -1 ? "" : line.slice(colon + 1);
+    if (value.startsWith(" ")) {
+      value = value.slice(1);
+    }
+    if (field === "event") {
+      eventName = value;
+    } else if (field === "data") {
+      hasData = true;
+      data.push(value);
+    }
+    return "";
+  };
+
+  /** Reads every complete line in the buffer; a trailing `\r` waits for a possible `\n`. */
+  const drain = (final: boolean): string => {
+    let out = "";
+    const lineEnd = /\r\n|\r|\n/g;
+    let start = 0;
+    for (let match = lineEnd.exec(buffer); match; match = lineEnd.exec(buffer)) {
+      if (!final && match[0] === "\r" && match.index === buffer.length - 1) {
+        break;
+      }
+      out += readLine(buffer.slice(start, match.index), match[0]);
+      start = match.index + match[0].length;
+    }
+    buffer = buffer.slice(start);
+    return out;
+  };
+
+  return new TransformStream({
+    transform(chunk, controller) {
+      buffer += decoder.decode(chunk, { stream: true });
+      const out = drain(false);
+      if (out) {
+        controller.enqueue(encoder.encode(out));
+      }
+    },
+    flush(controller) {
+      buffer += decoder.decode();
+      let out = drain(true);
+      // An unterminated last line, then an event the stream ended without a blank line after.
+      if (buffer !== "") {
+        out += readLine(buffer, "");
+        buffer = "";
+      }
+      if (eventText !== "") {
+        out += finishEvent();
+        reset();
+      }
+      if (out) {
+        controller.enqueue(encoder.encode(out));
+      }
+    },
+  });
+}
+
+/** The openai SDK's error when an SSE event's `data` is not JSON, as pi passes it on. */
+const MALFORMED_SSE_ERROR = "malformed server-sent event JSON";
+
+/**
+ * One Responses API call to magpie; the model id is a magpie model or group. A stream the SDK
+ * could not parse is retried once: a cut-off or garbled stream looks like a passing upstream fault.
+ */
 async function invokeViaMagpie(
   magpie: MagpieConfig,
   request: ModelInvocationRequest,
@@ -469,14 +620,28 @@ async function invokeViaMagpie(
   signal: AbortSignal | undefined,
 ): Promise<ModelInvocationResponse> {
   const modelId = (request.model ?? options.aiModel ?? DEFAULT_AI_MODEL).trim();
-  return invokeResponses(
-    magpieModel(modelId, request),
-    request,
-    { fetch: magpieFetch(magpie), apiKey: magpie.apiKey },
-    "magpie",
-    signal,
-    "magpie",
-  );
+  const attempt = () =>
+    invokeResponses(
+      magpieModel(modelId, request),
+      request,
+      { fetch: magpieFetch(magpie), apiKey: magpie.apiKey },
+      "magpie",
+      signal,
+      "magpie",
+    );
+  try {
+    return await attempt();
+  } catch (error) {
+    if (
+      signal?.aborted ||
+      !(error instanceof Error) ||
+      !error.message.includes(MALFORMED_SSE_ERROR)
+    ) {
+      throw error;
+    }
+    console.warn(JSON.stringify({ event: "magpie_sse_malformed_retry", model: modelId }));
+    return attempt();
+  }
 }
 
 /**
