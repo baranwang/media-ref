@@ -2754,6 +2754,8 @@ async function writeTmdbExternalIdsInTx(
           catalogEntryPlacement,
           // A holder of this series' TMDB ID places the entry on the series' seasons (#262).
           targetTmdbSeasons: seriesSeasons,
+          // The series' own ID the holder has: an IMDb/TVDB match is strong identity (#511).
+          matchedExternalId: { namespace: ns, nativeId },
           now: ctx.now,
         });
 

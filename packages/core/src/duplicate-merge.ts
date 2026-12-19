@@ -63,6 +63,8 @@ export interface VerifyAndAutoMergeDuplicateInput {
   targetTmdbSeasons?: TmdbSeasonStructure | null;
   /** TMDB's air dates for the season a later season's entry may be placed in (#318). */
   targetSeasonEpisodes?: TmdbSeasonEpisodes | null;
+  /** The external ID the pair was matched by, found for the explored media upstream (#511). */
+  matchedExternalId?: { namespace: string; nativeId: string } | null;
   now?: Date;
 }
 
@@ -142,6 +144,7 @@ export async function verifyAndAutoMergeDuplicateMediaInTx(
     catalogEntryPlacement: input.catalogEntryPlacement ?? null,
     targetTmdbSeasons: input.targetTmdbSeasons ?? null,
     targetSeasonEpisodes: input.targetSeasonEpisodes ?? null,
+    matchedExternalId: input.matchedExternalId ?? null,
   });
 
   if (!eligibility.eligible) {
@@ -185,6 +188,7 @@ export async function verifyAndAutoMergeDuplicateMediaInTx(
       targetTmdbSeasons: input.targetTmdbSeasons ?? null,
       displacedSeedAssociationIds: eligibility.displacedSeedAssociationIds,
       joinedSeasonCollections: eligibility.joinedCollections,
+      sharesSeriesExternalId: eligibility.sharesSeriesExternalId,
       now,
     });
   } catch (error) {
@@ -628,6 +632,8 @@ async function recheckConflict(
     // The series the anchor's TMDB ID names: the target places the entry on its seasons when it
     // holds that ID, though its own seasons don't list them yet (#262).
     targetTmdbSeasons: seriesSeasons,
+    // The ID the alert recorded, its holder checked again above (#511).
+    matchedExternalId: { namespace: c.namespace, nativeId: c.nativeId },
     extraTitlesByMediaId: new Map([
       [c.mediaId, [evidence.snapshot.title, evidence.snapshot.originalTitle]],
     ]),

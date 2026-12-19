@@ -224,6 +224,12 @@ export interface VerifyAutoMergeEligibilityInput {
    * series' TMDB ID, confirmed.
    */
   targetSeasonEpisodes?: TmdbSeasonEpisodes | null;
+  /**
+   * The external ID the caller matched the two media by: the explored media's own ID (from its
+   * TMDB series) that the other media holds (#511). An IMDb or TVDB ID the target holds confirmed
+   * lets a season its title names place where TMDB counts it in segments (`namedSeasonInSegments`).
+   */
+  matchedExternalId?: { namespace: string; nativeId: string } | null;
 }
 
 /** A TMDB series' season structure: `nativeId` is its TMDB ID (`tv:17438`). */
@@ -275,11 +281,16 @@ export type AutoMergeEligibilityResult =
       matchingExternalIds: Array<{ namespace: ExternalIdNamespace; nativeId: string }>;
       sharedCollections: Array<{ namespace: AssociationNamespaceRow; nativeId: string }>;
       /**
-       * The shared platform collections that hold the placed source and the target as distinct
-       * seasons (#499): `mergeMediaInTx` keeps both sides' segments there. Pass them on as
-       * `joinedSeasonCollections`.
+       * The shared platform collections that hold the placed source beside the target, as distinct
+       * seasons (#499) or as parts of one season (#510): `mergeMediaInTx` keeps both sides'
+       * segments there. Pass them on as `joinedSeasonCollections`.
        */
       joinedCollections: Array<{ namespace: AssociationNamespaceRow; nativeId: string }>;
+      /**
+       * Whether the pair matched by an IMDb/TVDB ID the target holds (`sharesHeldSeriesExternalId`,
+       * #511): pass it on to `mergeMediaInTx` as `sharesSeriesExternalId`, which places alike.
+       */
+      sharesSeriesExternalId: boolean;
       /**
        * The entry's verified range, or the episode gap it was placed in (#312), for
        * `mergeMediaInTx`'s targetSeason / targetEpisodeStart: pass it on, as the merge doesn't
@@ -330,6 +341,13 @@ interface SeasonPlacementSide {
    * `isSplitEpisodeCount` accepts, not only at a multiple of its own.
    */
   countsInParts?: boolean;
+  /**
+   * The source's: whether it was matched to the target by an IMDb or TVDB ID the target holds
+   * confirmed, beside its TMDB series (`sharesHeldSeriesExternalId`). Only then does a season its
+   * title names place at a count TMDB splits into segments short of twice the entry's
+   * (`namedSeasonInSegments`, #511).
+   */
+  sharesSeriesExternalId?: boolean;
 }
 
 const SMALL_NUMERAL_REGEX = /^([一二三四五六七八九])?(十)?([一二三四五六七八九])?$/u;
@@ -679,7 +697,9 @@ export function placeCatalogEntrySeason(
       entryEpisodes: only.episodeCount,
     };
   return (
-    namedSeasonUndatedCount(only, source, target) ?? namedSeasonAdjacentYear(only, source, target)
+    namedSeasonUndatedCount(only, source, target) ??
+    namedSeasonAdjacentYear(only, source, target) ??
+    namedSeasonInSegments(only, source, target)
   );
 }
 
@@ -806,6 +826,66 @@ function namedSeasonAdjacentYear(
       : s.airYear == null || s.airYear >= seasonYear,
   );
   return !conflicting && ordered ? { season: named, rule: "named_season_adjacent_year" } : null;
+}
+
+/**
+ * Where an entry goes whose title names its season, of its year, while TMDB counts that season in
+ * segments short of twice the entry's episodes (#511): Douban counts 「海绵宝宝」's half-hour
+ * episodes, TMDB the 11-minute shorts in them, two to an episode but a 22-minute special whole, so
+ * 「海绵宝宝 第五季」 (2007, 20 集) is tv:387's S5 (2007, 36), and 「第十六季」 (2025, 13 集) S16
+ * (2025, 22). `isSplitEpisodeCount` wants about twice the count or an exact multiple, which the
+ * specials break. This places it whole and non-linear, as `split_episodes` does, only when:
+ *
+ * - the source was matched to the target by an IMDb or TVDB ID the target holds confirmed, beside
+ *   the TMDB series (`sharesSeriesExternalId`): the series is the same by an ID, not by the title;
+ * - the title and original title name season N explicitly (no bare trailing number), and TMDB's
+ *   season N is dated in the entry's year;
+ * - the entry has at least four episodes, and season N from one and a half to twice as many: fewer
+ *   is another count of the same episodes (「黑色五叶草 第二季」's 24 against 26, #312), not segments.
+ *
+ * No shared ID, another year, a bare number, or a count outside that range places nothing here.
+ */
+function namedSeasonInSegments(
+  only: SeasonSnapshot,
+  source: SeasonPlacementSide,
+  target: SeasonPlacementSide,
+): CatalogEntrySeasonPlacement | null {
+  if (source.sharesSeriesExternalId !== true || only.airYear == null) return null;
+  if (only.episodeCount < MIN_SPLIT_ENTRY_EPISODES) return null;
+  const named = entryExplicitSeason(source);
+  if (named === null || named < 1) return null;
+  const season = target.seasons.find((s) => s.season === named);
+  if (!season || season.airYear !== only.airYear) return null;
+  const count = season.episodeCount;
+  return 2 * count >= 3 * only.episodeCount && count <= 2 * only.episodeCount
+    ? { season: named, rule: "split_episodes", entryEpisodes: only.episodeCount }
+    : null;
+}
+
+/**
+ * Whether the external ID the caller matched the pair by (`matchedExternalId`) is an IMDb or TVDB
+ * ID the target holds confirmed, on a target whose seasons are a TMDB series it holds confirmed
+ * (its baseline is TMDB): the strong identity a season split into segments needs
+ * (`namedSeasonInSegments`, #511). One media holds an external ID at a time, so the source can't
+ * hold it too: exploration found it for the source (the series' IDs on TMDB) and the target holding
+ * it, or the retry of that alert found it again.
+ */
+export function sharesHeldSeriesExternalId(
+  matched: { namespace: string; nativeId: string } | null | undefined,
+  target: {
+    baseline: BaselineSource | null;
+    externalIds: readonly { namespace: string; nativeId: string; status: AssociationStatusRow }[];
+  },
+): boolean {
+  if (!matched || (matched.namespace !== "imdb" && matched.namespace !== "tvdb")) return false;
+  const held = (namespace: string, nativeId?: string) =>
+    target.externalIds.some(
+      (e) =>
+        e.namespace === namespace &&
+        e.status === "confirmed" &&
+        (nativeId === undefined || e.nativeId === nativeId),
+    );
+  return target.baseline === "tmdb" && held("tmdb") && held(matched.namespace, matched.nativeId);
 }
 
 /**
@@ -2284,19 +2364,28 @@ export function collectionPositionsOverlap(
 }
 
 /**
- * Whether one platform collection's segments from two media are distinct seasons of one series
- * that the collection lists one after another (#499): Tencent keeps 「魔道祖师」 S1–S3 in one
- * collection (k4mutekomtrdbux), positions 1–15 S1, 16–23 S2, 24–35 S3, so the orphan 「第二季」
- * holds 16–23 and its parent 「第一季」 1–15. Positions that don't overlap then say the two are
- * neighbouring seasons, not two works. Called with the source's segments already rebased onto the
- * target season it was placed on (`season`), in the target's baseline. It holds only when:
+ * Whether one platform collection's segments from two media are parts of one series that the
+ * collection lists in order, so that positions that don't overlap say the two are neighbouring
+ * parts, not two works. Called with the source's segments already rebased onto the target season
+ * it was placed on (`season`), in the target's baseline.
+ *
+ * - Distinct seasons (#499), when the placement says the source is a distinct season (`join` is
+ *   `"seasons"`): Tencent keeps 「魔道祖师」 S1–S3 in one collection (k4mutekomtrdbux), positions
+ *   1–15 S1, 16–23 S2, 24–35 S3, so the orphan 「第二季」 holds 16–23 and its parent 「第一季」 1–15.
+ *   An earlier season's last position comes before a later season's first.
+ * - One season split between them (#510), with either join: bilibili ss349039 lists 「笑有新生」 S2,
+ *   whose parent holds E1–5 at positions 1–5 and the orphan 「笑有新生2026」 E6 at 6; Youku lists
+ *   「我推的歌」 with the parent's E1–3 at 1, 4, 7 and the orphan's E4–5 at 10, 13. Each segment of one
+ *   side then lies wholly before or wholly after each segment of the other, in both episodes and
+ *   positions: no episode on both sides, no position order against the episode order.
+ *
+ * It holds only when:
  *
  * - both sides have segments, all linear, none flagged for review, in the target's baseline, on a
  *   regular season: positions are proven;
- * - every incoming segment is on `season`, and no existing one is: distinct seasons;
+ * - every incoming segment is on `season`; existing ones on other seasons only with `"seasons"`;
  * - every segment's positions are known (an open end runs to its season's episode count in
- *   `seasons`) and the collection orders them as the seasons are: an earlier season's last
- *   position before a later season's first.
+ *   `seasons`), and each pair of the two sides' segments is ordered as above.
  */
 export function joinsSeasonsOfOneCollection(
   incoming: readonly NormalizedSegment[],
@@ -2304,57 +2393,82 @@ export function joinsSeasonsOfOneCollection(
   season: number,
   baseline: BaselineSource | null,
   seasons: readonly SeasonSnapshot[],
+  join: CollectionJoin = "seasons",
 ): boolean {
   if (baseline === null || season < 1 || incoming.length === 0 || existing.length === 0)
     return false;
   const proven = (s: NormalizedSegment) =>
     !s.nonLinear && !s.needsReview && s.baseline === baseline && s.season > 0;
   if (!incoming.every((s) => proven(s) && s.season === season)) return false;
-  if (!existing.every((s) => proven(s) && s.season !== season)) return false;
+  if (!existing.every((s) => proven(s) && (join === "seasons" || s.season === season)))
+    return false;
   const span = (s: NormalizedSegment) => {
     const count = seasons.find((x) => x.season === s.season)?.episodeCount ?? 0;
     const end = s.episodeEnd ?? (count > 0 ? count : null);
     if (end === null || end < s.episodeStart) return null;
     return {
       season: s.season,
+      start: s.episodeStart,
+      end,
       from: s.targetEpisodeStart,
       to: s.targetEpisodeStart + end - s.episodeStart,
     };
   };
+  type Span = NonNullable<ReturnType<typeof span>>;
+  // Same season: one wholly before the other, in episodes and positions alike (#510).
+  const before = (a: Span, b: Span) => a.end < b.start && a.to < b.from;
+  const ordered = (a: Span, b: Span) =>
+    a.season === b.season
+      ? before(a, b) || before(b, a)
+      : a.season < b.season
+        ? a.to < b.from
+        : b.to < a.from;
   const incomingSpans = incoming.map(span);
   const existingSpans = existing.map(span);
   return incomingSpans.every(
-    (a) =>
-      a !== null &&
-      existingSpans.every(
-        (b) => b !== null && (a.season < b.season ? a.to < b.from : b.to < a.from),
-      ),
+    (a) => a !== null && existingSpans.every((b) => b !== null && ordered(a, b)),
   );
 }
 
 /**
- * Whether a merge's placement says the source is a distinct season of the target's own series, so
- * that one platform collection may hold both side by side (`joinsSeasonsOfOneCollection`, #499):
- * the target's seasons are those of a TMDB series it holds confirmed (its baseline is TMDB), and
- * the source was placed on one of them whole, by a rule that fixes which season it is. A season
- * still airing (`airing_same_year`), a 年番's first part, or a reviewer's or verified range's
- * season (`requested`, which a 年番 numbered on in one season uses) says nothing of that.
+ * How one platform collection may hold a placed source beside its target
+ * (`joinsSeasonsOfOneCollection`): `"seasons"` as a distinct season of the target's series (#499),
+ * or beside the target's own segments of the same season (#510); `"same_season"` only beside the
+ * target's segments of that season (#510).
  */
-export function placesDistinctSeasonOfHeldSeries(
+export type CollectionJoin = "seasons" | "same_season";
+
+/**
+ * How the placement lets one collection hold the source beside the target, by its rule alone
+ * (`CollectionJoin`). A rule that fixes which season the source is gives `"seasons"`. A season
+ * still airing (`airing_same_year`) or a 年番's first part says the source is that season, but not
+ * that it is no other: `"same_season"`. A reviewer's or verified range's season (`requested`, which
+ * a 年番 numbered on in one season uses) or an episode offset says neither: null.
+ */
+export function placementCollectionJoin(
+  placement: CatalogEntrySeasonPlacement | null,
+): CollectionJoin | null {
+  if (placement === null || placement.episodeOffset || placement.rule === "requested") return null;
+  return placement.rule === "airing_same_year" || placement.rule === "first_annual_part"
+    ? "same_season"
+    : "seasons";
+}
+
+/**
+ * How a merge's placement lets one platform collection hold the source beside the target
+ * (`placementCollectionJoin`, #499, #510): only when the target's seasons are those of a TMDB series
+ * it holds confirmed (its baseline is TMDB). Null otherwise.
+ */
+export function collectionJoinOnHeldSeries(
   placement: CatalogEntrySeasonPlacement | null,
   target: Pick<MergeCandidateMediaSnapshot, "baseline" | "externalIds">,
-): boolean {
-  if (placement === null || placement.episodeOffset) return false;
-  if (
-    placement.rule === "requested" ||
-    placement.rule === "airing_same_year" ||
-    placement.rule === "first_annual_part"
-  )
-    return false;
-  return (
+): CollectionJoin | null {
+  const join = placementCollectionJoin(placement);
+  return join !== null &&
     target.baseline === "tmdb" &&
     target.externalIds.some((e) => e.namespace === "tmdb" && e.status === "confirmed")
-  );
+    ? join
+    : null;
 }
 
 function collectExpandedNormalizedTitles(
@@ -2789,6 +2903,8 @@ export async function verifyAutoMergeEligibilityInTx(
   let targetEntrySeason: number | null = null;
   // The season names of the TMDB series the target holds, confirmed (#347).
   const tmdbNames = heldTmdbSeasonNames(target.externalIds, input.targetTmdbSeasons);
+  // The pair matched by an IMDb/TVDB ID the target holds (#511): mergeMediaInTx places alike.
+  const sharesSeriesExternalId = sharesHeldSeriesExternalId(input.matchedExternalId, target);
   if (range) {
     const requested =
       picked.source.id === range.mediaId
@@ -2807,7 +2923,7 @@ export async function verifyAutoMergeEligibilityInTx(
   } else {
     // mergeMediaInTx applies the same rebase, so the checks below see the positions it will write.
     const placed = placeCatalogEntrySeasonWithTmdb(
-      picked.source,
+      { ...picked.source, sharesSeriesExternalId },
       {
         ...target,
         countsInParts: holdsCatalogEntryInParts(
@@ -3029,19 +3145,21 @@ export async function verifyAutoMergeEligibilityInTx(
     };
 
   const sharedCollections: Array<{ namespace: AssociationNamespaceRow; nativeId: string }> = [];
-  // Platform collections holding the placed source and the target as distinct seasons (#499).
+  // Platform collections holding the placed source beside the target: distinct seasons (#499),
+  // or one season's parts (#510).
   const joinedCollections: Array<{ namespace: AssociationNamespaceRow; nativeId: string }> = [];
   const targetAssocByKey = new Map(
     target.associations.map((a) => [`${a.namespace}:${a.nativeId}`, a]),
   );
-  const distinctSeason = placesDistinctSeasonOfHeldSeries(placement, target);
+  const collectionJoin = collectionJoinOnHeldSeries(placement, target);
   for (const incoming of source.associations) {
     const existing = targetAssocByKey.get(`${incoming.namespace}:${incoming.nativeId}`);
     if (!existing) continue;
-    // One collection listing the series' seasons one after another (魔道祖师 S1–S3 on Tencent): the
-    // placed source's season joins the target's in it, each at its own positions.
+    // One collection listing the series' seasons one after another (魔道祖师 S1–S3 on Tencent), or
+    // one season's episodes in order (笑有新生 S2 on bilibili): the placed source's segments join
+    // the target's in it, each at its own positions.
     if (
-      distinctSeason &&
+      collectionJoin !== null &&
       !isCatalogNamespace(incoming.namespace) &&
       // Confirmed on both sides: joining never lends one side's confirmation to the other's
       // unconfirmed or flagged positions.
@@ -3055,6 +3173,7 @@ export async function verifyAutoMergeEligibilityInTx(
         placement!.season,
         target.baseline,
         target.seasons,
+        collectionJoin,
       )
     ) {
       joinedCollections.push({ namespace: incoming.namespace, nativeId: incoming.nativeId });
@@ -3269,6 +3388,7 @@ export async function verifyAutoMergeEligibilityInTx(
     matchingExternalIds,
     sharedCollections,
     joinedCollections,
+    sharesSeriesExternalId,
     placedSeason: placement?.season ?? null,
     displacedSeedAssociationIds,
     ...(range

@@ -43,6 +43,7 @@ import {
   requestedCatalogEntrySeason,
   retainedTargetVariantSegments,
   joinsSeasonsOfOneCollection,
+  placementCollectionJoin,
   joinedCollectionSegments,
   resolveCanonicalMediaIdInTx,
   verifyAutoMergeEligibilityInTx,
@@ -293,11 +294,18 @@ export interface MergeMediaInput {
   displacedSeedAssociationIds?: readonly string[];
   /**
    * Shared platform collections the merge eligibility check found to hold the placed source and
-   * the target as distinct seasons (#499): the target's association keeps its own segments and
-   * takes the source's beside them, ordered by season. Checked again here; one that no longer
+   * the target as distinct seasons (#499), or as parts of one season (#510): the target's
+   * association keeps its own segments and takes the source's beside them, ordered by season and
+   * episode. Checked again here; one that no longer
    * joins that way stops the merge.
    */
   joinedSeasonCollections?: readonly { namespace: string; nativeId: string }[];
+  /**
+   * Whether the merge eligibility check found the pair matched by an IMDb/TVDB ID the target holds
+   * (`sharesHeldSeriesExternalId`, #511): a season the source's title names then places where TMDB
+   * counts it in segments, as the check placed it.
+   */
+  sharesSeriesExternalId?: boolean;
   now?: Date;
 }
 
@@ -2669,6 +2677,7 @@ export async function mergeMediaInTx(
     seasons: seasonsOf(source.id),
     title: source.title,
     originalTitle: source.original_title,
+    sharesSeriesExternalId: input.sharesSeriesExternalId === true,
   };
   // The target's catalog entries already in parts tell the eligibility check's placement (#338).
   const targetEntrySegments = await trx
@@ -2978,11 +2987,13 @@ export async function mergeMediaInTx(
     status: a.status,
     segments: segmentsByAssoc.get(a.id) ?? [],
   });
-  // Shared collections holding the source's season beside the target's (#499), as the eligibility
-  // check found them: still distinct seasons, ordered as the collection lists them.
+  // Shared collections holding the source's season beside the target's (#499), or its part of one
+  // season beside the target's (#510), as the eligibility check found them: still ordered as the
+  // collection lists them.
   const joinedKeys = new Set(
     (input.joinedSeasonCollections ?? []).map((c) => `${c.namespace}:${c.nativeId}`),
   );
+  const collectionJoin = placementCollectionJoin(placement);
   for (const key of joinedKeys) {
     const incoming = sourceAssociations.find((a) => `${a.namespace}:${a.native_id}` === key);
     const existing = targetAssocByKey.get(key);
@@ -2990,6 +3001,7 @@ export async function mergeMediaInTx(
       !incoming ||
       !existing ||
       placement === null ||
+      collectionJoin === null ||
       incoming.status !== "confirmed" ||
       existing.status !== "confirmed" ||
       incoming.needs_review ||
@@ -3000,6 +3012,7 @@ export async function mergeMediaInTx(
         placement.season,
         canonicalTarget.baseline,
         adoptedSeasons ?? targetSeasons,
+        collectionJoin,
       )
     )
       throw new MediaSyncError(
