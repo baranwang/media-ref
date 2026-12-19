@@ -29,8 +29,13 @@ import { sql } from "kysely";
  * - 2: a season its title names at exactly its count, dated a year off on TMDB, placed on a
  *   confirmed parent (`named_season_adjacent_year`, #497); seasons sharing one platform
  *   collection merged side by side, not blocked as `disjoint_collection_positions` (#499).
+ * - 3: one season's episodes split between parent and orphan in one platform collection, in order,
+ *   merged side by side, not blocked as `disjoint_collection_positions` (#510); a season its title
+ *   names, of its year, matched to its parent by an IMDb/TVDB ID the parent holds confirmed, placed
+ *   whole non-linear where TMDB counts it in segments short of twice the entry's, not
+ *   `named_season_count_mismatch` (#511).
  */
-export const CATALOG_MERGE_RULES_VERSION = 2;
+export const CATALOG_MERGE_RULES_VERSION = 3;
 
 /** Demands moved per sweep. The scheduler's daily budget still bounds how many run. */
 export const CATALOG_MERGE_RULES_REQUEUE_BATCH_SIZE = 100;
