@@ -2478,7 +2478,7 @@ describe("review agent: reject with correction (#76)", () => {
     const catalogReply = ctx.outbound.modelRequests[1]!.messages.filter((m) => m.role === "tool")
       .map((m) => JSON.parse(m.content) as Record<string, unknown>)
       .find((r) => r.season === 20);
-    expect(catalogReply).toMatchObject({ live: true, episodes: [] });
+    expect(catalogReply).toMatchObject({ live: true, episodes: [], emptySeason: true });
     const cr = await ctx.changeRequest(id);
     expect(cr.evidence).toMatchObject({ reviewAgent: { verdict: "approve", fallback: null } });
     expect(cr.status).toBe("approved");
@@ -2542,6 +2542,88 @@ describe("review agent: reject with correction (#76)", () => {
     expect((cr.evidence as { reviewAgent: { fallback: string } }).reviewAgent.fallback).toMatch(
       /derivative/,
     );
+  });
+
+  // 海底小纵队 badcase (#509): TMDB tv:37472 names season 11 but counts and lists no episode in it
+  // (episode_count 0, no air date, episodes []), so get_catalog_season reports neither stillAiring
+  // nor undatedListing; the Bilibili, iQIYI and Mango TV collections 《海底小纵队 第十一季》 hold its
+  // 26 episodes. The open end from episode 1 at position 1 was rejected as year_mismatch.
+  const haidiStub: typeof httpStub = (request) => {
+    if (/\/tv\/70001\/season\/11/.test(request.url)) {
+      return jsonResponse(request.url, { name: "第 11 季", episodes: [] });
+    }
+    if (/\/tv\/70001\/season\/10/.test(request.url)) {
+      return jsonResponse(request.url, {
+        episodes: Array.from({ length: 3 }, (_, i) => ({
+          episode_number: i + 1,
+          name: `第${i + 1}集`,
+          air_date: `2024-01-0${i + 1}`,
+        })),
+      });
+    }
+    if (/\/tv\/70001(\?|$)/.test(request.url)) {
+      return jsonResponse(request.url, {
+        id: 70001,
+        name: "海底小纵队",
+        original_name: "Octonauts",
+        first_air_date: "2010-10-04",
+        seasons: [
+          { season_number: 10, episode_count: 3, air_date: "2024-01-01", name: "第 10 季" },
+          { season_number: 11, episode_count: 0, air_date: null, name: "第 11 季" },
+        ],
+        external_ids: { imdb_id: null, tvdb_id: null },
+      });
+    }
+    return httpStub(request);
+  };
+  const haidiCollection = createAdapterRegistry([
+    {
+      ...bilibiliAdapter,
+      async fetchCollection(id, outbound) {
+        const result = await bilibiliAdapter.fetchCollection(id, outbound);
+        if (result.status !== "found") return result;
+        const featureEpisodes = Array.from({ length: 26 }, (_, i) => ({ index: i + 1 }));
+        return {
+          ...result,
+          info: {
+            ...result.info,
+            title: "海底小纵队 第十一季",
+            year: 2026,
+            featureEpisodes,
+            featureEpisodeCount: featureEpisodes.length,
+          },
+        };
+      },
+    },
+  ]);
+
+  test("海底小纵队: an open end from episode 1 at position 1 over an empty catalog season can be approved without stillAiring or undatedListing (#509)", async () => {
+    const ctx = track(await setup(approvesAfterSeason(11), {}, haidiCollection, {}, haidiStub));
+    const id = await submitAsHuman(ctx, 11, [
+      { season: 11, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1, baseline: "tmdb" },
+    ]);
+
+    await ctx.drain();
+
+    // The model is told the season is empty, and that an empty season needs no other mark.
+    const [system] = ctx.outbound.modelRequests[0]!.messages;
+    expect(system!.content).toContain("emptySeason");
+    expect(system!.content).toMatch(
+      /emptySeason[^\n]*needs neither stillAiring nor undatedListing/,
+    );
+    expect(
+      ctx.outbound.modelRequests[0]!.tools!.find((t) => t.name === "get_catalog_season")!
+        .description,
+    ).toContain("emptySeason");
+    const catalogReply = ctx.outbound.modelRequests[1]!.messages.filter((m) => m.role === "tool")
+      .map((m) => JSON.parse(m.content) as Record<string, unknown>)
+      .find((r) => r.season === 11);
+    expect(catalogReply).toMatchObject({ emptySeason: true, episodes: [] });
+    expect(catalogReply).not.toHaveProperty("stillAiring");
+    expect(catalogReply).not.toHaveProperty("undatedListing");
+    const cr = await ctx.changeRequest(id);
+    expect(cr.evidence).toMatchObject({ reviewAgent: { verdict: "approve", fallback: null } });
+    expect(cr.status).toBe("approved");
   });
 
   // 金枝 badcase (#496): TMDB tv:287722 lists season 1 as one undated placeholder episode, no first
@@ -2610,6 +2692,49 @@ describe("review agent: reject with correction (#76)", () => {
     const cr = await ctx.changeRequest(id);
     expect(cr.evidence).toMatchObject({ reviewAgent: { verdict: "approve", fallback: null } });
     expect(cr.status).toBe("approved");
+  });
+
+  test("斗罗大陆Ⅲ龙王传说: an open end over three undated placeholders can be approved over a trailers-only collection (#509)", async () => {
+    // TMDB tv:340522 lists season 1 as three undated placeholder episodes; 腾讯视频's page
+    // mzc00200dnap26f is the animation's trailer page with no feature episode. It was rejected as
+    // year_missing: the prompt did not say undatedListing also covers a collection with no feature.
+    const ctx = track(
+      await setup(approvesAfterSeason(1), {}, trailersOnly, {}, placeholderStub(null, 3)),
+    );
+    const id = await submitAsHuman(ctx, 1, jinzhiOpen);
+
+    await ctx.drain();
+
+    const [system] = ctx.outbound.modelRequests[0]!.messages;
+    expect(system!.content).toMatch(/undatedListing on a collection with no feature episode yet/);
+    expect(system!.content).toContain("featureEpisodeCount 0");
+    const catalogReply = ctx.outbound.modelRequests[1]!.messages.filter((m) => m.role === "tool")
+      .map((m) => JSON.parse(m.content) as Record<string, unknown>)
+      .find((r) => r.season === 1);
+    expect(catalogReply).toMatchObject({ undatedListing: true, episodeCount: 3 });
+    expect(catalogReply).not.toHaveProperty("emptySeason");
+    const collectionReply = ctx.outbound.modelRequests[1]!.messages.filter((m) => m.role === "tool")
+      .map((m) => JSON.parse(m.content) as Record<string, unknown>)
+      .find((r) => "featureEpisodeCount" in r);
+    expect(collectionReply).toMatchObject({ featureEpisodeCount: 0 });
+    const cr = await ctx.changeRequest(id);
+    expect(cr.evidence).toMatchObject({ reviewAgent: { verdict: "approve", fallback: null } });
+    expect(cr.status).toBe("approved");
+  });
+
+  test("斗罗大陆Ⅲ龙王传说: a finite range over the placeholders is not excused by a trailers-only collection (#509)", async () => {
+    const ctx = track(
+      await setup(approvesAfterSeason(1), {}, trailersOnly, {}, placeholderStub(null, 3)),
+    );
+    const id = await submitAsHuman(ctx, 1, [
+      { season: 1, episodeStart: 1, episodeEnd: 3, targetEpisodeStart: 1, baseline: "tmdb" },
+    ]);
+
+    await ctx.drain();
+
+    const cr = await ctx.changeRequest(id);
+    expect(cr.status).toBe("rejected");
+    expect(cr.evidence).toMatchObject({ reviewAgent: { verdict: "reject" } });
   });
 
   test("金枝: a season with aired episodes is not excused by an empty collection (#496)", async () => {
