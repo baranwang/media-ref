@@ -2764,10 +2764,12 @@ export async function mergeMediaInTx(
           .where("namespace", "=", "tmdb")
           .execute()
       : [];
+    const tmdbSeasons = heldTmdbSeasons(tmdbIds, input.targetTmdbSeasons);
     const placed = placeCatalogEntrySeasonWithTmdb(
-      sourceSide,
+      // A season split into segments (#511) is placed only on the TMDB series the target holds.
+      { ...sourceSide, sharesSeriesExternalId: sourceSide.sharesSeriesExternalId && !!tmdbSeasons },
       targetSide,
-      heldTmdbSeasons(tmdbIds, input.targetTmdbSeasons),
+      tmdbSeasons,
       heldTmdbSeasonNames(tmdbIds, input.targetTmdbSeasons),
       heldEntryPremiere(tmdbIds, input.targetTmdbSeasons, source.id),
     );

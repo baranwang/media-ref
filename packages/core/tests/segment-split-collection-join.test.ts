@@ -59,21 +59,34 @@ describe("a named season TMDB counts in segments (#511)", () => {
       ],
     };
     const imdb = { namespace: "imdb", nativeId: "tt0206512" };
-    expect(sharesHeldSeriesExternalId(imdb, holder)).toBe(true);
-    expect(sharesHeldSeriesExternalId({ namespace: "tmdb", nativeId: "tv:387" }, holder)).toBe(
+    const series = { nativeId: "tv:387", seasons: [] };
+    expect(sharesHeldSeriesExternalId(imdb, holder, series)).toBe(true);
+    expect(
+      sharesHeldSeriesExternalId({ namespace: "tmdb", nativeId: "tv:387" }, holder, series),
+    ).toBe(false);
+    expect(sharesHeldSeriesExternalId({ ...imdb, nativeId: "tt0000001" }, holder, series)).toBe(
       false,
     );
-    expect(sharesHeldSeriesExternalId({ ...imdb, nativeId: "tt0000001" }, holder)).toBe(false);
-    expect(sharesHeldSeriesExternalId(null, holder)).toBe(false);
-    expect(sharesHeldSeriesExternalId(imdb, { ...holder, baseline: "douban" })).toBe(false);
+    expect(sharesHeldSeriesExternalId(null, holder, series)).toBe(false);
+    expect(sharesHeldSeriesExternalId(imdb, { ...holder, baseline: "douban" }, series)).toBe(false);
     expect(
-      sharesHeldSeriesExternalId(imdb, {
-        ...holder,
-        externalIds: holder.externalIds.map((e) =>
-          e.namespace === "imdb" ? { ...e, status: "seed_unconfirmed" as const } : e,
-        ),
-      }),
+      sharesHeldSeriesExternalId(
+        imdb,
+        {
+          ...holder,
+          externalIds: holder.externalIds.map((e) =>
+            e.namespace === "imdb" ? { ...e, status: "seed_unconfirmed" as const } : e,
+          ),
+        },
+        series,
+      ),
     ).toBe(false);
+    // Codex P1 on #513: seasons fetched for another TMDB series than the one the target holds, or
+    // none fetched, are no evidence for a season split into segments.
+    expect(sharesHeldSeriesExternalId(imdb, holder, { nativeId: "tv:999", seasons: [] })).toBe(
+      false,
+    );
+    expect(sharesHeldSeriesExternalId(imdb, holder, null)).toBe(false);
   });
 });
 

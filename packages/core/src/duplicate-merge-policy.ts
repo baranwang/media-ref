@@ -865,7 +865,7 @@ function namedSeasonInSegments(
 /**
  * Whether the external ID the caller matched the pair by (`matchedExternalId`) is an IMDb or TVDB
  * ID the target holds confirmed, on a target whose seasons are a TMDB series it holds confirmed
- * (its baseline is TMDB): the strong identity a season split into segments needs
+ * (its baseline is TMDB) and whose fetched seasons (`structure`) are that series': the strong identity a season split into segments needs
  * (`namedSeasonInSegments`, #511). One media holds an external ID at a time, so the source can't
  * hold it too: exploration found it for the source (the series' IDs on TMDB) and the target holding
  * it, or the retry of that alert found it again.
@@ -876,8 +876,12 @@ export function sharesHeldSeriesExternalId(
     baseline: BaselineSource | null;
     externalIds: readonly { namespace: string; nativeId: string; status: AssociationStatusRow }[];
   },
+  structure: TmdbSeasonStructure | null | undefined,
 ): boolean {
   if (!matched || (matched.namespace !== "imdb" && matched.namespace !== "tvdb")) return false;
+  // The seasons the rule reads must be the TMDB series the target holds, confirmed: some other
+  // confirmed TMDB ID beside the matched IMDb/TVDB ID is no evidence for these seasons.
+  if (heldTmdbSeasons(target.externalIds, structure) === null) return false;
   const held = (namespace: string, nativeId?: string) =>
     target.externalIds.some(
       (e) =>
@@ -2904,7 +2908,11 @@ export async function verifyAutoMergeEligibilityInTx(
   // The season names of the TMDB series the target holds, confirmed (#347).
   const tmdbNames = heldTmdbSeasonNames(target.externalIds, input.targetTmdbSeasons);
   // The pair matched by an IMDb/TVDB ID the target holds (#511): mergeMediaInTx places alike.
-  const sharesSeriesExternalId = sharesHeldSeriesExternalId(input.matchedExternalId, target);
+  const sharesSeriesExternalId = sharesHeldSeriesExternalId(
+    input.matchedExternalId,
+    target,
+    input.targetTmdbSeasons,
+  );
   if (range) {
     const requested =
       picked.source.id === range.mediaId
