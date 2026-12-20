@@ -326,6 +326,12 @@ export {
   type CatalogMergeRulesRequeueResult,
 } from "./catalog-merge-rules-requeue.ts";
 export {
+  clearGrownSeasonSegmentFlags,
+  GROWN_SEASON_SEGMENT_FLAGS_BATCH_SIZE,
+  GROWN_SEASON_SEGMENT_FLAGS_SYNC_KEY,
+  type ClearGrownSeasonSegmentFlagsResult,
+} from "./grown-season-segment-flags.ts";
+export {
   CATALOG_SEASON_RECHECK_BATCH_SIZE,
   CATALOG_SEASON_RECHECK_JOB_TYPE,
   CATALOG_SEASON_RECHECK_REASON,
@@ -494,7 +500,9 @@ export {
   createTmdbSyncJobHandler,
   DEFAULT_TMDB_FULL_REFRESH_BATCH_SIZE,
   DEFAULT_TMDB_SYNC_MAX_DURATION_MS,
+  classifySeasonChanges,
   detectChangedSeasons,
+  type GrownSeason,
   diffUtcDays,
   enqueueTmdbDailySyncIfDue,
   formatUtcDate,

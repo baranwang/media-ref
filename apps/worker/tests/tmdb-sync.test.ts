@@ -790,14 +790,14 @@ describe("Daily TMDB sync, media merge, and baseline switch (#21)", () => {
     );
 
     // Upstream TMDB changes:
-    // - Season 1: episode_count 24 -> 47
+    // - Season 1: episode_count 24 -> 20 (fewer: episodes may have been renumbered)
     // - Season 2: air_date year 2023 -> 2024
-    // - Season 3: UNCHANGED
+    // - Season 3: episode_count 12 -> 13, same year (only grew: E1–12 keep their numbers, #514)
     // - Season 4: REMOVED
     seasons = [
-      { season_number: 1, episode_count: 47, air_date: "2020-10-03" },
+      { season_number: 1, episode_count: 20, air_date: "2020-10-03" },
       { season_number: 2, episode_count: 23, air_date: "2024-01-01" },
-      { season_number: 3, episode_count: 12, air_date: "2025-04-01" },
+      { season_number: 3, episode_count: 13, air_date: "2025-04-01" },
     ];
 
     const now = new Date("2026-11-23T04:00:00.000Z");
@@ -843,7 +843,7 @@ describe("Daily TMDB sync, media merge, and baseline switch (#21)", () => {
       expect("targetEpisode" in resolved).toBe(false);
     }
 
-    // Unaffected season 3 -> still maps cleanly!
+    // Season 3 only grew -> still maps cleanly!
     expect(resolveEpisode(doc, { namespace: "bilibili", season: 3, episode: 5 })).toMatchObject({
       kind: "mapped",
       namespace: "bilibili",

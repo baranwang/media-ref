@@ -34,8 +34,11 @@ import { sql } from "kysely";
  *   names, of its year, matched to its parent by an IMDb/TVDB ID the parent holds confirmed, placed
  *   whole non-linear where TMDB counts it in segments short of twice the entry's, not
  *   `named_season_count_mismatch` (#511).
+ * - 4: segments TMDB sync flagged only because their airing season grew are no longer flagged, and
+ *   the flags already set are cleared (`grown-season-segment-flags.ts`), so one season split between
+ *   parent and orphan (#510) joins where the parent's positions were hidden by such flags (#514).
  */
-export const CATALOG_MERGE_RULES_VERSION = 3;
+export const CATALOG_MERGE_RULES_VERSION = 4;
 
 /** Demands moved per sweep. The scheduler's daily budget still bounds how many run. */
 export const CATALOG_MERGE_RULES_REQUEUE_BATCH_SIZE = 100;

@@ -42,6 +42,7 @@ import {
   enqueueAvailabilityRefreshes,
   enqueueCatalogSeasonRechecks,
   requeueCatalogDemandsForMergeRules,
+  clearGrownSeasonSegmentFlags,
   enqueueReviewRulesRechecks,
   enqueuePendingEvidenceChecks,
   enqueuePendingReviews,
@@ -513,6 +514,18 @@ export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWo
       if (shouldCheckTmdbDailyExports) {
         await runScheduledStep("tmdb_exports_schedule_failed", TMDB_DAILY_EXPORTS_JOB_TYPE, () =>
           enqueueTmdbDailyExportsIfDue(deps.db, { now }),
+        );
+      }
+
+      // Segments TMDB sync flagged only because their airing season grew: clear those whose
+      // positions the growth left as they were (#514). A quarter-hourly batch, ahead of the catalog
+      // merge requeue on minute 3, so the merges it unblocks see the cleared positions.
+      if (
+        now.getUTCMinutes() % 15 === 3 &&
+        (!deps.config?.jobTypes || deps.config.jobTypes.includes(TMDB_SYNC_JOB_TYPE))
+      ) {
+        await runScheduledStep("grown_season_segment_flags_failed", TMDB_SYNC_JOB_TYPE, () =>
+          clearGrownSeasonSegmentFlags(deps.db, { now }),
         );
       }
 
