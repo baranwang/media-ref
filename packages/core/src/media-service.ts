@@ -56,6 +56,7 @@ import {
   resolveCanonicalMediaIdInTx,
   tmdbSeasonStructure,
   type CatalogEntrySeasonPlacement,
+  type MergeCandidateMediaSnapshot,
   type TmdbSeasonStructure,
 } from "./duplicate-merge-policy.ts";
 import { annualPartSegmentOnParent } from "./annual-part.ts";
@@ -365,6 +366,23 @@ function reviewAgentApprovedTitleMismatch(evidence: JsonObject | null): boolean 
       r?.code === "title_mismatch" && typeof r.reason === "string" && r.reason.trim().length > 0
     );
   });
+}
+
+/**
+ * Whether `media` is the request's target itself (#516): the media the target key names, or the
+ * media holding its external ID or its collection, confirmed.
+ */
+async function isRequestTargetMediaInTx(
+  trx: DbExecutor,
+  media: MergeCandidateMediaSnapshot,
+  target: ParsedTargetKey,
+): Promise<boolean> {
+  if (target.kind === "media_id") {
+    return (await resolveCanonicalMediaIdInTx(trx, target.mediaId)) === media.id;
+  }
+  const held = (h: { namespace: string; nativeId: string; status: string }) =>
+    h.namespace === target.namespace && h.nativeId === target.nativeId && h.status === "confirmed";
+  return media.externalIds.some(held) || media.associations.some(held);
 }
 
 function parseJsonObject(raw: unknown): JsonObject | null {
@@ -2625,9 +2643,10 @@ export async function approveChangeRequestInTransaction(
           ].filter((title): title is string => typeof title === "string" && title.trim().length > 0)
         : [];
 
-      const targetSnapshot = prefetchedCatalog
-        ? await loadMediaMergeCandidateSnapshotInTx(trx, mediaId)
-        : null;
+      const targetSnapshot =
+        prefetchedCatalog || bridgesTitles
+          ? await loadMediaMergeCandidateSnapshotInTx(trx, mediaId)
+          : null;
       const targetExtra =
         prefetchedCatalog &&
         targetSnapshot &&
@@ -2641,6 +2660,17 @@ export async function approveChangeRequestInTransaction(
               ...(prefetchedCatalog.evidence.aliases ?? []),
             ].filter((t): t is string => Boolean(t))
           : [];
+      // The catalog entry's titles the approved request bridges (#445). A request onto media that
+      // already stands brings no catalog fetch: that media's own titles stand for the entry when it
+      // is the request's target itself (#516).
+      const bridgedTargetTitles =
+        !bridgesTitles || targetExtra.length > 0 || !targetSnapshot
+          ? targetExtra
+          : (await isRequestTargetMediaInTx(trx, targetSnapshot, target))
+            ? [targetSnapshot.title, targetSnapshot.originalTitle].filter((t): t is string =>
+                Boolean(t?.trim()),
+              )
+            : [];
       for (const otherId of candidateOtherIds) {
         const partnerId = (await resolveCanonicalMediaIdInTx(trx, otherId)) ?? otherId;
         if (partnerId !== mediaId) await lockLateMergePartner(partnerId);
@@ -2687,9 +2717,9 @@ export async function approveChangeRequestInTransaction(
             extraTitlesByMediaId.set(otherId, collectionTitles);
             // The other media holds this very collection and the target this very catalog entry:
             // the approved request bridges them, so each side also goes by the other's titles
-            // (#445). Type, year and external IDs are still checked by the merge.
-            if (bridgesTitles && targetExtra.length > 0) {
-              const bridged = [...targetExtra, ...collectionTitles];
+            // (#445, #516). Type, year and external IDs are still checked by the merge.
+            if (bridgesTitles && bridgedTargetTitles.length > 0) {
+              const bridged = [...bridgedTargetTitles, ...collectionTitles];
               extraTitlesByMediaId.set(mediaId, bridged);
               extraTitlesByMediaId.set(otherId, bridged);
             }
