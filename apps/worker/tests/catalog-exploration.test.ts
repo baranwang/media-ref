@@ -3045,6 +3045,69 @@ describe("catalog-group exploration", () => {
     expect(segments).toEqual([{ season: 3, episode_start: 1, episode_end: 20 }]);
   });
 
+  // #517: 「字母积木 第二季」 (Douban 35307480, Alphablocks Season 2, 2012, 26 集) is tv:32037's S2
+  // (2011, 26), though S3 (2012, 26) alone shares its year and count; the parent 「字母积木 第三季」
+  // holds the series confirmed. The episode dates and the Douban premiere date are illustrative.
+  const ALPHABLOCKS2: PremiereGateCase = {
+    doubanId: "35307480",
+    title: "字母积木 第二季",
+    originalTitle: "Alphablocks Season 2",
+    year: 2012,
+    episodes: 26,
+    pubdate: ["2012-09-01(中国大陆)"],
+    cast: ["Teresa Gallagher", "Joe Sugg", "Clive Wood"],
+    tvId: 32037,
+    seriesName: "字母积木",
+    seriesOriginalName: "Alphablocks",
+    parentTitle: "字母积木 第三季",
+    seasons: [
+      { season: 1, name: "第 1 季", episodes: weekly(26, [2010, 1, 18]) },
+      { season: 2, name: "第 2 季", episodes: weekly(26, [2011, 1, 10]) },
+      { season: 3, name: "第 3 季", episodes: weekly(26, [2012, 3, 5]) },
+    ],
+    submitSeason: 2,
+  };
+
+  test("a season both titles name joins its parent's series there, not on the season of its year and count (#517): 字母积木 第二季", async () => {
+    const { testDb, mediaId, runJobs, toolReplies, parentId } = await setupPremiereGate(
+      ALPHABLOCKS2,
+      { parent: true },
+    );
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies).toEqual([]);
+    const row = await testDb.readDb
+      .selectFrom("media")
+      .select("merged_into_media_id")
+      .where("id", "=", mediaId)
+      .executeTakeFirstOrThrow();
+    expect(row.merged_into_media_id).toBe(parentId);
+    const segments = await testDb.readDb
+      .selectFrom("segments")
+      .innerJoin("associations", "associations.id", "segments.association_id")
+      .select(["segments.season", "segments.episode_start", "segments.episode_end"])
+      .where("associations.namespace", "=", "douban")
+      .where("associations.native_id", "=", ALPHABLOCKS2.doubanId)
+      .where("associations.media_id", "=", parentId!)
+      .execute();
+    expect(segments).toEqual([{ season: 2, episode_start: 1, episode_end: 26 }]);
+  });
+
+  test("a season only its title names is not placed on the season of its year and count (#517)", async () => {
+    const { testDb, mediaId, runJobs, toolReplies } = await setupPremiereGate(
+      { ...ALPHABLOCKS2, originalTitle: "Alphablocks", submitSeason: 3 },
+      { parent: true },
+    );
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({ ok: false });
+    const row = await testDb.readDb
+      .selectFrom("media")
+      .select("merged_into_media_id")
+      .where("id", "=", mediaId)
+      .executeTakeFirstOrThrow();
+    expect(row.merged_into_media_id).toBeNull();
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+  });
+
   test.each<[string, PremiereGateCase, { parent: boolean }]>([
     ["no media holds the series", OCTONAUTS3, { parent: false }],
     [
@@ -3074,10 +3137,12 @@ describe("catalog-group exploration", () => {
       { parent: true },
     ],
     [
-      // Illustrative: S4 aired in the entry's year, so the year no longer points to S3 alone.
+      // Illustrative: S4 aired in the entry's year, so the year no longer points to S3 alone, and
+      // only the title names the season (both titles naming it outweigh the year, #517).
       "a neighbouring season aired in the entry's year",
       {
         ...OCTONAUTS3,
+        originalTitle: "The Octonauts",
         seasons: [
           ...OCTONAUTS3.seasons.slice(0, 3),
           { season: 4, name: "第 4 季", episodes: weekly(24, [2014, 9, 22]) },

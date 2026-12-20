@@ -77,8 +77,11 @@ describe("a named season a year off at the entry's count (#497)", () => {
     // Two years off (an undated season is #436's `named_season_undated_count`).
     expect(place(entry("海底小纵队 第三季", 20, 2015))).toBeNull();
     expect(place(entry("海底小纵队 第三季", 20, 2016))).toBeNull();
-    // A neighbouring season in the entry's year, at any count.
-    expect(place(THIRD, replace({ season: 4, episodeCount: 24, airYear: 2014 }))).toBeNull();
+    // A neighbouring season in the entry's year, at any count, unless the title and the original
+    // title both name the season (#517).
+    const thirdByTitle = entry("海底小纵队 第三季", 20, 2014);
+    expect(place(thirdByTitle, replace({ season: 4, episodeCount: 24, airYear: 2014 }))).toBeNull();
+    expect(place(thirdByTitle, replace({ season: 4, episodeCount: 20, airYear: 2014 }))).toBeNull();
     // Another season at the entry's count within a year of it, or undated.
     expect(place(THIRD, replace({ season: 4, episodeCount: 20, airYear: 2015 }))).toBeNull();
     expect(place(THIRD, replace({ season: 4, episodeCount: 20, airYear: null }))).toBeNull();
@@ -96,5 +99,66 @@ describe("a named season a year off at the entry's count (#497)", () => {
     expect(place(entry("海底小纵队 第五季", 20, 2014))).toBeNull();
     // The series unconfirmed: the title alone is no evidence of it.
     expect(placeCatalogEntrySeason(THIRD, { baseline: "tmdb", seasons: OCTONAUTS })).toBeNull();
+  });
+});
+
+// tmdb:tv:32037 「字母积木」 (Alphablocks): S1 holds Douban 30257316, S3 Douban 38899799, S2 none.
+const ALPHABLOCKS: Season[] = [
+  { season: 1, episodeCount: 26, airYear: 2010 },
+  { season: 2, episodeCount: 26, airYear: 2011 },
+  { season: 3, episodeCount: 26, airYear: 2012 },
+];
+// Douban's 「字母积木 第二季」 (35307480): Alphablocks Season 2, 26 集 of 2012.
+const ALPHABLOCKS2 = entry("字母积木 第二季", 26, 2012, "Alphablocks Season 2");
+
+describe("a named season is not another season of the entry's year and count (#517)", () => {
+  test("字母积木 第二季 is S2, a year off, not S3 of its year and count", () => {
+    const second = { season: 2, rule: "named_season_adjacent_year" };
+    expect(placeCatalogEntrySeason(ALPHABLOCKS2, confirmed(ALPHABLOCKS))).toEqual(second);
+    // The parent 「字母积木 第三季」 holds tv:32037 with TMDB's seasons as its own.
+    const parent = { baseline: "tmdb" as const, seasons: ALPHABLOCKS, title: "字母积木 第三季" };
+    expect(placeCatalogEntrySeasonWithTmdb(ALPHABLOCKS2, parent, ALPHABLOCKS)).toEqual({
+      placement: second,
+      seasons: null,
+      targetPlacement: null,
+    });
+    // An entry naming no season still goes by its year and count; one naming S3 is S3.
+    expect(
+      placeCatalogEntrySeason(entry("字母积木", 26, 2012, "Alphablocks"), confirmed(ALPHABLOCKS)),
+    ).toEqual({ season: 3, rule: "same_year_and_count" });
+    expect(
+      placeCatalogEntrySeason(
+        entry("字母积木 第三季", 26, 2012, "Alphablocks Season 3"),
+        confirmed(ALPHABLOCKS),
+      ),
+    ).toEqual({ season: 3, rule: "same_year_and_count" });
+  });
+
+  test("a named season that doesn't fit places nowhere, never on the season of its year", () => {
+    const place = (e: ReturnType<typeof entry>, seasons: Season[] = ALPHABLOCKS) =>
+      placeCatalogEntrySeason(e, confirmed(seasons));
+    const withSecond = (season: Season) => ALPHABLOCKS.map((s) => (s.season === 2 ? season : s));
+    // TMDB's S2 two years off, or at another count.
+    expect(
+      place(ALPHABLOCKS2, withSecond({ season: 2, episodeCount: 26, airYear: 2010 })),
+    ).toBeNull();
+    expect(
+      place(ALPHABLOCKS2, withSecond({ season: 2, episodeCount: 20, airYear: 2011 })),
+    ).toBeNull();
+    // Only the title names the season: S3 of its year stands in the way.
+    expect(place(entry("字母积木 第二季", 26, 2012))).toBeNull();
+    // Another work of the same title: the series unconfirmed, or without the named season.
+    expect(
+      placeCatalogEntrySeason(ALPHABLOCKS2, { baseline: "tmdb", seasons: ALPHABLOCKS }),
+    ).toBeNull();
+    expect(place(ALPHABLOCKS2, [ALPHABLOCKS[2]!])).toBeNull();
+    // A season still airing in the entry's year is not the season the title names either.
+    expect(
+      place(ALPHABLOCKS2, [
+        { season: 1, episodeCount: 26, airYear: 2010 },
+        { season: 2, episodeCount: 26, airYear: 2014 },
+        { season: 3, episodeCount: 10, airYear: 2012 },
+      ]),
+    ).toBeNull();
   });
 });
