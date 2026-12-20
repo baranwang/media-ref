@@ -628,6 +628,11 @@ function catalogEntryOwnSeason(
  * that season's count while TMDB dates it a year off the entry, places there on a confirmed series
  * when no other season could be it (`namedSeasonAdjacentYear`, #497).
  *
+ * An entry whose title (or original title) names season N explicitly is never placed on another
+ * season by its year and count alone (`same_year_and_count` for a single match,
+ * `airing_same_year`, #517): 「字母积木 第二季」 (Alphablocks Season 2, 2012, 26 集) is not
+ * tv:32037's S3 (2012, 26). The rules that go by the named season decide instead.
+ *
  * Two same-year regular seasons at the entry's count go by the season its title (or original
  * title) names explicitly, when that is one of them (「新西游记 第六季」, 2018, 5 集 → tv:70123's S6,
  * though S5 is 2018 at 5 too, #448), or on a confirmed series by a bare trailing number from 2 on
@@ -646,8 +651,11 @@ export function placeCatalogEntrySeason(
   if (only.episodeCount <= 0) return namedSeasonUnknownCount(only, source, target);
   const sameYear = target.seasons.filter((s) => s.season > 0 && s.airYear === only.airYear);
   const exact = sameYear.filter((s) => s.episodeCount === only.episodeCount);
-  if (exact.length === 1) return { season: exact[0]!.season, rule: "same_year_and_count" };
-  if (exact.length > 0) {
+  const otherThanNamed = namesOtherSeason(source);
+  if (exact.length === 1) {
+    if (!otherThanNamed(exact[0]!.season))
+      return { season: exact[0]!.season, rule: "same_year_and_count" };
+  } else if (exact.length > 0) {
     // Same-year seasons the count can't tell apart: the one the title (or original title) names
     // explicitly, when it is among them (「新西游记 第六季」, 2018, 5 集 → tv:70123's S6 beside S5,
     // both 2018 at 5, #448). On a series other evidence confirms, a bare trailing number from 2 on
@@ -658,7 +666,11 @@ export function placeCatalogEntrySeason(
       ? { season: named!, rule: "same_year_and_count" }
       : null;
   }
-  if (sameYear.length === 1 && sameYear[0]!.episodeCount < only.episodeCount)
+  if (
+    sameYear.length === 1 &&
+    sameYear[0]!.episodeCount < only.episodeCount &&
+    !otherThanNamed(sameYear[0]!.season)
+  )
     return { season: sameYear[0]!.season, rule: "airing_same_year" };
   const named = titleSeasonNumber(source.title);
   const split = splitSeasonForEntry(only, sameYear, named, target.countsInParts === true);
@@ -701,6 +713,16 @@ export function placeCatalogEntrySeason(
     namedSeasonAdjacentYear(only, source, target) ??
     namedSeasonInSegments(only, source, target)
   );
+}
+
+/**
+ * Whether a season is other than the one the entry's title (or original title) names explicitly
+ * (#517): 「字母积木 第二季」 (Alphablocks Season 2, 2012, 26 集) is not tv:32037's S3 (2012, 26)
+ * beside S2 (2011, 26), though only S3 shares its year and count. False for an entry naming none.
+ */
+function namesOtherSeason(source: SeasonPlacementSide): (season: number) => boolean {
+  const named = entryExplicitSeason(source);
+  return (season) => named !== null && season !== named;
 }
 
 /**
@@ -785,7 +807,10 @@ function namedSeasonUndatedCount(
  *   episode count, at least four;
  * - no other regular season is dated in the entry's year, none is undated or within a year of
  *   the entry at its count, and the seasons keep their order: every earlier season is dated no
- *   later than both years, every later dated season no earlier than season N;
+ *   later than both years, every later dated season no earlier than season N. When the title and
+ *   the original title both name season N, a season of the entry's year, at any count, does not
+ *   stand in the way (#517): 「字母积木 第二季」 (Alphablocks Season 2, 2012, 26 集) is tv:32037's
+ *   S2 (2011, 26), not S3 (2012, 26);
  * - the target's series is confirmed by other evidence (`confirmedSeries`), as the title alone
  *   names the season.
  *
@@ -813,13 +838,19 @@ function namedSeasonAdjacentYear(
   )
     return null;
   const seasonYear = season.airYear;
+  // Both the title and the original title naming season N say it is N on the show's own
+  // numbering, which TMDB follows: a season of the entry's year is then not it, even at its count
+  // (#517, 「字母积木 第二季」 / Alphablocks Season 2 beside tv:32037's S3 of its year).
+  const namedTwice =
+    titleSeasonNumber(source.title) === named && titleSeasonNumber(source.originalTitle) === named;
   const others = regular.filter((s) => s.season !== named);
-  const conflicting = others.some(
-    (s) =>
-      s.airYear === airYear ||
-      (s.episodeCount === only.episodeCount &&
-        (s.airYear == null || Math.abs(s.airYear - airYear) <= 1)),
-  );
+  const conflicting = others.some((s) => {
+    if (s.airYear === airYear) return !namedTwice;
+    return (
+      s.episodeCount === only.episodeCount &&
+      (s.airYear == null || Math.abs(s.airYear - airYear) <= 1)
+    );
+  });
   const ordered = others.every((s) =>
     s.season < named
       ? s.airYear != null && s.airYear <= Math.min(seasonYear, airYear)

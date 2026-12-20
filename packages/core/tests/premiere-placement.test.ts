@@ -192,13 +192,17 @@ describe("placing by the premiere", () => {
   });
 
   test("it comes before the year and count rules", () => {
-    // Douban dates 「第二季」 2020, when TMDB's S1 aired: by year and count alone it is S1.
-    const source = entry("某剧 第二季", 10, 2020);
+    // Douban dates the entry 2020, when TMDB's S1 aired: by year and count alone it is S1.
+    const source = entry("某剧", 10, 2020);
     const target = { baseline: "tmdb" as const, seasons: SEASONS, title: "某剧" };
     expect(placeCatalogEntrySeasonWithTmdb(source, target, SEASONS).placement).toEqual({
       season: 1,
       rule: "same_year_and_count",
     });
+    // A title naming 「第二季」 is not S1 by year and count alone (#517).
+    expect(
+      placeCatalogEntrySeasonWithTmdb(entry("某剧 第二季", 10, 2020), target, SEASONS).placement,
+    ).toBeNull();
     expect(placeCatalogEntrySeasonWithTmdb(source, target, SEASONS, null, premiere(2))).toEqual({
       placement: {
         season: 2,
