@@ -630,6 +630,43 @@ describe("flags set before #514 on a season that only grew are cleared", () => {
     expect((await alerts(db, parentId)).map((a) => a.status)).toEqual(["open"]);
   });
 
+  test("a later sync flagging another season keeps the open alert's earlier seasons", async () => {
+    const db = await setupDb();
+    const { parentId } = await seed(db, XIAO_YOU_XIN_SHENG, {
+      flagged: { changedSeasons: [2] },
+      mediaSeasons: XIAO_YOU_XIN_SHENG.parent.seasons,
+    });
+    // Illustrative: an S1 segment that a later S1 restructure (10 → 9) flags.
+    const bilibili = await db
+      .selectFrom("associations")
+      .select("id")
+      .where("media_id", "=", parentId)
+      .where("namespace", "=", "bilibili")
+      .executeTakeFirstOrThrow();
+    await db
+      .insertInto("segments")
+      .values({
+        association_id: bilibili.id,
+        season: 1,
+        episode_start: 1,
+        episode_end: 10,
+        target_episode_start: 20,
+        baseline: "tmdb",
+      })
+      .execute();
+    const result = await sync(db, XIAO_YOU_XIN_SHENG, [
+      { season: 1, episodeCount: 9, airYear: 2025 },
+      { season: 2, episodeCount: 7, airYear: 2026 },
+    ]);
+    expect(result.tv.flaggedSegmentCount).toBe(1);
+    const [alert] = await alerts(db, parentId);
+    expect(alert?.details).toMatchObject({ changedSeasons: [1, 2], restructuredSeasons: [1] });
+    // The earlier season's growth-only flags are still cleared; the restructured S1 keeps its.
+    expect((await clearGrownSeasonSegmentFlags(db, { now: NOW })).clearedSegments).toBe(2);
+    expect((await parentFlags(db, parentId)).filter(Boolean)).toHaveLength(1);
+    expect((await alerts(db, parentId)).map((a) => a.status)).toEqual(["open"]);
+  });
+
   test("a growth-only sync does not record growth over an earlier restructure", async () => {
     const db = await setupDb();
     const { parentId } = await seed(db, XIAO_YOU_XIN_SHENG, {

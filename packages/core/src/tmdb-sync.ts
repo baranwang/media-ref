@@ -1189,15 +1189,49 @@ async function syncSingleMediaType(
                 .where("status", "=", "open")
                 .orderBy("created_at", "desc")
                 .executeTakeFirst();
-              const previouslyRestructured = openAlert
-                ? parseJsonArray<unknown>(parseJsonObject(openAlert.details).restructuredSeasons)
-                : [];
-              const restructuredSeasons = Array.from(
-                new Set([
-                  ...previouslyRestructured.filter((s): s is number => Number.isInteger(s)),
-                  ...restructured,
-                ]),
-              ).sort((a, b) => a - b);
+              const openDetails = openAlert ? parseJsonObject(openAlert.details) : {};
+              // `recordOpenReviewAlert` replaces details keys, so every season list is carried
+              // over from the open alert: `clearGrownSeasonSegmentFlags` reads them all (#514).
+              const unionSeasons = (previous: unknown, next: readonly number[]) =>
+                Array.from(
+                  new Set([
+                    ...parseJsonArray<unknown>(previous).filter((s): s is number =>
+                      Number.isInteger(s),
+                    ),
+                    ...next,
+                  ]),
+                ).sort((a, b) => a - b);
+              const restructuredSeasons = unionSeasons(
+                openDetails.restructuredSeasons,
+                restructured,
+              );
+              const allChangedSeasons = unionSeasons(openDetails.changedSeasons, changedSeasons);
+              // Growth since the alert opened: the earliest count known for each season.
+              const grownBySeason = new Map<number, Record<string, unknown>>();
+              for (const raw of parseJsonArray<unknown>(openDetails.grownSeasons)) {
+                if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+                const entry = raw as Record<string, unknown>;
+                if (Number.isInteger(entry.season))
+                  grownBySeason.set(entry.season as number, entry);
+              }
+              for (const g of grown) {
+                const prev = grownBySeason.get(g.season);
+                grownBySeason.set(
+                  g.season,
+                  prev && typeof prev.previousEpisodeCount === "number"
+                    ? {
+                        ...g,
+                        previousEpisodeCount: Math.min(
+                          prev.previousEpisodeCount,
+                          g.previousEpisodeCount,
+                        ),
+                      }
+                    : { ...g },
+                );
+              }
+              const grownSeasons = [...grownBySeason.values()].sort(
+                (a, b) => (a.season as number) - (b.season as number),
+              );
               if (newlyFlagged === 0) {
                 if (openAlert) {
                   await trx
@@ -1218,8 +1252,8 @@ async function syncSingleMediaType(
                   details: {
                     reason: "tmdb_season_structure_changed",
                     tmdbExternalKey: `tmdb:${item.tmdbType}:${item.tmdbId}`,
-                    changedSeasons,
-                    grownSeasons: grown.map((g) => ({ ...g })),
+                    changedSeasons: allChangedSeasons,
+                    grownSeasons,
                     restructuredSeasons,
                     flaggedSegmentCount: newlyFlagged,
                     detectedAt: now.toISOString(),
