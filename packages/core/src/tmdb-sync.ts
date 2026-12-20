@@ -432,6 +432,53 @@ export function detectChangedSeasons(
   return Array.from(changed).sort((a, b) => a - b);
 }
 
+/** A season TMDB only added episodes to at its end: same air year, more episodes than before. */
+export interface GrownSeason {
+  season: number;
+  previousEpisodeCount: number;
+  episodeCount: number;
+}
+
+/**
+ * Splits `detectChangedSeasons` by what the change does to positions already mapped (#514).
+ *
+ * - `grown`: the season kept its air year and only gained episodes. TMDB numbers a season's
+ *   episodes from 1, so an airing season growing from 5 to 7 keeps E1–5 where they were: segments
+ *   within the old count still point at the same episodes.
+ * - `restructured`: every other change (fewer episodes, another air year, a season gone, a season
+ *   whose old count was unknown). Existing episodes may have been renumbered or moved, so every
+ *   segment on it is flagged as before.
+ */
+export function classifySeasonChanges(
+  oldSeasons: readonly SeasonSnapshot[],
+  newSeasons: readonly SeasonSnapshot[],
+): { restructured: number[]; grown: GrownSeason[] } {
+  const nextBySeason = new Map(newSeasons.map((season) => [season.season, season]));
+  const restructured: number[] = [];
+  const grown: GrownSeason[] = [];
+  for (const season of detectChangedSeasons(oldSeasons, newSeasons)) {
+    const prev = oldSeasons.find((s) => s.season === season)!;
+    const next = nextBySeason.get(season);
+    if (
+      next &&
+      (next.airYear ?? null) === (prev.airYear ?? null) &&
+      Number.isInteger(prev.episodeCount) &&
+      prev.episodeCount > 0 &&
+      Number.isInteger(next.episodeCount) &&
+      next.episodeCount > prev.episodeCount
+    ) {
+      grown.push({
+        season,
+        previousEpisodeCount: prev.episodeCount,
+        episodeCount: next.episodeCount,
+      });
+    } else {
+      restructured.push(season);
+    }
+  }
+  return { restructured, grown };
+}
+
 function sameSeasons(a: readonly SeasonSnapshot[], b: readonly SeasonSnapshot[]): boolean {
   return (
     a.length === b.length &&
@@ -1093,6 +1140,7 @@ async function syncSingleMediaType(
 
           if (assocRows.length > 0) {
             const assocIds = assocRows.map((row) => row.id);
+            const { restructured, grown } = classifySeasonChanges(oldSeasons, newSeasons);
             const updatedSegments = await trx
               .updateTable("segments")
               .set({
@@ -1100,26 +1148,85 @@ async function syncSingleMediaType(
                 updated_at: now,
               })
               .where("association_id", "in", assocIds)
-              .where("season", "in", changedSeasons)
               .where("needs_review", "=", false)
+              .where((eb) =>
+                eb.or([
+                  ...(restructured.length > 0 ? [eb("season", "in", restructured)] : []),
+                  // A season that only grew (#514): its TMDB episodes within the old count kept
+                  // their numbers, so only segments reaching past that count, or not in TMDB's
+                  // numbering, are in question.
+                  ...grown.map((g) =>
+                    eb.and([
+                      eb("season", "=", g.season),
+                      eb.not(
+                        eb.and([
+                          eb("baseline", "=", "tmdb"),
+                          eb("episode_start", "<=", g.previousEpisodeCount),
+                          eb.or([
+                            eb("episode_end", "is", null),
+                            eb("episode_end", "<=", g.previousEpisodeCount),
+                          ]),
+                        ]),
+                      ),
+                    ]),
+                  ),
+                ]),
+              )
               .returning("id")
               .execute();
 
             newlyFlagged = updatedSegments.length;
 
-            if (newlyFlagged > 0) {
-              await recordOpenReviewAlert(trx, {
-                alertType: REVIEW_ALERT_TYPES.SEGMENTS_NEEDS_REVIEW,
-                mediaId: currentMedia.id,
-                details: {
-                  reason: "tmdb_season_structure_changed",
-                  tmdbExternalKey: `tmdb:${item.tmdbType}:${item.tmdbId}`,
-                  changedSeasons,
-                  flaggedSegmentCount: newlyFlagged,
-                  detectedAt: now.toISOString(),
-                },
-                dedupeByMediaAndType: true,
-              });
+            // Seasons whose change was more than growth stay recorded while the alert is open,
+            // even when every segment on them was flagged already, so `clearGrownSeasonSegmentFlags`
+            // never takes a later growth for the whole story.
+            if (newlyFlagged > 0 || restructured.length > 0) {
+              const openAlert = await trx
+                .selectFrom("review_alerts")
+                .select(["id", "details"])
+                .where("media_id", "=", currentMedia.id)
+                .where("alert_type", "=", REVIEW_ALERT_TYPES.SEGMENTS_NEEDS_REVIEW)
+                .where("status", "=", "open")
+                .orderBy("created_at", "desc")
+                .executeTakeFirst();
+              const previouslyRestructured = openAlert
+                ? parseJsonArray<unknown>(parseJsonObject(openAlert.details).restructuredSeasons)
+                : [];
+              const restructuredSeasons = Array.from(
+                new Set([
+                  ...previouslyRestructured.filter((s): s is number => Number.isInteger(s)),
+                  ...restructured,
+                ]),
+              ).sort((a, b) => a - b);
+              if (newlyFlagged === 0) {
+                if (openAlert) {
+                  await trx
+                    .updateTable("review_alerts")
+                    .set({
+                      details: JSON.stringify({
+                        ...parseJsonObject(openAlert.details),
+                        restructuredSeasons,
+                      }),
+                    })
+                    .where("id", "=", openAlert.id)
+                    .execute();
+                }
+              } else {
+                await recordOpenReviewAlert(trx, {
+                  alertType: REVIEW_ALERT_TYPES.SEGMENTS_NEEDS_REVIEW,
+                  mediaId: currentMedia.id,
+                  details: {
+                    reason: "tmdb_season_structure_changed",
+                    tmdbExternalKey: `tmdb:${item.tmdbType}:${item.tmdbId}`,
+                    changedSeasons,
+                    grownSeasons: grown.map((g) => ({ ...g })),
+                    restructuredSeasons,
+                    flaggedSegmentCount: newlyFlagged,
+                    detectedAt: now.toISOString(),
+                  },
+                  dedupeByMediaAndType: true,
+                });
+              }
             }
           }
         }

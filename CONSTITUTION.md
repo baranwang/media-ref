@@ -30,6 +30,6 @@
 - **锁没有期限**：关联和外部编号由审核员上锁、解锁；挑战锁定关联的变更单可以自动驳回，但锁和挑战告警没有自动收尾（`packages/core/src/conflict-resolution.ts`、`packages/core/src/media-service.ts`、`packages/core/src/evidence-job.ts`）。
 - **锁定关联已下架**：平台明确找不到合集时，失效复查只记告警，关联仍是 `confirmed`（`packages/core/src/invalidation.ts` 的 `handleConfirmedNotFoundInTx`）。
 - **TMDB 编号失效**：同步遇到 404 就记告警、跳过该媒体的本次刷新，没有自动查找替代编号（`packages/core/src/tmdb-sync.ts` 的 `tmdb_missing_or_merged` 分支）。
-- **段的坐标待核对**：TMDB 季结构变化、合并媒体或切换基准都可能标记受影响的段，没有任务自动重算这些坐标，只能由审核员 RPC `MoveAssociationSegments` 改季（可同时改集数区间）并写修订记录（`packages/core/src/tmdb-sync.ts` 的 `segments_needs_review` 告警）。
+- **段的坐标待核对**：TMDB 季结构变化、合并媒体或切换基准都可能标记受影响的段。播出中的季只在末尾加集（同一年份、集数变多）时，旧集数以内的 TMDB 段不再标记；此前因此被标记、且与当前修订一致、取证时的集数也能证明只是加集的段，由定时任务自动清除标记并在告警里留下记录，段都清完后关闭告警（#514，`packages/core/src/grown-season-segment-flags.ts`）。其余标记没有任务自动重算坐标，只能由审核员 RPC `MoveAssociationSegments` 改季（可同时改集数区间）并写修订记录（`packages/core/src/tmdb-sync.ts` 的 `segments_needs_review` 告警）。
 - **种子取证失败**：种子保留为 `seed_unconfirmed` 并标记 `needs_review`，后续排队会跳过它（`packages/core/src/seeds.ts` 的 `markSeedEvidenceFailedInTx`、`enqueueSeedEvidenceChecksForMedia`）。
 - **关联内容不符后的复查**：告警本身不会安排下次复查；没有新的失效上报，即使合集已经恢复，按集查询也可能一直降级（`packages/core/src/invalidation.ts`、`packages/client/src/resolve.ts`）。
