@@ -43,7 +43,7 @@ import {
   requestedCatalogEntrySeason,
   retainedTargetVariantSegments,
   joinsSeasonsOfOneCollection,
-  placementCollectionJoin,
+  collectionJoinOnHeldSeries,
   joinedCollectionSegments,
   resolveCanonicalMediaIdInTx,
   verifyAutoMergeEligibilityInTx,
@@ -1023,6 +1023,9 @@ async function syncSingleMediaType(
               claimedByOther.media_id,
             );
             if (canonicalOtherId && canonicalOtherId !== currentMedia.id) {
+              // No TMDB season structure is passed: this transaction rewrote the season list and only
+              // later flags the segments a change puts in doubt, so a Douban/Bangumi-baseline media's
+              // segments prove no season here. Such a conflict is recorded, and its retry merges it.
               const eligibility = await verifyAutoMergeEligibilityInTx(trx, {
                 mediaIdA: currentMedia.id,
                 mediaIdB: canonicalOtherId,
@@ -1047,6 +1050,8 @@ async function syncSingleMediaType(
                         }
                       : {}),
                     displacedSeedAssociationIds: eligibility.displacedSeedAssociationIds,
+                    // Else the source's positions in a shared collection would be dropped (#524).
+                    joinedSeasonCollections: eligibility.joinedCollections,
                     now,
                   });
                 } catch (error) {
@@ -2808,7 +2813,7 @@ export async function mergeMediaInTx(
   // A single-season Douban/Bangumi media's own season 1 is one season of the target (#201, #211).
   const seasonRows = await trx
     .selectFrom("media")
-    .select(["id", "seasons"])
+    .select(["id", "original_title", "seasons"])
     .where("id", "in", [source.id, canonicalTarget.id])
     .execute();
   const seasonsOf = (id: string) =>
@@ -3136,7 +3141,29 @@ export async function mergeMediaInTx(
   const joinedKeys = new Set(
     (input.joinedSeasonCollections ?? []).map((c) => `${c.namespace}:${c.nativeId}`),
   );
-  const collectionJoin = placementCollectionJoin(placement);
+  const collectionJoin =
+    joinedKeys.size === 0
+      ? null
+      : collectionJoinOnHeldSeries(
+          placement,
+          {
+            baseline: canonicalTarget.baseline,
+            title: canonicalTarget.title,
+            originalTitle:
+              seasonRows.find((row) => row.id === canonicalTarget.id)?.original_title ?? null,
+            ownSeasons: targetSeasons,
+            seasons: adoptedSeasons ?? targetSeasons,
+            entryPlacement: targetPlacement,
+            externalIds: await trx
+              .selectFrom("associations")
+              .select(["namespace", "native_id as nativeId", "status"])
+              .where("media_id", "=", canonicalTarget.id)
+              .where("is_external_id", "=", true)
+              .where("namespace", "=", "tmdb")
+              .execute(),
+          },
+          input.targetTmdbSeasons,
+        );
   for (const key of joinedKeys) {
     const incoming = sourceAssociations.find((a) => `${a.namespace}:${a.native_id}` === key);
     const existing = targetAssocByKey.get(key);

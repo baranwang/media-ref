@@ -23,7 +23,9 @@ import { sql } from "kysely";
 /**
  * The version of the orphan-season merge, season placement and merge-conflict rules catalog
  * exploration applies. Raise it in any PR that changes those rules (AGENTS.md), so catalog demands
- * that fell into `not_found` under the older rules are explored once more.
+ * that fell into `not_found` under the older rules are explored once more. External-ID conflict
+ * alerts use it too (`CONFLICT_RULE_VERSION`), so a conflict the new rules still block is recorded
+ * again.
  * - 1: the rules as of #478, #484 and #485 (orphan seasons attached to confirmed TMDB parents, near
  *   titles with season numbers, rivals lacking the named season); the backlog before #493.
  * - 2: a season its title names at exactly its count, dated a year off on TMDB, placed on a
@@ -41,8 +43,11 @@ import { sql } from "kysely";
  *   its year and count alone (`same_year_and_count`, `airing_same_year`), and one both its title
  *   and original title name, a year off at its count, is placed there though another season shares
  *   its year (`named_season_adjacent_year`, #517).
+ * - 6: seasons sharing one platform collection also merge side by side on a parent in the Douban or
+ *   Bangumi baseline whose seasons are proven to be those of the TMDB series it holds, not blocked
+ *   as `disjoint_collection_positions` (`collectionJoinOnHeldSeries`, #524).
  */
-export const CATALOG_MERGE_RULES_VERSION = 5;
+export const CATALOG_MERGE_RULES_VERSION = 6;
 
 /** Demands moved per sweep. The scheduler's daily budget still bounds how many run. */
 export const CATALOG_MERGE_RULES_REQUEUE_BATCH_SIZE = 100;

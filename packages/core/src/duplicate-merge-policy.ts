@@ -2489,21 +2489,78 @@ export function placementCollectionJoin(
     : "seasons";
 }
 
+/** A merge's target as `collectionJoinOnHeldSeries` reads it. */
+export interface CollectionJoinTarget {
+  baseline: BaselineSource | null;
+  title: string;
+  originalTitle: string | null;
+  /** The seasons it lists itself, before the merge. */
+  ownSeasons: readonly SeasonSnapshot[];
+  /** The seasons the merge leaves it with: its own, or TMDB's when the placement adopts them. */
+  seasons: readonly SeasonSnapshot[];
+  /** The TMDB season its own entry moves to first (#272); null when its segments stay. */
+  entryPlacement: CatalogEntrySeasonPlacement | null;
+  externalIds: readonly { namespace: string; nativeId: string; status: AssociationStatusRow }[];
+}
+
 /**
  * How a merge's placement lets one platform collection hold the source beside the target
  * (`placementCollectionJoin`, #499, #510): only when the target's seasons are those of a TMDB series
- * it holds confirmed (its baseline is TMDB). Null otherwise.
+ * it holds confirmed. Null otherwise. Either its baseline is TMDB, or its baseline is Douban or
+ * Bangumi and its seasons are proven to be TMDB's (`listsHeldTmdbSeasons`, #524).
  */
 export function collectionJoinOnHeldSeries(
   placement: CatalogEntrySeasonPlacement | null,
-  target: Pick<MergeCandidateMediaSnapshot, "baseline" | "externalIds">,
+  target: CollectionJoinTarget,
+  tmdb: TmdbSeasonStructure | null | undefined,
 ): CollectionJoin | null {
   const join = placementCollectionJoin(placement);
-  return join !== null &&
-    target.baseline === "tmdb" &&
-    target.externalIds.some((e) => e.namespace === "tmdb" && e.status === "confirmed")
-    ? join
-    : null;
+  if (join === null) return null;
+  const proven =
+    target.baseline === "tmdb"
+      ? target.externalIds.some((e) => e.namespace === "tmdb" && e.status === "confirmed")
+      : listsHeldTmdbSeasons(target, heldTmdbSeasons(target.externalIds, tmdb));
+  return proven ? join : null;
+}
+
+/**
+ * Whether a Douban/Bangumi-baseline target numbers its seasons as the TMDB series it holds does
+ * (#524). Media built from a Douban entry keeps that baseline once it takes its TMDB ID, unless
+ * the entry is a later season and moves there (#386): TMDB sync and merges rewrite its season list,
+ * never its baseline. 「魔道祖师 第一季」 (tv:80732) lists only its own S1 (2018, 15), TMDB's S1, and
+ * after 「第二季」 merges in, all of TMDB's seasons, still in the Douban baseline.
+ *
+ * `tmdbSeasons` are that series' as just fetched, null when the target doesn't hold it confirmed.
+ * Every regular season the merge leaves the target with must be one of them, of the same episode
+ * count and air year. Its segments then sit on TMDB's seasons too: a sync that changes a
+ * season's count or year flags the segments on it, which `joinsSeasonsOfOneCollection` refuses.
+ *
+ * A target that is still one entry calls itself season 1 whatever season it is, so that season's
+ * count and year must be known and its title must not contradict that (an entry named 「第二季」 that
+ * TMDB's S1 happens to match), and a title naming no season must leave no other TMDB season of the
+ * same year and count it could be. When its entry moves to a later season first (#272), that season
+ * must have exactly its year and count.
+ */
+function listsHeldTmdbSeasons(
+  target: CollectionJoinTarget,
+  tmdbSeasons: readonly SeasonSnapshot[] | null,
+): boolean {
+  if (!tmdbSeasons || (target.baseline !== "douban" && target.baseline !== "bangumi")) return false;
+  const regular = target.seasons.filter((s) => s.season > 0);
+  if (regular.length === 0 || !tmdbSeasonsExtend(regular, tmdbSeasons)) return false;
+  const { entryPlacement } = target;
+  if (entryPlacement) return entryPlacement.rule === "same_year_and_count";
+  if (!isOneCatalogEntry({ baseline: target.baseline, seasons: target.ownSeasons })) return true;
+  const own = target.ownSeasons.find((s) => s.season === 1)!;
+  if (own.episodeCount <= 0 || own.airYear == null) return false;
+  const named = [target.title, target.originalTitle].flatMap((title) => {
+    const n = titleSeasonNumber(title) ?? titleSeasonSuffix(title)?.season ?? null;
+    return n === null ? [] : [n];
+  });
+  if (named.length > 0) return named.every((n) => n === 1);
+  return !tmdbSeasons.some(
+    (s) => s.season > 1 && s.airYear === own.airYear && s.episodeCount === own.episodeCount,
+  );
 }
 
 function collectExpandedNormalizedTitles(
@@ -2934,8 +2991,8 @@ export async function verifyAutoMergeEligibilityInTx(
   // Why the source's own entry placed on no season, when a rule says so: the catalog conflict
   // that follows reports it.
   let unplaced: { reason: string; details: Record<string, unknown> } | null = null;
-  // The TMDB season the target's own entry moves to first, when it is a later season (#272).
-  let targetEntrySeason: number | null = null;
+  // Where the target's own entry moves first, on TMDB, when it is a later season (#272).
+  let targetEntryPlacement: CatalogEntrySeasonPlacement | null = null;
   // The season names of the TMDB series the target holds, confirmed (#347).
   const tmdbNames = heldTmdbSeasonNames(target.externalIds, input.targetTmdbSeasons);
   // The pair matched by an IMDb/TVDB ID the target holds (#511): mergeMediaInTx places alike.
@@ -2987,7 +3044,7 @@ export async function verifyAutoMergeEligibilityInTx(
     // The merge gives the target TMDB's seasons too: check against them (#262), with the target's
     // own entry already moved onto the TMDB season it is (#272).
     const { targetPlacement } = placed;
-    targetEntrySeason = targetPlacement?.season ?? null;
+    targetEntryPlacement = targetPlacement;
     if (placed.seasons)
       target = {
         ...target,
@@ -3190,7 +3247,11 @@ export async function verifyAutoMergeEligibilityInTx(
   const targetAssocByKey = new Map(
     target.associations.map((a) => [`${a.namespace}:${a.nativeId}`, a]),
   );
-  const collectionJoin = collectionJoinOnHeldSeries(placement, target);
+  const collectionJoin = collectionJoinOnHeldSeries(
+    placement,
+    { ...target, ownSeasons: picked.target.seasons, entryPlacement: targetEntryPlacement },
+    input.targetTmdbSeasons,
+  );
   for (const incoming of source.associations) {
     const existing = targetAssocByKey.get(`${incoming.namespace}:${incoming.nativeId}`);
     if (!existing) continue;
@@ -3382,14 +3443,17 @@ export async function verifyAutoMergeEligibilityInTx(
   // 「晚酌的流派5：夏篇」 is 「晚酌的流派」 on TMDB's S6 「第 5 季 夏篇」 (#435).
   const extraTitlesTarget = [
     ...(input.extraTitlesByMediaId?.get(target.id) ?? []),
-    ...titlesWithoutPlacedSeasonNumber([target.title, target.originalTitle], targetEntrySeason),
+    ...titlesWithoutPlacedSeasonNumber(
+      [target.title, target.originalTitle],
+      targetEntryPlacement?.season ?? null,
+    ),
     // 「创造营2019」 and 「忙忙碌碌寻宝藏2」 hold their whole series (#472, #475).
     ...(placement
       ? titlesWithoutHeldSeasonMarker([target.title, target.originalTitle], heldSeasons)
       : []),
     ...titlesWithoutPlacedSeasonName(
       [target.title, target.originalTitle],
-      targetEntrySeason,
+      targetEntryPlacement?.season ?? null,
       tmdbNames,
     ),
   ];
