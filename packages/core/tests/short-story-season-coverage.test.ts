@@ -324,78 +324,13 @@ describe("season coverage of catalog titles split into 上 and 下 (#522)", () =
   });
 });
 
-// Tom and Jerry Tales (tv:676) S1: 39 shorts of 7 minutes, three a broadcast; iQIYI lists the 13
-// broadcasts in another order, E37–E39's 8th. Five of its entries (1, 5, 9, 11 and 12) run only 12
-// to 15 minutes: two shorts, not three.
-describe("season coverage of three-short broadcasts in another order (#523)", () => {
-  const key = "iqiyi:1508573147442401";
-  /** iQIYI's list had every entry run its three shorts. */
-  const whole = (e: FeatureEpisode[]) => e.map((ep) => ({ ...ep, durationSeconds: 1290 }));
-  const check = (
-    edit: (entries: FeatureEpisode[]) => FeatureEpisode[] = (e) => e,
-    options: Parameters<typeof coverage>[2] & { title?: string } = {},
-  ) =>
-    coverage(
-      "tomAndJerryTales",
-      collection(key, (e) => edit(whole(e)), options.title),
-      options,
-    );
-
-  test("thirteen whole broadcasts reach the finale in any order", () => {
-    expect(collection(key).featureEpisodes[7]).toMatchObject({ title: "第8集 你爱食人鱼" });
-    expect(check()).toBeNull();
-    expect(check(undefined, { baseline: "douban" })).toBeNull();
-    expect(check((e) => e.toReversed())).toBeNull();
-  });
-
-  test("the list as iQIYI has it, five broadcasts a short each short, does not", () => {
-    const info = collection(key);
-    expect(
-      info.featureEpisodes.filter((ep) => ep.durationSeconds! < 900).map((ep) => ep.index),
-    ).toEqual([1, 5, 9, 11, 12]);
-    expect(coverage("tomAndJerryTales", info)).toBe(UNVERIFIED);
-    // One short missing is enough, in a named entry or an unnamed one.
-    for (const position of [1, 9])
-      expect(check((e) => at(e, position, { durationSeconds: 870 }))).toBe(UNVERIFIED);
-  });
-
-  test("twelve entries do not", () => {
-    expect(check((e) => without(e, 8))).toBe(UNVERIFIED);
-    expect(check((e) => without(e, 13))).toBe(UNVERIFIED);
-    // Nor thirteen where one is a trailer.
-    expect(check((e) => at(e, 9, { title: "第二季预告" }))).toBe(UNVERIFIED);
-  });
-
-  test("a closing broadcast no entry names does not", () => {
-    expect(check((e) => at(e, 8, { title: "第8集 食人的鱼儿" }))).toBe(UNVERIFIED);
-  });
-
-  test("names that clash, repeat or open no broadcast do not", () => {
-    // Entry 9 named as entry 8, as E38 beside E37, or as E2.
-    for (const title of ["第9集 你爱食人鱼", "第9集 鬼屋惊魂", "第9集 喂食时间"])
-      expect(check((e) => at(e, 9, { title }))).toBe(UNVERIFIED);
-    // Two entries of the same unmatched name.
-    expect(check((e) => at(e, 9, { title: "第9集 星际怪猫" }))).toBe(UNVERIFIED);
-  });
-
-  test("fewer than half of the entries named by the catalog do not", () => {
-    const renamed = (e: FeatureEpisode[]) =>
-      e.map((ep) =>
-        [2, 3, 4].includes(ep.index) ? { ...ep, title: `别的故事之${ep.index}` } : ep,
-      );
-    expect(check(renamed)).toBe(UNVERIFIED);
-  });
-
-  test("another season's title, or none, does not", () => {
-    expect(check(undefined, { title: "猫和老鼠传奇 第2季" })).toBe(UNVERIFIED);
-    expect(check(undefined, { title: "猫和老鼠传奇" })).toBe(UNVERIFIED);
-  });
-
-  test("a season just finished, or one the catalog dates otherwise than by threes, does not", () => {
-    expect(check(undefined, { checkedAt: "2007-12-01T00:00:00Z" })).toBe(UNVERIFIED);
-    const episodes = catalogEpisodes("tomAndJerryTales");
-    expect(check(undefined, { episodes: at(episodes, 20, { airDate: "2007-02-04" }) })).toBe(
-      UNVERIFIED,
-    );
-  });
+// Tom and Jerry Tales (tv:676) S1: 39 shorts of 7 minutes, three a broadcast; iQIYI lists 13
+// entries in another order, E37 in its 8th. Five of them (1, 5, 9, 11 and 12) run only 12 to 15
+// minutes, two shorts and not three, so the season is not whole there (#523).
+test("a list of three-short broadcasts, five of them a short each short, is no whole season", () => {
+  const info = collection("iqiyi:1508573147442401");
+  expect(
+    info.featureEpisodes.filter((ep) => ep.durationSeconds! < 900).map((ep) => ep.index),
+  ).toEqual([1, 5, 9, 11, 12]);
+  expect(coverage("tomAndJerryTales", info)).toBe(UNVERIFIED);
 });

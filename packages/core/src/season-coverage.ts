@@ -561,9 +561,6 @@ function closingRunsRemainingStories(
  * first (or, on the last, before its own): a platform naming its stories only in another script,
  * as Youku's Chinese 加菲猫 against an English-only catalog, could not be checked, so it still proves
  * nothing (#449).
- *
- * A platform listing the same broadcasts in another order (#523) is read by `reorderedBroadcasts`,
- * under `countsSuffice` too, and only where the entries are the collection's `wholeList`.
  */
 function storiesPerEntryFinale(
   regular: readonly SeasonEpisode[],
@@ -572,7 +569,6 @@ function storiesPerEntryFinale(
   positions: (name: string) => readonly number[],
   catalogNames: readonly (string | null)[],
   countsSuffice: boolean,
-  wholeList: boolean,
 ): boolean {
   const n = entries.length;
   const count = regular.length;
@@ -601,8 +597,6 @@ function storiesPerEntryFinale(
     );
   };
   if (!ordered.every(runsOwnStories)) return false;
-  if (countsSuffice && wholeList && reorderedBroadcasts(regular, ordered, storyNames, positions, k))
-    return true;
   let alignedEarlier = 0;
   let closingNamed = false;
   for (const [i, ep] of ordered.entries()) {
@@ -629,47 +623,6 @@ function storiesPerEntryFinale(
     named.length * 2 > count &&
     !storiesUnnamedForPlatform(named, ordered.map(storyNames))
   );
-}
-
-/**
- * Whether the entries are the season's broadcasts of exactly k stories each, in whatever order the
- * platform lists them (#523): 猫和老鼠传奇 S1's closing shorts, E37–E39, open iQIYI's 8th entry of 13.
- * With no order to place an entry by, its name must: every label naming a catalog story names the
- * first one of a broadcast, each broadcast is named by one entry at most, more than half of the
- * entries name theirs, and one of them the closing broadcast. The catalog must date each
- * broadcast's k stories the same day, so the count splits the season where it was aired, and every
- * entry must run any broadcast's stories to within less than half the shortest of them: an entry
- * whose broadcast is unnamed could be any, and one a story short leaves an episode out.
- */
-function reorderedBroadcasts(
-  regular: readonly SeasonEpisode[],
-  entries: readonly FeatureEpisode[],
-  storyNames: (entry: FeatureEpisode) => readonly string[],
-  positions: (name: string) => readonly number[],
-  k: number,
-): boolean {
-  const n = entries.length;
-  if (regular.length !== k * n) return false;
-  for (let first = 0; first < regular.length; first += k) {
-    const group = regular.slice(first, first + k);
-    const day = group[0]!.airDate?.slice(0, 10);
-    if (!day || group.some((ep) => ep.airDate?.slice(0, 10) !== day)) return false;
-    const minutes = group.map((ep) => ep.runtimeMinutes ?? 0);
-    const total = minutes.reduce((sum, m) => sum + m, 0);
-    const fits = (ep: FeatureEpisode) =>
-      Math.abs((ep.durationSeconds ?? 0) / 60 - total) < Math.min(...minutes) / 2;
-    if (!entries.every(fits)) return false;
-  }
-  if (!namedApart(entries, storyNames)) return false;
-  const named = new Set<number>();
-  for (const entry of entries) {
-    const at = new Set(storyNames(entry).flatMap(positions));
-    if (at.size === 0) continue;
-    const [first] = at;
-    if (at.size > 1 || first! % k !== 0 || named.has(first!)) return false;
-    named.add(first!);
-  }
-  return named.size * 2 > n && named.has(regular.length - k);
 }
 
 /** Whether no two entries bear the same story name: a repeated one fills another's place. */
@@ -1590,7 +1543,6 @@ function matchesSeasonEpisodes(
       catalogStories,
       // Counts alone place stories only in a season long finished, on a collection titled with it.
       finishedLongAgo(finale, catalog) && titleSeasonNumber(info.title) === scope.season,
-      wholeListing(info) !== null,
     );
   // One story per entry (or per pair of halves) the catalog names in another script: whole-season
   // claims only, by counts and lengths (#412); or halves named as the catalog's episodes (#522), or
