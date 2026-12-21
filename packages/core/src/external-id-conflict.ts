@@ -2,6 +2,7 @@ import { isExternalIdNamespace, type ExternalIdNamespace, type MediaType } from 
 import type { Database, Db, JsonObject } from "@media-ref/db";
 import { sql, type Transaction } from "kysely";
 import { parseCatalogTargetKey } from "./catalog-gateway.ts";
+import { CATALOG_MERGE_RULES_VERSION } from "./catalog-merge-rules-requeue.ts";
 import type { CatalogEntryRange } from "./duplicate-merge-policy.ts";
 import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
 import { isUuid } from "./media-service.ts";
@@ -10,7 +11,18 @@ import { REVIEW_ALERT_TYPES } from "./tmdb-sync.ts";
 
 export const IDENTITY_NAMESPACES = ["imdb", "tvdb", "trakt"] as const;
 export type TmdbIdentityId = (typeof IDENTITY_NAMESPACES)[number];
-export const CONFLICT_RULE_VERSION = 2;
+/**
+ * The version of the rules a conflict alert was last checked under. It is the merge rules' version
+ * (AGENTS.md), so raising `CATALOG_MERGE_RULES_VERSION` raises both: `saveConflict` skips a conflict
+ * whose resolved alert has the same evidence, block reason and version, so left behind (as at 2
+ * through #499–#517) it hid conflicts the new rules still block (#524).
+ *
+ * Raising it reopens nothing. A resolved alert stays resolved; a new one is written only when
+ * exploration meets the conflict again, which the requeue does once per version for each demand,
+ * and at most once per version, evidence and block reason. An open alert that has used its attempts
+ * gets one more round of them (`collectOpenAlerts`).
+ */
+export const CONFLICT_RULE_VERSION = CATALOG_MERGE_RULES_VERSION;
 
 export function comparableExternalId(
   namespace: ExternalIdNamespace,
