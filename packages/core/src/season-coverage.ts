@@ -561,6 +561,9 @@ function closingRunsRemainingStories(
  * first (or, on the last, before its own): a platform naming its stories only in another script,
  * as Youku's Chinese 加菲猫 against an English-only catalog, could not be checked, so it still proves
  * nothing (#449).
+ *
+ * A platform listing the same broadcasts in another order (#523) is read by `reorderedBroadcasts`,
+ * under `countsSuffice` too, and only where the entries are the collection's `wholeList`.
  */
 function storiesPerEntryFinale(
   regular: readonly SeasonEpisode[],
@@ -569,6 +572,7 @@ function storiesPerEntryFinale(
   positions: (name: string) => readonly number[],
   catalogNames: readonly (string | null)[],
   countsSuffice: boolean,
+  wholeList: boolean,
 ): boolean {
   const n = entries.length;
   const count = regular.length;
@@ -597,6 +601,8 @@ function storiesPerEntryFinale(
     );
   };
   if (!ordered.every(runsOwnStories)) return false;
+  if (countsSuffice && wholeList && reorderedBroadcasts(regular, ordered, storyNames, positions, k))
+    return true;
   let alignedEarlier = 0;
   let closingNamed = false;
   for (const [i, ep] of ordered.entries()) {
@@ -625,6 +631,56 @@ function storiesPerEntryFinale(
   );
 }
 
+/**
+ * Whether the entries are the season's broadcasts of exactly k stories each, in whatever order the
+ * platform lists them (#523): 猫和老鼠传奇 S1's closing shorts, E37–E39, open iQIYI's 8th entry of 13.
+ * With no order to place an entry by, its name must: every label naming a catalog story names the
+ * first one of a broadcast, each broadcast is named by one entry at most, more than half of the
+ * entries name theirs, and one of them the closing broadcast. The catalog must date each
+ * broadcast's k stories the same day, so the count splits the season where it was aired, and every
+ * entry must run any broadcast's stories to within less than half the shortest of them: an entry
+ * whose broadcast is unnamed could be any, and one a story short leaves an episode out.
+ */
+function reorderedBroadcasts(
+  regular: readonly SeasonEpisode[],
+  entries: readonly FeatureEpisode[],
+  storyNames: (entry: FeatureEpisode) => readonly string[],
+  positions: (name: string) => readonly number[],
+  k: number,
+): boolean {
+  const n = entries.length;
+  if (regular.length !== k * n) return false;
+  for (let first = 0; first < regular.length; first += k) {
+    const group = regular.slice(first, first + k);
+    const day = group[0]!.airDate?.slice(0, 10);
+    if (!day || group.some((ep) => ep.airDate?.slice(0, 10) !== day)) return false;
+    const minutes = group.map((ep) => ep.runtimeMinutes ?? 0);
+    const total = minutes.reduce((sum, m) => sum + m, 0);
+    const fits = (ep: FeatureEpisode) =>
+      Math.abs((ep.durationSeconds ?? 0) / 60 - total) < Math.min(...minutes) / 2;
+    if (!entries.every(fits)) return false;
+  }
+  if (!namedApart(entries, storyNames)) return false;
+  const named = new Set<number>();
+  for (const entry of entries) {
+    const at = new Set(storyNames(entry).flatMap(positions));
+    if (at.size === 0) continue;
+    const [first] = at;
+    if (at.size > 1 || first! % k !== 0 || named.has(first!)) return false;
+    named.add(first!);
+  }
+  return named.size * 2 > n && named.has(regular.length - k);
+}
+
+/** Whether no two entries bear the same story name: a repeated one fills another's place. */
+function namedApart(
+  entries: readonly FeatureEpisode[],
+  storyNames: (entry: FeatureEpisode) => readonly string[],
+): boolean {
+  const names = entries.flatMap((entry) => [...new Set(storyNames(entry))]);
+  return new Set(names).size === names.length;
+}
+
 /** A season whose last dated broadcast is this old has finished: nothing more is coming. */
 const FINISHED_SEASON_DAYS = 365;
 
@@ -648,6 +704,9 @@ const MIN_HALF_RUNTIME_SHARE = 0.25;
 /** How many entries past the catalog's count a collection counted alone may hold (#412). */
 const countedExtraEntries = (count: number) => Math.max(2, Math.floor(count / 4));
 
+/** The story a half's stem names, without the 第N集 numbering the halves. */
+const halfStory = (stem: string) => stem.replace(/^.*\d+[集期话話回]/u, "");
+
 /**
  * The broadcasts of a collection that splits every episode into halves, each 上 followed by its
  * 下 (iQIYI's 「托马斯和他的朋友们 第21季 第11集 混淆的车厢 上」, 「… 第12集 混淆的车厢 下」; #412), as
@@ -659,13 +718,12 @@ function halfPairs(
 ): (readonly [FeatureEpisode, FeatureEpisode])[] | null {
   if (entries.length === 0 || entries.length % 2 !== 0) return null;
   const pairs: (readonly [FeatureEpisode, FeatureEpisode])[] = [];
-  const story = (stem: string) => stem.replace(/^.*\d+[集期话話回]/u, "");
   for (let i = 0; i < entries.length; i += 2) {
     const first = episodeHalf(entries[i]!);
     const second = episodeHalf(entries[i + 1]!);
     if (first?.half !== "上" || second?.half !== "下") return null;
-    const name = story(first.stem);
-    if (!name || name !== story(second.stem)) return null;
+    const name = halfStory(first.stem);
+    if (!name || name !== halfStory(second.stem)) return null;
     pairs.push([entries[i]!, entries[i + 1]!]);
   }
   return pairs;
@@ -720,6 +778,190 @@ function countedFinale(
       pairs.length,
       pairs.filter(([a, b]) => oneEpisode(a.durationSeconds! + b.durationSeconds!)).length,
     )
+  );
+}
+
+/** A label of a trailer or a clip rather than an episode, whatever its length. */
+const TRAILER_OR_CLIP_PATTERN = /预告|花絮|片段|集锦|幕后|\b(?:trailer|teaser|preview)\b/iu;
+
+/**
+ * The collection's entries in order when they are all of its list and all episodes: numbered 1..n
+ * without a gap, none an extra, a trailer or a clip; null otherwise.
+ */
+function wholeListing(info: CollectionInfo): FeatureEpisode[] | null {
+  const ordered = info.featureEpisodes.toSorted((a, b) => a.index - b.index);
+  return ordered.length > 0 &&
+    ordered.every(
+      (ep, i) =>
+        ep.index === i + 1 &&
+        !isVarietyExtraEpisode(ep) &&
+        ![ep.title, ep.longTitle].some((label) => label && TRAILER_OR_CLIP_PATTERN.test(label)),
+    )
+    ? ordered
+    : null;
+}
+
+/** Whether an entry labelled 上 is not followed by its 下, or one labelled 下 has no 上 before it. */
+function hasLoneHalf(entries: readonly FeatureEpisode[]): boolean {
+  const halves = entries.map(episodeHalf);
+  const paired = (first: (typeof halves)[number] | undefined, second: typeof first) =>
+    first?.half === "上" &&
+    second?.half === "下" &&
+    halfStory(first.stem) === halfStory(second.stem);
+  return halves.some(
+    (half, i) =>
+      (half?.half === "上" && !paired(half, halves[i + 1])) ||
+      (half?.half === "下" && !paired(halves[i - 1], half)),
+  );
+}
+
+/** A name's letters and digits alone, to tell whether two are written the same. */
+const bareName = (name: string) =>
+  name
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[\p{P}\p{S}\s]+/gu, "");
+
+/**
+ * Whether a collection titled with this season splits every catalog episode into an 上 and a 下 of
+ * the same name (#522): TMDB names 万物机甲英雄 S1's 13 episodes in Chinese, Youku lists 26 entries,
+ * 「失控的机器人（上）」 to 「传奇苏摩来（下）」. Titles decide: the pairs must be the whole list, one for
+ * each catalog episode in order, named exactly as it, no two episodes named alike; and lengths
+ * must hold, each half no clip and the two together about the episode's runtime. A finale with its
+ * 上 alone, a missing or renamed pair, or a half of unknown length is no proof.
+ */
+function splitTitlesFinale(
+  regular: readonly SeasonEpisode[],
+  info: CollectionInfo,
+  season: number,
+): boolean {
+  if (
+    regular.length < 2 ||
+    isVarietyExtraCollection(info.title) ||
+    titleSeasonNumber(info.title) !== season
+  )
+    return false;
+  const pairs = halfPairs(wholeListing(info) ?? []);
+  if (pairs?.length !== regular.length) return false;
+  const names = regular.map((ep) => bareName(withoutCollectionTitle(ep.title ?? "", info.title)));
+  if (new Set(names).size !== names.length || names.some((name) => !/\p{L}/u.test(name)))
+    return false;
+  return pairs.every((pair, i) => {
+    const runtime = regular[i]!.runtimeMinutes;
+    if (!runtime || bareName(halfStory(episodeHalf(pair[0])!.stem)) !== names[i]) return false;
+    const shares = pair.map((ep) => (ep.durationSeconds ?? 0) / 60 / runtime);
+    const whole = shares[0]! + shares[1]!;
+    return (
+      shares.every((share) => share >= MIN_HALF_RUNTIME_SHARE) &&
+      whole >= ONE_EPISODE_RUNTIME_RATIO[0] &&
+      whole <= ONE_EPISODE_RUNTIME_RATIO[1]
+    );
+  });
+}
+
+/** The longest special counted as several stories (#521): PJ Masks S5's 47 minutes are four of 12. */
+const MAX_SPECIAL_STORIES = 4;
+
+/** The largest share of a season's episodes that may be such specials for counts to place the rest. */
+const MAX_SPECIAL_SHARE = 0.1;
+
+/** How far the collection's summed runtime may stray from the season's for counts to stand in. */
+const WHOLE_SEASON_RUNTIME_SHARE = 0.1;
+
+/** A label that is only the entry's number: Tencent's 「01」, 「第01话」. */
+const ENTRY_NUMBER_PATTERN = /^(?:第\s*)?(\d{1,4})\s*[集话話回]?$/u;
+
+/**
+ * Whether a collection holds every story of a season whose catalog counts a few specials, several
+ * stories long, as one episode each (#521). TMDB lists PJ Masks S5 as 48 stories of 12 minutes and
+ * one of 47, platforms the 52 stories; Shimmer and Shine S2 as 36 of 11 minutes and two of 22,
+ * platforms the 20 broadcasts of two stories. Each special counts as the whole number of stories
+ * it runs, and the entries must hold exactly the season's total, all one story each or all two (a
+ * special then filling entries of its own). Counts and lengths alone decide, so everything about
+ * them must be known and agree:
+ * - the caller requires a season long finished; the collection's title must name it;
+ * - every catalog runtime is listed and within UNIFORM_STORY of a story, or of two to
+ *   MAX_SPECIAL_STORIES of them, at least one episode and at most MAX_SPECIAL_SHARE being such a
+ *   special (a season without any is `countedFinale`'s and `twoStoryFinale`'s);
+ * - the entries are the collection's whole list, none an extra, each running its one or two
+ *   stories (ONE_EPISODE_RUNTIME_RATIO), together the season's runtime to within
+ *   WHOLE_SEASON_RUNTIME_SHARE;
+ * - every entry is labelled: with a name no other entry shares, or with only a number, the entry's
+ *   own position; and one labelled 上 is followed by its 下;
+ * - no platform name could be checked against the catalog's: the catalog names its stories in
+ *   another script or not at all, or the platform only numbers its entries. Otherwise titles decide.
+ */
+function specialsCountedFinale(
+  regular: readonly SeasonEpisode[],
+  storyNames: (entry: FeatureEpisode) => readonly string[],
+  info: CollectionInfo,
+  season: number,
+): boolean {
+  if (isVarietyExtraCollection(info.title) || titleSeasonNumber(info.title) !== season)
+    return false;
+  const entries = wholeListing(info);
+  const story = median(regular.flatMap((ep) => (ep.runtimeMinutes ? [ep.runtimeMinutes] : [])));
+  if (!entries || !story || hasLoneHalf(entries)) return false;
+  const stories = regular.map(({ runtimeMinutes }) => {
+    const held = Math.max(1, Math.round((runtimeMinutes ?? 0) / story));
+    return Math.abs((runtimeMinutes ?? 0) - held * story) <= story * UNIFORM_STORY ? held : 0;
+  });
+  const specials = stories.filter((held) => held > 1);
+  if (
+    stories.some((held) => held < 1 || held > MAX_SPECIAL_STORIES) ||
+    specials.length === 0 ||
+    specials.length > regular.length * MAX_SPECIAL_SHARE
+  )
+    return false;
+  const total = stories.reduce((sum, held) => sum + held, 0);
+  const perEntry = total / entries.length;
+  if ((perEntry !== 1 && perEntry !== 2) || specials.some((held) => held % perEntry !== 0))
+    return false;
+  const minutes = entries.map((ep) => (ep.durationSeconds ?? 0) / 60);
+  const runtime = regular.reduce((sum, ep) => sum + ep.runtimeMinutes!, 0);
+  if (
+    minutes.some(
+      (m) =>
+        m < perEntry * story * ONE_EPISODE_RUNTIME_RATIO[0] ||
+        m > perEntry * story * ONE_EPISODE_RUNTIME_RATIO[1],
+    ) ||
+    Math.abs(minutes.reduce((sum, m) => sum + m, 0) - runtime) >
+      runtime * WHOLE_SEASON_RUNTIME_SHARE
+  )
+    return false;
+  // A name too short to be told as a story's (「龙舞」) still says the entry is named, and apart.
+  const labels = new Map(
+    entries.map((ep) => {
+      const texts = [ep.title, ep.longTitle].flatMap((label) =>
+        label ? [withoutCollectionTitle(label, info.title)] : [],
+      );
+      const numbers = texts.flatMap((text) => {
+        const match = text.match(ENTRY_NUMBER_PATTERN);
+        return match ? [Number(match[1])] : [];
+      });
+      const own = storyNames(ep);
+      const short = texts
+        .filter((text) => !ENTRY_NUMBER_PATTERN.test(text))
+        .map(bareName)
+        .filter(Boolean);
+      return [ep, { names: own.length > 0 ? own : short, numbers }] as const;
+    }),
+  );
+  const namesOf = (ep: FeatureEpisode) => labels.get(ep)!.names;
+  if (
+    entries.some((ep) => {
+      const { names, numbers } = labels.get(ep)!;
+      return names.length + numbers.length === 0 || numbers.some((number) => number !== ep.index);
+    }) ||
+    !namedApart(entries, namesOf)
+  )
+    return false;
+  const catalogNames = regular
+    .map((ep) => subtitle(ep.title ?? "", info.title))
+    .filter((name): name is string => name !== null);
+  return (
+    entries.every((ep) => namesOf(ep).length === 0) ||
+    storiesUnnamedForPlatform(catalogNames, entries.map(namesOf))
   );
 }
 
@@ -1348,9 +1590,11 @@ function matchesSeasonEpisodes(
       catalogStories,
       // Counts alone place stories only in a season long finished, on a collection titled with it.
       finishedLongAgo(finale, catalog) && titleSeasonNumber(info.title) === scope.season,
+      wholeListing(info) !== null,
     );
   // One story per entry (or per pair of halves) the catalog names in another script: whole-season
-  // claims only, by counts and lengths (#412).
+  // claims only, by counts and lengths (#412); or halves named as the catalog's episodes (#522), or
+  // one or two stories per entry of a finished season with a few longer specials (#521).
   const byCount =
     scope.prefixEnd === null &&
     scope.season !== 0 &&
@@ -1358,7 +1602,7 @@ function matchesSeasonEpisodes(
     regular.length === byEpisode.length &&
     finaleAired &&
     labeledEpisodes.size === 0 &&
-    countedFinale(
+    (countedFinale(
       regular,
       featureEpisodes
         .filter((ep) => !isVarietyExtraEpisode(ep))
@@ -1366,7 +1610,15 @@ function matchesSeasonEpisodes(
       (ep) => storyNames([ep.title, ep.longTitle]),
       info,
       scope.season,
-    );
+    ) ||
+      splitTitlesFinale(regular, info, scope.season) ||
+      (finishedLongAgo(finale, catalog) &&
+        specialsCountedFinale(
+          regular,
+          (ep) => storyNames([ep.title, ep.longTitle]),
+          info,
+          scope.season,
+        )));
   // A closing broadcast named apart on each side (#469): TMDB's 「收官晚宴」 closes 密室大逃脱大神版 S6,
   // Mango TV's 「大神版收官宴：全员回顾名场面」 the collection. Whole-season claims only, whose titles
   // reach the penultimate episode; the collection's last broadcast (extras and other versions'
