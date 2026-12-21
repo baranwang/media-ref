@@ -1023,6 +1023,9 @@ async function syncSingleMediaType(
               claimedByOther.media_id,
             );
             if (canonicalOtherId && canonicalOtherId !== currentMedia.id) {
+              // No TMDB season structure is passed: this transaction rewrote the season list and only
+              // later flags the segments a change puts in doubt, so a Douban/Bangumi-baseline media's
+              // segments prove no season here. Such a conflict is recorded, and its retry merges it.
               const eligibility = await verifyAutoMergeEligibilityInTx(trx, {
                 mediaIdA: currentMedia.id,
                 mediaIdB: canonicalOtherId,

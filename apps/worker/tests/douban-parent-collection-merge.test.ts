@@ -436,6 +436,46 @@ describe("seasons sharing one collection on a Douban-baseline parent (#524)", ()
     ]);
   });
 
+  test("a conflict TMDB sync meets on a Douban-baseline parent merges on its alert's retry", async () => {
+    const db = await setupDb();
+    // Illustrative: the series' IMDb ID still on the orphan. Sync rewrites the parent's season list
+    // in the same transaction, before it flags the segments a change puts in doubt, so it leaves
+    // the join to the retry, which fetches the evidence again.
+    const parent = await createParent(db);
+    const orphan = await createEntry(db, SECOND);
+    await db
+      .updateTable("associations")
+      .set({ media_id: orphan })
+      .where("namespace", "=", "imdb")
+      .execute();
+    const outbound = createFakeOutboundClient({ fetchExternal: httpStub });
+    const tmdbGateway = createTmdbGateway(outbound);
+    await runTmdbDailySync(db, outbound, { now: T0, tmdbGateway });
+    expect(await mediaRow(db, orphan)).toMatchObject({ merged_into_media_id: null });
+    const alert = await db
+      .selectFrom("review_alerts")
+      .where("status", "=", "open")
+      .select(["media_id", "details"])
+      .executeTakeFirstOrThrow();
+    expect(alert).toMatchObject({ media_id: parent, details: { source: "tmdb_sync" } });
+
+    const later = new Date(T0.getTime() + 2 * 3_600_000);
+    expect(await convergeDuplicateMedia(db, { now: later, outbound, tmdbGateway })).toMatchObject({
+      mergedCount: 1,
+    });
+    expect(await mediaRow(db, orphan)).toMatchObject({ merged_into_media_id: parent });
+    expect(
+      (await segmentsOf(db, parent, "tencent")).map((s) => [
+        s.season,
+        s.episode_end,
+        s.target_episode_start,
+      ]),
+    ).toEqual([
+      [1, 15, 1],
+      [2, 8, 16],
+    ]);
+  });
+
   const segmentUpdate = async (
     db: Db,
     mediaId: string,
