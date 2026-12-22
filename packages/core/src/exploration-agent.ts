@@ -591,10 +591,11 @@ function parseModelSegments(
  * season at collection level rather than 1:1 to episode indexes, requiring only a non-empty
  * collection and valid segment bounds. Returns a reason when a segment does not fit.
  *
- * `placeholderListing` names the seasons the catalog lists only as undated placeholders (a new
- * TMDB entry, get_catalog_season's undatedListing): on a collection with no feature episode yet
- * (trailers only), an open end over the whole season from position 1 is a season not released yet
- * and holds no position (心诉 tmdb:tv:279405 on 爱奇艺: #496).
+ * `placeholderListing` names the newest season when the catalog gives it no year and lists only
+ * undated placeholders (a new TMDB entry, get_catalog_season's undatedListing) or no episode at all
+ * (emptySeason: 天宝伏妖录 tmdb:tv:105644 season 3, #539): on a collection with no
+ * feature episode yet (trailers only), an open end over the whole season from position 1 is a season
+ * not released yet and holds no position (心诉 tmdb:tv:279405 on 爱奇艺: #496).
  */
 export function checkSegmentsFitCollection(
   segments: readonly SegmentInput[],
@@ -850,6 +851,8 @@ function buildAgentSystemPrompt(namespaces: readonly Namespace[]): string {
     "   target.airingSeason is a season still airing: a collection holding the episodes aired so far is the whole season, so submit { season, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1 }. NEVER cut it to the aired count.",
     "   lastAiredEpisode 0 means the season has not premiered: a collection of the right title, year and type with no episodes yet is that season; submit it the same way.",
     "   lastAiredEpisode null means the catalog cannot tell whether the season is still airing: a collection of the same work (title, year, type) still releasing fewer episodes than the season length is that season; submit it the same way.",
+    "   undatedListing or emptySeason (from get_catalog_season) on target.requestedSeason, when it is the newest season and its airYear is null, means the season has not been released yet. This work's own official page for that season with featureEpisodeCount 0 (only trailers or extras, or nothing yet) is that season once you confirm the identity (title and type match; the cast, directors or synopsis match, or the web confirms it): submit { season, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1 }. The missing episodes and a missing or placeholder year (e.g. 2049) are then expected: NEVER reject it as recut_or_short or mark_not_found for them.",
+    "   Only an unreleased season is excused this way. A season that has aired or finished is not covered by a page with featureEpisodeCount 0, and commentary, fan content, or trailers of another work or another season are never this season's page.",
     "   Holding fewer episodes than the season length, or none yet, is never by itself a reason for mark_not_found while the season airs or has not premiered.",
     "6. passesAutomaticCheckWithDefaultMapping is a hint from a deterministic check, not a decision.",
     "   alreadyMappedToSeasons lists seasons of this media the collection already holds, with their platform positions:",
@@ -1090,8 +1093,8 @@ interface AiringSeason {
   season: number;
   aired: number | null;
   /**
-   * The catalog lists the season only as undated placeholders (no season year, every TMDB episode
-   * undated), as get_catalog_season's undatedListing: the listing lags the platform (#496).
+   * The catalog gives the season no year and lists only undated placeholders (get_catalog_season's
+   * undatedListing: #496), or lists and counts no episode in it (emptySeason: #539, #541).
    */
   placeholderListing?: true;
 }
@@ -1134,14 +1137,20 @@ async function loadAiringSeason(
     airYear === null || airYear >= ctx.now.getUTCFullYear() - 1 ? { season, aired: null } : null;
   if (!tmdbTvId) return unknown;
   try {
-    const episodes = (await loadSeason(season)) ?? [];
+    const loaded = await loadSeason(season);
+    const episodes = loaded ?? [];
     const aired = lastAiredEpisode(episodes, ctx.now);
     if (aired !== null) return { season, aired };
     // null with a dated past broadcast is a finished season; with none, TMDB cannot tell.
     const today = ctx.now.toISOString().slice(0, 10);
     if (episodes.some((ep) => ep.airDate !== null && ep.airDate < today)) return null;
+    // An empty list says so only when TMDB answered it and counts no episode either.
+    const count = catalog.seasons.find((s) => s.season === season)?.episodeCount ?? 0;
     const placeholders =
-      airYear === null && episodes.length > 0 && episodes.every((ep) => ep.airDate === null);
+      airYear === null &&
+      (episodes.length > 0
+        ? episodes.every((ep) => ep.airDate === null)
+        : loaded !== null && count <= 0);
     return unknown && placeholders ? { ...unknown, placeholderListing: true } : unknown;
   } catch {
     return unknown;

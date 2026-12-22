@@ -2694,6 +2694,208 @@ describe("review agent: reject with correction (#76)", () => {
     expect(cr.status).toBe("approved");
   });
 
+  // 天宝伏妖录 badcase (#539): TMDB tv:105644 names season 3 but counts and lists no episode in it
+  // (emptySeason, no air date); bilibili ss39704 is its preview page, with the placeholder year 2049
+  // and no feature episode (the adapter leaves the count unknown).
+  type TianbaoSeason = { season_number: number; episode_count: number; air_date: string | null };
+  const tianbaoStub =
+    (last: TianbaoSeason[] = [{ season_number: 3, episode_count: 0, air_date: null }]) =>
+    (request: Parameters<typeof httpStub>[0]) => {
+      const season = request.url.match(/\/tv\/70001\/season\/(\d+)/)?.[1];
+      if (season) {
+        const year = { "1": 2020, "2": 2021 }[season];
+        return jsonResponse(request.url, {
+          episodes: year
+            ? Array.from({ length: 13 }, (_, i) => ({
+                episode_number: i + 1,
+                name: `第${i + 1}话`,
+                air_date: `${year}-07-${String(i + 1).padStart(2, "0")}`,
+              }))
+            : [],
+        });
+      }
+      if (/\/tv\/70001(\?|$)/.test(request.url)) {
+        return jsonResponse(request.url, {
+          id: 70001,
+          name: "天宝伏妖录",
+          original_name: "天宝伏妖录",
+          first_air_date: "2020-07-01",
+          seasons: [
+            { season_number: 1, episode_count: 13, air_date: "2020-07-01" },
+            { season_number: 2, episode_count: 13, air_date: "2021-07-01" },
+            ...last,
+          ],
+          external_ids: { imdb_id: null, tvdb_id: null },
+        });
+      }
+      return httpStub(request);
+    };
+  const tianbaoPreview = (title = "天宝伏妖录 第三季", episodes = 0, year = 2049) =>
+    createAdapterRegistry([
+      {
+        ...bilibiliAdapter,
+        async fetchCollection(id, outbound) {
+          const result = await bilibiliAdapter.fetchCollection(id, outbound);
+          if (result.status !== "found") return result;
+          return {
+            ...result,
+            info: {
+              ...result.info,
+              title,
+              aliases: [title.replace(/ 第.季/, "")],
+              year,
+              previewOnly: episodes === 0 ? (true as const) : undefined,
+              featureEpisodes: Array.from({ length: episodes }, (_, i) => ({ index: i + 1 })),
+              featureEpisodeCount: episodes || null,
+            },
+          };
+        },
+      },
+    ]);
+  const tianbaoOpen = (season = 3, over: Partial<SegmentInput> = {}): SegmentInput[] => [
+    {
+      season,
+      episodeStart: 1,
+      episodeEnd: null,
+      targetEpisodeStart: 1,
+      baseline: "tmdb",
+      ...over,
+    },
+  ];
+  const correctsToTianbao3: ScriptedModel = (request) => {
+    const turn = turnOf(request);
+    if (turn === 0) {
+      return reply(turn, [
+        ["get_collection", { namespace: "bilibili", id: "ss77777" }],
+        ["get_catalog_season", { season: 3 }],
+      ]);
+    }
+    return reply(turn, [
+      [
+        "reject_with_correction",
+        {
+          opinion: "合集是第三季的未开播预告页",
+          season: 3,
+          segments: [{ season: 3, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1 }],
+          reasons: reasonsFor(request),
+        },
+      ],
+    ]);
+  };
+
+  test("天宝伏妖录: an open end over an empty unreleased season is approved on a page with no feature episode (#539)", async () => {
+    const ctx = track(await setup(approvesAfterSeason(3), {}, tianbaoPreview(), {}, tianbaoStub()));
+    const id = await submitAsHuman(ctx, 3, tianbaoOpen());
+
+    await ctx.drain();
+
+    const replies = ctx.outbound.modelRequests[1]!.messages.filter((m) => m.role === "tool").map(
+      (m) => JSON.parse(m.content) as Record<string, unknown>,
+    );
+    expect(replies.find((r) => r.season === 3)).toMatchObject({ emptySeason: true, episodes: [] });
+    expect(replies.find((r) => "featureEpisodeCount" in r)).toMatchObject({
+      featureEpisodeCount: 0,
+      year: 2049,
+    });
+    expect(ctx.outbound.modelRequests[0]!.messages[0]!.content).toMatch(
+      /emptySeason on a collection with no feature episode yet[^\n]*newest season and its airYear is null/,
+    );
+    const cr = await ctx.changeRequest(id);
+    expect(cr.conflict_reason).toBe("year_mismatch");
+    expect(cr.evidence).toMatchObject({ reviewAgent: { verdict: "approve", fallback: null } });
+    expect(cr.status).toBe("approved");
+  });
+
+  test("天宝伏妖录: restating the open end over the empty season as a correction approves it too (#539)", async () => {
+    const ctx = track(await setup(correctsToTianbao3, {}, tianbaoPreview(), {}, tianbaoStub()));
+    const id = await submitAsHuman(ctx, 3, tianbaoOpen());
+
+    await ctx.drain();
+
+    const cr = await ctx.changeRequest(id);
+    expect(cr.evidence).toMatchObject({ reviewAgent: { fallback: null } });
+    expect(cr.status).toBe("approved");
+  });
+
+  test.each([
+    {
+      name: "a placeholder year that matches no season",
+      year: 2049,
+      verdict: "reject_with_correction",
+    },
+    { name: "the finished season 2's own year", year: 2021, verdict: "reject" },
+  ])(
+    "天宝伏妖录: a correction from season 2 to the empty season 3 on a page dated $name: $verdict (#539)",
+    async ({ year, verdict }) => {
+      const ctx = track(
+        await setup(
+          correctsToTianbao3,
+          {},
+          tianbaoPreview("天宝伏妖录 第三季", 0, year),
+          {},
+          tianbaoStub(),
+        ),
+      );
+      const id = await submitAsHuman(ctx, 2, tianbaoOpen(2));
+
+      await ctx.drain();
+
+      const cr = await ctx.changeRequest(id);
+      expect(cr.status).toBe("rejected");
+      expect(cr.evidence).toMatchObject({ reviewAgent: { verdict } });
+    },
+  );
+
+  test.each([
+    { name: "the finished season 2", season: 2, segments: tianbaoOpen(2) },
+    { name: "a finite range", season: 3, segments: tianbaoOpen(3, { episodeEnd: 13 }) },
+    { name: "a later start", season: 3, segments: tianbaoOpen(3, { episodeStart: 2 }) },
+    { name: "a later position", season: 3, segments: tianbaoOpen(3, { targetEpisodeStart: 2 }) },
+    {
+      name: "a range past the episodes already out",
+      season: 3,
+      segments: tianbaoOpen(3, { episodeEnd: 5 }),
+      registry: tianbaoPreview("天宝伏妖录 第三季", 3),
+    },
+    {
+      name: "a derivative page",
+      season: 3,
+      segments: tianbaoOpen(),
+      registry: tianbaoPreview("天宝伏妖录解说 第三季"),
+    },
+    {
+      name: "an empty season the catalog dates",
+      season: 3,
+      segments: tianbaoOpen(),
+      stub: tianbaoStub([{ season_number: 3, episode_count: 0, air_date: "2023-01-01" }]),
+    },
+    {
+      name: "an empty season with a newer one",
+      season: 3,
+      segments: tianbaoOpen(),
+      stub: tianbaoStub([
+        { season_number: 3, episode_count: 0, air_date: null },
+        { season_number: 4, episode_count: 0, air_date: null },
+      ]),
+    },
+  ])(
+    "天宝伏妖录: $name is still refused on a page the model approves (#539)",
+    async ({ season, segments, registry = tianbaoPreview(), stub = tianbaoStub() }) => {
+      const ctx = track(await setup(approvesAfterSeason(season), {}, registry, {}, stub));
+      const id = await submitAsHuman(ctx, season, segments);
+
+      await ctx.drain();
+
+      const cr = await ctx.changeRequest(id);
+      expect(cr.status).toBe("rejected");
+      const { reviewAgent } = cr.evidence as {
+        reviewAgent: { concluded: string; fallback: string | null };
+      };
+      expect(reviewAgent.concluded).toBe("approve");
+      expect(reviewAgent.fallback).toMatch(/episode|derivative/);
+    },
+  );
+
   test("斗罗大陆Ⅲ龙王传说: an open end over three undated placeholders can be approved over a trailers-only collection (#509)", async () => {
     // TMDB tv:340522 lists season 1 as three undated placeholder episodes; 腾讯视频's page
     // mzc00200dnap26f is the animation's trailer page with no feature episode. It was rejected as

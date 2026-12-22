@@ -73,7 +73,12 @@ import {
   DEFAULT_EXPLORATION_DAILY_TOKEN_BUDGET,
   recordExplorationTokens,
 } from "./exploration-scheduler.ts";
-import { buildQueryTools, runQueryTool, type ToolContext } from "./exploration-tools.ts";
+import {
+  buildQueryTools,
+  isUndatedNewestSeason,
+  runQueryTool,
+  type ToolContext,
+} from "./exploration-tools.ts";
 import {
   enqueueJob,
   releaseLeaseOnDispatchFailure,
@@ -161,11 +166,12 @@ function knownEpisodeCount(
 }
 
 /**
- * An open end over the whole of a season whose catalog lists only undated placeholders
- * (get_catalog_season's undatedListing), from its first episode at the collection's first
- * position, on a collection with no feature episode yet: the season has not been released, so the
- * mapping holds no position yet (#496). Any other segment, a season with a dated episode or a
- * collection with episodes still runs against the collection.
+ * An open end over the whole of the newest season, undated, whose catalog lists only undated
+ * placeholders (get_catalog_season's undatedListing) or no episode at all (its emptySeason:
+ * 天宝伏妖录 tmdb:tv:105644 season 3 on bilibili ss39704, #539), from its first episode at the
+ * collection's first position, on a collection with no feature episode yet: the season has not been
+ * released, so the mapping holds no position yet (#496). Any other segment, a season with a dated
+ * episode or a collection with episodes still runs against the collection.
  */
 function unreleasedPlaceholder(
   s: Pick<NormalizedSegment, "season" | "episodeStart" | "episodeEnd" | "targetEpisodeStart"> & {
@@ -211,7 +217,7 @@ export function positionMisfit(
   // nothing from its first position on, holds no position yet. So does the whole season from its
   // first episode at the first position, on a collection with no feature episode yet, when the
   // catalog lists only undated placeholders for it (金枝 tmdb:tv:287722 on 腾讯视频, trailers only:
-  // #496). Otherwise it runs as above.
+  // #496) or nothing (#539). Otherwise it runs as above.
   const notAired = (s: NormalizedSegment) =>
     !s.nonLinear &&
     s.episodeEnd === null &&
@@ -640,7 +646,8 @@ function buildSystemPrompt(
     "   stillAiring.lastAiredEpisode 0 means the season has not premiered. A collection whose title, year and type match, with no episodes yet, covers it with that open end: approve it when the identity holds. A missing or short episode count is then expected, not a conflict that makes the mapping wrong.",
     "   undatedListing (from get_catalog_season) means the catalog has not dated a single episode of this season yet: a new entry whose placeholder list (often one episode) lags the platform. It does not bound the season. A collection of this work (title and type match; the cast, directors or synopsis get_collection shows match get_catalog_entry's credits, or the web confirms it) covers it open-ended from episode 1 (episodeEnd: null), even with more positions than episodeCount: approve such a mapping when the identity holds, and explain the missing year and the short episode count as that lag. Do not reject it only because the catalog cannot yet confirm positions beyond its placeholders.",
     "   undatedListing on a collection with no feature episode yet (featureEpisodeCount 0: a page of this work with only trailers or extras) means the season has not been released: the open end from episode 1 at position 1 ({ episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1 }) covers it. Approve it when the identity holds; the missing year, the missing episodes and the short episode count are not conflicts that make it wrong.",
-    "   emptySeason (from get_catalog_season) means the catalog names the season but lists and counts no episode in it yet, so it has no year and no episode to compare. It needs neither stillAiring nor undatedListing: a collection of this work and this season (its title names the season, e.g. 第十一季 or 第11季 for season 11, and the type matches) covers it open-ended from episode 1 at position 1 ({ episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1 }), whatever its episode count. Approve such a mapping when the identity holds, and explain the missing year and the episode count as the empty listing.",
+    "   emptySeason (from get_catalog_season) means the catalog names the season but lists and counts no episode in it yet, so it has no year and no episode to compare. It needs neither stillAiring nor undatedListing: a collection of this work and this season that already holds feature episodes (its title names the season, e.g. 第十一季 or 第11季 for season 11, and the type matches) covers it open-ended from episode 1 at position 1 ({ episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1 }), however many it holds; the next rule covers a collection with none. Approve such a mapping when the identity holds, and explain the missing year and the episode count as the empty listing.",
+    "   emptySeason on a collection with no feature episode yet (featureEpisodeCount 0) means an unreleased season only when it is the catalog's newest season and its airYear is null: then approve that open end when the identity holds, and explain a missing or placeholder platform year (e.g. 2049) the same way. An older season, or one with an airYear, may have aired and only lack its listing: a page without feature episodes does not cover it.",
     "   Only that open end from episode 1 at position 1 is excused this way. A finite range, a later start or position, or a non-linear map on such a season is judged against the collection as usual (the variety-show rule above applies on its own terms), and a collection of another work or another season is still rejected.",
     "5. Long lists come in windows of 80. When a result has episodesTruncated, fetch the rest with get_collection fromPosition and get_catalog_season fromEpisode before judging positions you have not seen; request all the windows you need in one turn.",
     mode === "approved"
@@ -1403,7 +1410,10 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
        * window started at the list's first episode and was not truncated (#473).
        */
       listingUndated?: true;
-      /** get_catalog_season said undatedListing: the newest season lists only undated placeholders. */
+      /**
+       * get_catalog_season said undatedListing, or emptySeason of the newest season without a year:
+       * the catalog knows no release of it.
+       */
       placeholderListing?: true;
     }> = [];
     const queries: Array<{ tool: string; arguments: Record<string, unknown> }> = [];
@@ -1699,6 +1709,11 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
               (typeof args.fromEpisode !== "number" || args.fromEpisode <= 1);
             // An empty list dates nothing, but holds no placeholder either: it is not undated.
             const toolUndated = "undatedListing" in result && result.undatedListing === true;
+            // Emptiness alone is no sign of that: 百家讲坛 season 20 「2020」 aired, unlisted (#495).
+            const unreleasedEmpty =
+              "emptySeason" in result &&
+              result.emptySeason === true &&
+              isUndatedNewestSeason(toolCtx.seasons, args.season);
             const listingUndated =
               toolUndated ||
               (wholeList && episodes.length > 0 && episodes.every((e) => !e.airDate));
@@ -1709,7 +1724,7 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
               lastAired:
                 typeof airing?.lastAiredEpisode === "number" ? airing.lastAiredEpisode : null,
               ...(listingUndated ? { listingUndated: true as const } : {}),
-              ...(toolUndated ? { placeholderListing: true as const } : {}),
+              ...(toolUndated || unreleasedEmpty ? { placeholderListing: true as const } : {}),
             });
           }
         },
@@ -2176,7 +2191,8 @@ interface SessionFetches {
   seasonsListedUndated?: ReadonlySet<number>;
   /**
    * Seasons get_catalog_season answered with undatedListing: the newest season, undated, listing
-   * only placeholders that lag the platform (#372, #496).
+   * only placeholders that lag the platform (#372, #496); or with emptySeason, for the newest
+   * season without a year (#539).
    */
   seasonsListingPlaceholders?: ReadonlySet<number>;
   seasonEpisodes: Record<number, SeasonEpisode[]>;
@@ -2623,8 +2639,26 @@ async function correctionBlocker(
   // A season whose count the catalog has not recorded (豆瓣 0) cannot bound an open end, but a
   // correction that ends every linear segment on the platform's own entries needs no count (#329).
   const bounded = misfit === null && segments.every((s) => !s.nonLinear && s.episodeEnd !== null);
+  // A correction holding only a season not released yet, on a collection with no feature episode,
+  // has no count or season year to check on either side; the collection's own year must still be
+  // absent or match no season, explained as above (天宝伏妖录 S3, bilibili's placeholder 2049: #539).
+  const unreleased =
+    misfit === null &&
+    segments.every((s) =>
+      unreleasedPlaceholder(
+        s,
+        collection.featureEpisodes.length,
+        fetched.seasonsListingPlaceholders ?? new Set(),
+      ),
+    );
   const blocking = step2.conflicts.filter(
     (c) =>
+      !(
+        unreleased &&
+        (c.code === "segment_episode_count_missing" ||
+          c.code === "segment_season_episode_count_missing" ||
+          (c.code === "segment_year_missing" && yearUninformative))
+      ) &&
       !(misfit === null && POSITION_GAP_CONFLICT_CODES.has(c.code)) &&
       !(bounded && c.code === "segment_season_episode_count_missing") &&
       !((segmentYearCarried || yearStartsSegment) && c.code === "segment_year_mismatch") &&

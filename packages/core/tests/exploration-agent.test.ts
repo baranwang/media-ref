@@ -297,6 +297,44 @@ describe("checkSegmentsFitCollection", () => {
     ).toMatch(/reaches collection episode 12/);
   });
 
+  test("an open end over an unreleased empty season fits an empty collection, and only that (#539 天宝伏妖录)", () => {
+    // TMDB tv:105644 names season 3 but counts and lists no episode in it; bilibili ss39704 has none.
+    const seasons = [
+      { season: 1, episodeCount: 13, airYear: 2020 },
+      { season: 2, episodeCount: 13, airYear: 2021 },
+      { season: 3, episodeCount: 0, airYear: null },
+    ];
+    const open3 = { ...placeholderOpen, season: 3 };
+    const both = (segment: NormalizedSegment, available = 0, unreleased = [3]) => [
+      positionMisfit([segment], collection(available), seasons, {}, new Set(unreleased)),
+      checkSegmentsFitCollection(
+        [segment],
+        collection(available),
+        (season) => seasons.find((s) => s.season === season)?.episodeCount ?? null,
+        () => null,
+        (season) => unreleased.includes(season),
+      ),
+    ];
+    expect(both(open3)).toEqual([null, null]);
+    // Not known as unreleased: refused as before.
+    expect(both(open3, 0, [])).toEqual([
+      "episodeEnd must not be before episodeStart",
+      "episodeEnd is required: season 3 has no known episode count",
+    ]);
+    for (const segment of [
+      { ...open3, episodeEnd: 13 },
+      { ...open3, episodeStart: 2 },
+      { ...open3, targetEpisodeStart: 2 },
+      { ...open3, nonLinear: true },
+      // The finished season 2.
+      { ...open3, season: 2 },
+    ]) {
+      for (const misfit of both(segment)) expect(misfit).not.toBeNull();
+    }
+    // Feature episodes already out: a range past the collection's end is still refused.
+    for (const misfit of both({ ...open3, episodeEnd: 5 }, 3)) expect(misfit).not.toBeNull();
+  });
+
   test("an open end with an unknown season length is refused", () => {
     expect(
       checkSegmentsFitCollection([{ ...seg(null), season: 2 }], collection(24), seasonOf24),

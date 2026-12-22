@@ -135,7 +135,7 @@ export function buildQueryTools(ctx: ToolContext): ModelToolDefinition[] {
     },
     {
       name: "get_catalog_season",
-      description: `Get the target media's season from the baseline catalog: episode count, air year and, when available, each episode's number, title and air date (at most ${MAX_EPISODES_IN_TOOL_RESULT} episodes per call). episodesUnavailable means the baseline catalog lists no episodes: the count and year are all it has. emptySeason means the catalog lists and counts no episode in this season yet.`,
+      description: `Get the target media's season from the baseline catalog: episode count, air year and, when available, each episode's number, title and air date (at most ${MAX_EPISODES_IN_TOOL_RESULT} episodes per call). episodesUnavailable means the baseline catalog lists no episodes: the count and year are all it has. undatedListing means this newest season has no year and the catalog dates none of its listed episodes. emptySeason means the catalog lists and counts no episode in this season yet.`,
       parameters: {
         type: "object",
         properties: {
@@ -371,6 +371,24 @@ async function getCatalogEntry(ctx: ToolContext, source: string, id: string): Pr
   return { error: "UNKNOWN_SOURCE" };
 }
 
+/**
+ * Whether `season` is the newest regular season and the catalog gives it no year: with a list that
+ * dates no episode, or lists and counts none, it has not been released as far as the catalog knows.
+ * An older season, or one with a year, may merely lack its episode list (百家讲坛 season 20 「2020」).
+ */
+export function isUndatedNewestSeason(
+  seasons: ReadonlyArray<{ season: number; airYear?: number | null }>,
+  season: number,
+): boolean {
+  const known = seasons.find((s) => s.season === season);
+  return (
+    known !== undefined &&
+    season >= 1 &&
+    seasons.every((s) => s.season <= season) &&
+    (known.airYear ?? null) === null
+  );
+}
+
 async function getCatalogSeason(
   ctx: ToolContext,
   season: unknown,
@@ -404,8 +422,7 @@ async function getCatalogSeason(
   // A new TMDB entry lists placeholders before it dates the season (夜玲珑: one undated episode,
   // no first air date): the listing lags the platform, it does not bound the season.
   const undated =
-    latest &&
-    (known.airYear ?? null) === null &&
+    isUndatedNewestSeason(ctx.seasons, known.season) &&
     all.length > 0 &&
     all.every((e) => e.airDate === null);
   // TMDB names the season but lists and counts no episode in it (百家讲坛 tmdb:tv:103389 season 20
