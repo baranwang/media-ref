@@ -1245,6 +1245,45 @@ export function titlesWithoutPlacedSeasonName(
   });
 }
 
+/**
+ * Whether a per-season entry's title is the name TMDB gives season `season` of the series, and of no
+ * other regular season (#527): the whole name (「奇妙萌可之奇迹公主」, tv:136915's S7), or the series'
+ * title, that season's number if any, and the name, joined by 「之」 or punctuation
+ * (「星学院3之潘朵拉秘境」, tv:127946's S3 「潘朵拉秘境」). A generic name (「第 2 季」, 「特别篇」), a bare
+ * year or number, or a name under four characters without the series' title is no such name.
+ */
+export function isTitlePlacedSeasonName(
+  title: string | null | undefined,
+  season: number,
+  tmdbNames: TmdbSeasonNames,
+): boolean {
+  const full = title ? normalizeTitleForComparison(title) : "";
+  if (!full) return false;
+  const series = normalizedSeriesTitles(tmdbNames);
+  const bare = (text: string) => text.replace(/^之/u, "");
+  const isNamed = (n: number, name: string) => {
+    const keys = seasonNameKeys(name, series).filter((k) => !/^\d+$/u.test(k));
+    if (keys.length === 0) return false;
+    if (full === normalizeTitleForComparison(name) && full.length >= 4) return true;
+    const subtitles = new Set(keys.map(bare).filter((k) => k.length >= 2));
+    return series.some((s) => {
+      if (s.length < 2 || !full.startsWith(s)) return false;
+      const rest = full.slice(s.length);
+      if (subtitles.has(bare(rest))) return true;
+      const numbered = /^(?:第([0-9一二三四五六七八九十]{1,3})季|(\d{1,2}))(.+)$/u.exec(rest);
+      return (
+        numbered !== null &&
+        parseSmallNumeral(numbered[1] ?? numbered[2]!) === n &&
+        subtitles.has(bare(numbered[3]!))
+      );
+    });
+  };
+  const named = Object.entries(tmdbNames.names).filter(
+    ([n, name]) => Number(n) > 0 && isNamed(Number(n), name),
+  );
+  return named.length === 1 && Number(named[0]![0]) === season;
+}
+
 /** `structure`'s season names when the media's external IDs hold its TMDB ID, confirmed; else null. */
 export function heldTmdbSeasonNames(
   externalIds: readonly { namespace: string; nativeId: string; status: AssociationStatusRow }[],

@@ -2901,6 +2901,94 @@ describe("catalog-group exploration", () => {
     expect(await mergedInto()).toBeNull();
   });
 
+  // #527: TMDB names the season as Douban titles its entry; the series' title is only 「奇妙萌可」.
+  // Episode dates are illustrative; the entry has no full premiere date, so its count places it.
+  const dated = (count: number, year: number) =>
+    Array.from({ length: count }, (_, i): [string, string | null] => [
+      `第${i + 1}集`,
+      new Date(Date.UTC(year, 2, 1 + i)).toISOString().slice(0, 10),
+    ]);
+  const TEENIEPING: PremiereGateCase = {
+    doubanId: "38931172",
+    title: "奇妙萌可之奇迹公主",
+    year: 2026,
+    episodes: 26,
+    pubdate: ["2026(中国大陆)"],
+    cast: [],
+    tvId: 136915,
+    seriesName: "奇妙萌可",
+    seriesOriginalName: "캐치! 티니핑",
+    seasons: [
+      { season: 1, name: "第 1 季", episodes: dated(52, 2020) },
+      { season: 6, name: "奇妙萌可魔法守护者", episodes: dated(26, 2025) },
+      { season: 7, name: "奇妙萌可之奇迹公主", episodes: dated(26, 2026) },
+    ],
+    submitSeason: 7,
+  };
+  const STAR_ACADEMY: PremiereGateCase = {
+    ...TEENIEPING,
+    doubanId: "34841442",
+    title: "星学院3之潘朵拉秘境",
+    year: 2017,
+    pubdate: ["2017(中国大陆)"],
+    tvId: 127946,
+    seriesName: "星学院",
+    seriesOriginalName: "星学院",
+    seasons: [
+      { season: 1, name: "魔法礼服", episodes: dated(26, 2015) },
+      { season: 2, name: "月灵手环", episodes: dated(26, 2016) },
+      { season: 3, name: "潘朵拉秘境", episodes: dated(26, 2017) },
+      { season: 4, name: "明日传说", episodes: dated(26, 2018) },
+    ],
+    submitSeason: 3,
+  };
+  const mergedMedia = async (testDb: Awaited<ReturnType<typeof setup>>["testDb"], id: string) =>
+    (
+      await testDb.readDb
+        .selectFrom("media")
+        .select("merged_into_media_id")
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow()
+    ).merged_into_media_id;
+
+  test.each<[PremiereGateCase]>([[TEENIEPING], [STAR_ACADEMY]])(
+    "an entry titled as TMDB names its season joins the parent's series (#527): $title",
+    async (sample) => {
+      const { testDb, mediaId, runJobs, toolReplies, parentId } = await setupPremiereGate(sample, {
+        parent: true,
+      });
+      expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+      expect(toolReplies).toEqual([]);
+      expect(await mergedMedia(testDb, mediaId)).toBe(parentId);
+    },
+  );
+
+  // Illustrative variations of the two entries.
+  const renameSeason = (c: PremiereGateCase, season: number, name: string): PremiereGateCase => ({
+    ...c,
+    seasons: c.seasons.map((s) => (s.season === season ? { ...s, name } : s)),
+  });
+  test.each<[string, PremiereGateCase, boolean]>([
+    ["no media holds the series", TEENIEPING, false],
+    ["TMDB names the season by its number", renameSeason(TEENIEPING, 7, "第 7 季"), true],
+    ["the title has another subtitle", { ...TEENIEPING, title: "奇妙萌可之魔法笑园" }, true],
+    ["the title numbers another season", { ...STAR_ACADEMY, title: "星学院5之潘朵拉秘境" }, true],
+    [
+      "two seasons have the name",
+      renameSeason({ ...STAR_ACADEMY, title: "星学院之潘朵拉秘境" }, 4, "潘朵拉秘境"),
+      true,
+    ],
+  ])("a season's TMDB name is no title match when %s (#527)", async (_, sample, parent) => {
+    const { testDb, mediaId, runJobs, toolReplies } = await setupPremiereGate(sample, { parent });
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({
+      ok: false,
+      error: "IDENTITY_CHECK_FAILED",
+      reason: "title_mismatch",
+    });
+    expect(await mergedMedia(testDb, mediaId)).toBeNull();
+  });
+
   // #482: 「玉琳成长日记3」 (Douban 2907218, 50 集 from 2006-03-05, original 「반올림3」) is tv:52723's
   // S3 「玉琳成长日记」 (51 episodes, E1 2006-03-05; original 「성장드라마 반올림#」), whose parent
   // 「玉琳成长日记1」 holds it confirmed. The title ends in the bare season number; TMDB counts one

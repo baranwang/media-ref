@@ -96,6 +96,7 @@ import {
   resolveCanonicalMediaIdInTx,
   titleSeasonNumber,
   titleSeasonSuffix,
+  isTitlePlacedSeasonName,
   tmdbSeasonNamePlacement,
   tmdbSeasonStructure,
 } from "./duplicate-merge-policy.ts";
@@ -2397,6 +2398,26 @@ function placedSeasonOfYearAndCount(
   );
 }
 
+/**
+ * Whether the entry's title or original title is TMDB's own name for the season it was submitted as
+ * (`isTitlePlacedSeasonName`, #527): Douban's 「奇妙萌可之奇迹公主」 is tv:136915 「奇妙萌可」's S7 of
+ * that name. Like a near title, never enough by itself.
+ */
+function isNamedAsPlacedSeason(
+  media: ExplorationTargetMedia,
+  candidate: TmdbIdentityDetails,
+  season: number | null,
+): boolean {
+  if (season === null || !candidate.seasonNames) return false;
+  const names = {
+    names: candidate.seasonNames,
+    seriesTitles: [candidate.snapshot.title, candidate.snapshot.originalTitle],
+  };
+  return [media.snapshot.title, media.snapshot.originalTitle].some((title) =>
+    isTitlePlacedSeasonName(title, season, names),
+  );
+}
+
 function evaluateTmdbIdentityMatch(
   media: ExplorationTargetMedia,
   source: TmdbLookupSourceContext,
@@ -2456,14 +2477,17 @@ function evaluateTmdbIdentityMatch(
     );
   // A season placed on the parent's confirmed series, of the entry's own year and count (#474), or
   // the submitted season of its year with its count as placement counts it (#482), lets a near
-  // title through to the other evidence; anything else whose titles differ is another work.
+  // title, or the submitted season's own TMDB name (#527), through to the other evidence; anything
+  // else whose titles differ is another work.
   if (
     titleCount === 0 &&
     !(
       placedSeason &&
       parentSeries &&
-      (sameSeason || placedSeasonOfYearAndCount(media, candidate, season)) &&
-      hasNearTitle(media, source, candidate, season)
+      (((sameSeason || placedSeasonOfYearAndCount(media, candidate, season)) &&
+        hasNearTitle(media, source, candidate, season)) ||
+        (placedSeasonOfYearAndCount(media, candidate, season) &&
+          isNamedAsPlacedSeason(media, candidate, season)))
     )
   )
     return { reason: "title_mismatch" };
