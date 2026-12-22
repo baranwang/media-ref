@@ -46,8 +46,10 @@ import { sql } from "kysely";
  * - 6: seasons sharing one platform collection also merge side by side on a parent in the Douban or
  *   Bangumi baseline whose seasons are proven to be those of the TMDB series it holds, not blocked
  *   as `disjoint_collection_positions` (`collectionJoinOnHeldSeries`, #524).
+ * - 7: an entry titled as TMDB names the season it is placed on (「奇妙萌可之奇迹公主」, tv:136915's
+ *   S7) passes the title check on a confirmed parent, not `title_mismatch` (#527).
  */
-export const CATALOG_MERGE_RULES_VERSION = 6;
+export const CATALOG_MERGE_RULES_VERSION = 7;
 
 /** Demands moved per sweep. The scheduler's daily budget still bounds how many run. */
 export const CATALOG_MERGE_RULES_REQUEUE_BATCH_SIZE = 100;
