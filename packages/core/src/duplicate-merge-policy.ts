@@ -230,6 +230,26 @@ export interface VerifyAutoMergeEligibilityInput {
    * lets a season its title names place where TMDB counts it in segments (`namedSeasonInSegments`).
    */
   matchedExternalId?: { namespace: string; nativeId: string } | null;
+  /** The approved change request the merge serves, when it is one (#540). */
+  approvedCatalogEntry?: ApprovedCatalogEntry | null;
+}
+
+/**
+ * A catalog entry a change request the review agent approved puts on `mediaId` with explicit
+ * segments, while other media, built from that entry, holds it too (#540): where the entry sits is
+ * then decided, not to be guessed again from years and counts.
+ */
+export interface ApprovedCatalogEntry {
+  mediaId: string;
+  namespace: string;
+  nativeId: string;
+  segments: readonly NormalizedSegment[];
+}
+
+/** A placement the approved segments decided, and TMDB's seasons where the target takes them. */
+export interface ApprovedCatalogEntryPlacement {
+  placement: CatalogEntrySeasonPlacement;
+  seasons: readonly SeasonSnapshot[] | null;
 }
 
 /** A TMDB series' season structure: `nativeId` is its TMDB ID (`tv:17438`). */
@@ -292,6 +312,16 @@ export type AutoMergeEligibilityResult =
        */
       sharesSeriesExternalId: boolean;
       /**
+       * Whether the pair matched by an ID of the TMDB series the target holds (`matchesHeldSeriesId`,
+       * #542): pass it on to `mergeMediaInTx`, which places alike.
+       */
+      matchedSeriesId: boolean;
+      /**
+       * Where an approved change request put the entry (#540), when that decided: pass it on to
+       * `mergeMediaInTx`, which can't tell it from the two media.
+       */
+      approvedEntryPlacement?: ApprovedCatalogEntryPlacement;
+      /**
        * The entry's verified range, or the episode gap it was placed in (#312), for
        * `mergeMediaInTx`'s targetSeason / targetEpisodeStart: pass it on, as the merge doesn't
        * place an entry in a gap by itself.
@@ -348,6 +378,12 @@ interface SeasonPlacementSide {
    * (`namedSeasonInSegments`, #511).
    */
   sharesSeriesExternalId?: boolean;
+  /**
+   * The source's: whether it was matched to the target by an ID of the TMDB series the target holds
+   * confirmed, its TMDB ID included (`matchesHeldSeriesId`). Only then does a season its title names
+   * place where TMDB counts a few episodes more (`namedSeasonNearCount`, #542).
+   */
+  matchedSeriesId?: boolean;
 }
 
 const SMALL_NUMERAL_REGEX = /^([一二三四五六七八九])?(十)?([一二三四五六七八九])?$/u;
@@ -446,8 +482,8 @@ export function titleSeasonSuffix(title: string | null | undefined): TitleSeason
  * season its title names with its episode count while TMDB doesn't date that season yet, on a
  * series other evidence confirms (#436), the season TMDB names as the entry is, with its count, a
  * year off the entry's (#433), the season its title names with its exact count a year off the
- * entry's, on a series other evidence confirms (#497), or a season a reviewer named on
- * `MergeMedia` (#211).
+ * entry's, on a series other evidence confirms (#497), the segments an approved change request
+ * gives the entry (#540), or a season a reviewer named on `MergeMedia` (#211).
  */
 export type CatalogEntrySeasonRule =
   | "same_year_and_count"
@@ -461,6 +497,7 @@ export type CatalogEntrySeasonRule =
   | "season_name_adjacent_year"
   | "named_season_adjacent_year"
   | "premiere_date"
+  | "approved_segments"
   | "requested";
 
 export interface CatalogEntrySeasonPlacement {
@@ -477,6 +514,13 @@ export interface CatalogEntrySeasonPlacement {
    * 年番 the target numbers on from earlier years in one season (牧神记 年番2 → S1 E53–104, #241).
    */
   episodeOffset?: number;
+  /**
+   * `approved_segments` only: the linear segments an approved change request maps the entry with,
+   * all on `season` (#540). The entry's own episode n is its position n: the source's segments go
+   * where these put their episodes, and episodes these leave out (a special TMDB lists in season
+   * 0) go nowhere.
+   */
+  approved?: readonly NormalizedSegment[];
   /**
    * Set when the entry's premiere date placed it (ADR 0009): that date and TMDB's air date of the
    * season's first episode. `rule` then says how its positions line up by the two counts:
@@ -921,6 +965,74 @@ export function sharesHeldSeriesExternalId(
         (nativeId === undefined || e.nativeId === nativeId),
     );
   return target.baseline === "tmdb" && held("tmdb") && held(matched.namespace, matched.nativeId);
+}
+
+/**
+ * Whether the external ID the caller matched the pair by is one the target holds confirmed beside,
+ * or as, the TMDB series the fetched seasons (`structure`) are (#542). Unlike
+ * `sharesHeldSeriesExternalId`, the TMDB ID itself counts, and so does a target in the Douban or
+ * Bangumi baseline: the rule reading it checks which season numbers the target uses.
+ */
+export function matchesHeldSeriesId(
+  matched: { namespace: string; nativeId: string } | null | undefined,
+  externalIds: readonly { namespace: string; nativeId: string; status: AssociationStatusRow }[],
+  structure: TmdbSeasonStructure | null | undefined,
+): boolean {
+  if (!matched || !["tmdb", "imdb", "tvdb"].includes(matched.namespace)) return false;
+  return (
+    heldTmdbSeasons(externalIds, structure) !== null &&
+    externalIds.some(
+      (e) =>
+        e.namespace === matched.namespace &&
+        e.nativeId === matched.nativeId &&
+        e.status === "confirmed",
+    )
+  );
+}
+
+/** Specials, a preview, a finale and split double episodes add this many at most (#542). */
+const MAX_NEAR_COUNT_EXTRA = 5;
+
+/**
+ * Where an entry goes whose title names its season, of its year, while TMDB counts a few episodes
+ * more there (#542): TMDB lists previews, finales and hour-long episodes split in two that Douban
+ * doesn't count. 「明星大侦探之名侦探学院 第四季」 (2021, 12 期) is tv:114473's S4 (2021, 17),
+ * 「查莉成长日记 第三季」 (2012, 21 集) tv:21641's S3 (2012, 23), 「密室大逃脱大神版 第三季」 (2021,
+ * 12 期) tv:109096's S3 (2021, 14). Which episodes are the extra ones is unknown, so the entry
+ * covers the whole season, non-linear, as `split_episodes` does. Only when:
+ *
+ * - the pair was matched by an ID of the series the target holds confirmed (`matchedSeriesId`);
+ * - the title and original title end in season N, from 2 on, and name no other: not a bare number,
+ *   nor a part of a season (「第三季 Part.2」);
+ * - TMDB's season N is of the entry's year, and no other regular season of that year has exactly
+ *   the entry's count, which would leave the number and the count at odds;
+ * - the entry has at least four episodes; season N has at most five more, and less than half as
+ *   many again. A wider gap may be two entries' episodes in one TMDB season. One TMDB counts fewer
+ *   in is no case of this: those extra episodes would have no place in the season.
+ *
+ * `placeCatalogEntrySeasonWithTmdb` asks it last, and lets it only on a target whose season N is
+ * TMDB's. Another confirmed entry already on season N blocks the merge there as any overlap does.
+ */
+function namedSeasonNearCount(
+  source: SeasonPlacementSide,
+  tmdbSeasons: readonly SeasonSnapshot[],
+): CatalogEntrySeasonPlacement | null {
+  if (source.matchedSeriesId !== true) return null;
+  const only = catalogEntryOwnSeason(source, { baseline: "tmdb", seasons: tmdbSeasons });
+  if (!only || only.airYear == null || only.episodeCount < MIN_SPLIT_ENTRY_EPISODES) return null;
+  const named = entryExplicitSeason(source);
+  if (named === null || named < 2) return null;
+  const endsInSeason = [source.title, source.originalTitle].every(
+    (t) => titleSeasonNumber(t) === null || titleSeasonSuffix(t)?.explicit === true,
+  );
+  if (!endsInSeason) return null;
+  const sameYear = tmdbSeasons.filter((s) => s.season > 0 && s.airYear === only.airYear);
+  const season = sameYear.find((s) => s.season === named);
+  if (!season || sameYear.some((s) => s.episodeCount === only.episodeCount)) return null;
+  const extra = season.episodeCount - only.episodeCount;
+  return extra > 0 && extra <= MAX_NEAR_COUNT_EXTRA && 2 * extra < only.episodeCount
+    ? { season: named, rule: "split_episodes", entryEpisodes: only.episodeCount }
+    : null;
 }
 
 /**
@@ -1637,6 +1749,9 @@ export interface TmdbCatalogEntryPlacement {
  * The source's premiere on TMDB's seasons (`premiere`, ADR 0009) comes before all of that:
  * `placeCatalogEntryByPremiere` places it, or refuses, and only when it does neither do the rules
  * above decide. A premiere on the season the target's own entry moves to is refused too.
+ *
+ * Last, when none of these places it, a season its title names a few episodes short of TMDB's count
+ * (`namedSeasonNearCount`, #542).
  */
 export function placeCatalogEntrySeasonWithTmdb(
   source: SeasonPlacementSide,
@@ -1644,6 +1759,79 @@ export function placeCatalogEntrySeasonWithTmdb(
   tmdbSeasons: readonly SeasonSnapshot[] | null,
   tmdbNames: TmdbSeasonNames | null = null,
   premiere: CatalogEntryPremiere | null = null,
+): TmdbCatalogEntryPlacement {
+  const placed = placeByCountsWithTmdb(source, target, tmdbSeasons, tmdbNames, premiere);
+  if (placed.placement || placed.refused || !tmdbSeasons) return placed;
+  return placeByNearCountWithTmdb(source, target, tmdbSeasons, tmdbNames, premiere) ?? placed;
+}
+
+/**
+ * `namedSeasonNearCount` on a target holding `tmdbSeasons`' series, confirmed, where the target's
+ * season numbers are TMDB's: it lists that season as TMDB does, or takes TMDB's seasons, which
+ * agree with its own once its own entry has moved. An entry named as another TMDB season, or
+ * premiering in one, is left alone.
+ */
+function placeByNearCountWithTmdb(
+  source: SeasonPlacementSide,
+  target: SeasonPlacementSide,
+  tmdbSeasons: readonly SeasonSnapshot[],
+  tmdbNames: TmdbSeasonNames | null,
+  premiere: CatalogEntryPremiere | null,
+): TmdbCatalogEntryPlacement | null {
+  const placement = namedSeasonNearCount(source, tmdbSeasons);
+  if (!placement) return null;
+  if (premiere && premiere.season !== placement.season) return null;
+  const byName = tmdbNames ? tmdbSeasonNamePlacement(source, tmdbSeasons, tmdbNames, true) : null;
+  if (byName && byName.season !== placement.season) return null;
+  const listed = target.seasons.find((s) => s.season === placement.season);
+  if (listed)
+    return tmdbSeasonsExtend([listed], tmdbSeasons)
+      ? { placement, seasons: null, targetPlacement: null }
+      : null;
+  const targetPlacement = targetEntryOnTmdb(target, tmdbSeasons, tmdbNames);
+  if (targetPlacement?.season === placement.season) return null;
+  const moves = targetPlacement !== null && targetPlacement.season > 1;
+  return moves || tmdbSeasonsExtend(target.seasons, tmdbSeasons)
+    ? { placement, seasons: tmdbSeasons, targetPlacement: moves ? targetPlacement : null }
+    : null;
+}
+
+/**
+ * The TMDB season a merge target's own later-season entry is (`placeTargetCatalogEntryOnTmdb`,
+ * #272), on a series the target holds confirmed. One more case than when the entry stands alone
+ * (#543): its title ends in a bare number N from 2 on, no title names another season, and TMDB's
+ * season N is the only regular season of the entry's year, with exactly one episode fewer.
+ * 「萝莉的时间2」 (2009, 4 集) is tv:46179's S2 (2009, 3 episodes), which leaves S1 (2007, 12) to
+ * 「萝莉的时间」. Which episode TMDB leaves out is unknown: the moved segments stay flagged for
+ * review (`one_episode_fewer`).
+ */
+function targetEntryOnTmdb(
+  target: SeasonPlacementSide,
+  tmdbSeasons: readonly SeasonSnapshot[],
+  tmdbNames: TmdbSeasonNames | null,
+): CatalogEntrySeasonPlacement | null {
+  const placed = placeTargetCatalogEntryOnTmdb(target, tmdbSeasons, tmdbNames, true);
+  if (placed) return placed;
+  const only = catalogEntryOwnSeason(target, { baseline: "tmdb", seasons: tmdbSeasons });
+  const suffix = titleSeasonSuffix(target.title);
+  if (!only || only.airYear == null || only.episodeCount < MIN_SPLIT_ENTRY_EPISODES) return null;
+  if (!suffix || suffix.explicit || suffix.season < 2 || entryNamedSeason(target) !== suffix.season)
+    return null;
+  const sameYear = tmdbSeasons.filter((s) => s.season > 0 && s.airYear === only.airYear);
+  return sameYear.length === 1 &&
+    sameYear[0]!.season === suffix.season &&
+    sameYear[0]!.episodeCount === only.episodeCount - 1
+    ? { season: suffix.season, rule: "one_episode_fewer", entryEpisodes: only.episodeCount }
+    : null;
+}
+
+/** What `placeCatalogEntrySeasonWithTmdb` describes, before `namedSeasonNearCount` (#542). */
+function placeByCountsWithTmdb(
+  source: SeasonPlacementSide,
+  target: SeasonPlacementSide,
+  tmdbSeasons: readonly SeasonSnapshot[] | null,
+  tmdbNames: TmdbSeasonNames | null,
+  premiere: CatalogEntryPremiere | null,
 ): TmdbCatalogEntryPlacement {
   const none = { placement: null, seasons: null, targetPlacement: null };
   // TMDB's seasons are given only for a target holding that series' TMDB ID, confirmed: the
@@ -1659,7 +1847,7 @@ export function placeCatalogEntrySeasonWithTmdb(
     placedOwn?.rule === "airing_same_year" && isOneCatalogEntry(target) ? null : placedOwn;
   const extended = tmdbSeasonsExtend(target.seasons, tmdbSeasons);
   // TMDB's seasons are given only for a target holding that series' TMDB ID, confirmed.
-  const onTmdb = placeTargetCatalogEntryOnTmdb(target, tmdbSeasons, tmdbNames, true);
+  const onTmdb = targetEntryOnTmdb(target, tmdbSeasons, tmdbNames);
   // A later season's entry whose own season 1 TMDB's S1 happens to match in year and count (#325):
   // its own season 1 is not where the source goes.
   const later = onTmdb && onTmdb.season > 1 ? onTmdb : null;
@@ -1798,6 +1986,183 @@ function besideTargetOwnSeasons(
     (a, b) => a.season - b.season,
   );
   return { placement, seasons, targetPlacement: null };
+}
+
+/** A merge target as `ownEntryOnHeldSeries` reads it. */
+export interface HeldSeriesEntrySide {
+  baseline: BaselineSource | null;
+  seasons: readonly SeasonSnapshot[];
+  associations: readonly {
+    namespace: string;
+    status: AssociationStatusRow;
+    needsReview?: boolean;
+    segments: readonly NormalizedSegment[];
+  }[];
+}
+
+/**
+ * The later season of the TMDB series it holds that media built from one Douban/Bangumi entry
+ * already maps that entry to, confirmed, in TMDB's numbering (#543), though the media still lists
+ * the entry as its own season 1. 「奔跑吧 第十季」 (2026, 12 期) holds tv:98031, whose S14 (2026, 12)
+ * it is: TMDB counts the four seasons of 「奔跑吧兄弟」 before it, so the title's number doesn't say
+ * so, but its own entry's approved segment does (S14, TMDB baseline), beside platform collections
+ * still on S1 in the Douban baseline.
+ *
+ * `placement` moves the media onto TMDB's numbering as a whole (`moveTargetOntoHeldSeries`): its own
+ * season 1 to that season, its TMDB-baseline segments as they are. It is given only when that leaves
+ * nothing in doubt, and null otherwise: the entry is the media's only one, mapped by one unflagged
+ * linear segment from episode 1; TMDB's season has exactly the entry's year and episode count; and
+ * every other segment is on the media's own season 1 or on a TMDB season of the series, with no
+ * association covering the whole media. Null altogether when no such mapping exists.
+ */
+export function ownEntryOnHeldSeries(
+  side: HeldSeriesEntrySide,
+  tmdbSeasons: readonly SeasonSnapshot[] | null,
+): { season: number; placement: CatalogEntrySeasonPlacement | null } | null {
+  if (!tmdbSeasons || !isOneCatalogEntry(side)) return null;
+  const active = side.associations.filter((a) => a.status !== "delisted");
+  const entries = active.filter((a) => a.namespace === side.baseline && a.status === "confirmed");
+  const anchor = entries
+    .flatMap((a) => a.segments)
+    .find((s) => s.baseline === "tmdb" && s.season > 1 && !s.needsReview);
+  if (!anchor) return null;
+  const own = side.seasons.find((s) => s.season === 1)!;
+  const tmdb = tmdbSeasons.find((s) => s.season === anchor.season);
+  const proven =
+    entries.length === 1 &&
+    entries[0]!.needsReview !== true &&
+    entries[0]!.segments.length === 1 &&
+    !anchor.nonLinear &&
+    anchor.episodeStart === 1 &&
+    anchor.targetEpisodeStart === 1 &&
+    (anchor.episodeEnd === null || anchor.episodeEnd === own.episodeCount) &&
+    own.airYear != null &&
+    own.episodeCount > 0 &&
+    tmdb?.airYear === own.airYear &&
+    tmdb.episodeCount === own.episodeCount &&
+    active.every(
+      (a) =>
+        a.segments.length > 0 &&
+        a.segments.every((s) =>
+          s.baseline === "tmdb"
+            ? tmdbSeasons.some((t) => t.season === s.season)
+            : s.baseline === side.baseline && s.season === 1,
+        ),
+    );
+  return {
+    season: anchor.season,
+    placement: proven ? { season: anchor.season, rule: "same_year_and_count" } : null,
+  };
+}
+
+/**
+ * Whether a source is media built from one catalog entry: only for such a source does the merge
+ * move its target onto TMDB's numbering (`ownEntryOnHeldSeries`).
+ */
+export function isCatalogEntrySource(
+  source: { baseline: BaselineSource | null; seasons: readonly SeasonSnapshot[] },
+  target: { baseline: BaselineSource | null; seasons: readonly SeasonSnapshot[] },
+): boolean {
+  return catalogEntryOwnSeason(source, target) !== null;
+}
+
+/** The target moved whole onto TMDB's numbering and baseline by `ownEntryOnHeldSeries` (#543). */
+function moveTargetOntoHeldSeries(
+  target: MergeCandidateMediaSnapshot,
+  placement: CatalogEntrySeasonPlacement,
+  tmdbSeasons: readonly SeasonSnapshot[],
+): MergeCandidateMediaSnapshot {
+  return {
+    ...target,
+    baseline: "tmdb",
+    seasons: [...tmdbSeasons],
+    associations: target.associations.map((a) => ({
+      ...a,
+      segments: rebaseCatalogEntrySegments(a.segments, target.baseline!, placement, "tmdb"),
+    })),
+  };
+}
+
+/**
+ * Where an approved change request's segments put the source's own entry on the target (#540), or
+ * null when they don't decide it and the other rules must: 「9号秘事 第三季」 (2016, 6 集) is S3 E1–5
+ * of its parent at positions 2–6, its first position the Christmas special TMDB lists in season 0;
+ * 「精灵宝可梦XY&Z」 (2015, 47 集) is S19 E1–47 of 「宝可梦」, where TMDB counts 49. It applies when:
+ *
+ * - the target is the media the request is for, and not itself media of one entry, whose season 1
+ *   may be any season of the series;
+ * - the source is media of this one entry, confirmed, its own segment mapping season 1 one to one
+ *   from episode 1: the entry's positions are then the source's episodes;
+ * - the segments are linear and all on one regular season in the target's baseline, which TMDB
+ *   lists for the series the target holds, confirmed, and the target lists too or takes from TMDB
+ *   (`seasons`). A non-linear segment gives no positions to move the source's collections by;
+ * - that season is within a year of the entry, where both are dated: a special ahead of a season
+ *   dates the entry a year early.
+ */
+function approvedCatalogEntryPlacement(
+  source: MergeCandidateMediaSnapshot,
+  target: MergeCandidateMediaSnapshot,
+  approved: ApprovedCatalogEntry,
+  tmdbSeasons: readonly SeasonSnapshot[] | null,
+): ApprovedCatalogEntryPlacement | null {
+  if (!tmdbSeasons || target.id !== approved.mediaId || isOneCatalogEntry(target)) return null;
+  const own = catalogEntryOwnSeason(source, target);
+  if (!own || source.baseline !== approved.namespace) return null;
+  const entries = source.associations.filter((a) => a.namespace === approved.namespace);
+  const entry = entries[0];
+  const mapped = entry?.segments[0];
+  if (
+    entries.length !== 1 ||
+    entry!.nativeId !== approved.nativeId ||
+    entry!.status !== "confirmed" ||
+    entry!.segments.length !== 1 ||
+    mapped!.season !== 1 ||
+    mapped!.baseline !== source.baseline ||
+    mapped!.nonLinear ||
+    mapped!.episodeStart !== 1 ||
+    mapped!.targetEpisodeStart !== 1
+  )
+    return null;
+  const { segments } = approved;
+  const season = segments[0]?.season ?? 0;
+  if (
+    season < 1 ||
+    !segments.every(
+      (s) =>
+        s.season === season && s.baseline === target.baseline && !s.nonLinear && !s.needsReview,
+    )
+  )
+    return null;
+  const onTmdb = tmdbSeasons.find((s) => s.season === season);
+  if (!onTmdb) return null;
+  if (onTmdb.airYear != null && own.airYear != null && Math.abs(onTmdb.airYear - own.airYear) > 1)
+    return null;
+  const listed = target.seasons.some((s) => s.season === season);
+  if (!listed && !tmdbSeasonsExtend(target.seasons, tmdbSeasons)) return null;
+  const seasons = listed ? null : tmdbSeasons;
+  return {
+    placement: {
+      season,
+      rule: "approved_segments",
+      approved: segments,
+      ...(own.episodeCount > 0 ? { entryEpisodes: own.episodeCount } : {}),
+    },
+    seasons,
+  };
+}
+
+/** Whether the rules' own placement lines the entry up as the approved segments do. */
+function agreesWithApproved(
+  placement: CatalogEntrySeasonPlacement | null,
+  approved: CatalogEntrySeasonPlacement,
+): boolean {
+  if (placement?.season !== approved.season) return false;
+  const only = approved.approved?.length === 1 ? approved.approved[0]! : null;
+  return (
+    placement.rule !== "split_episodes" &&
+    only?.targetEpisodeStart === 1 &&
+    only.episodeStart === 1 + (placement.episodeOffset ?? 0)
+  );
 }
 
 /** `structure`'s seasons when the media's external IDs hold its TMDB ID, confirmed; else null. */
@@ -2366,6 +2731,18 @@ export function rebaseCatalogEntrySegments<
   placement: CatalogEntrySeasonPlacement,
   targetBaseline: BaselineSource,
 ): S[] {
+  if (placement.approved) {
+    const { approved } = placement;
+    return segments.flatMap((s) =>
+      s.season === 1 && s.baseline === sourceBaseline
+        ? approvedEpisodes(s, placement, approved).map((moved) => ({
+            ...s,
+            ...moved,
+            baseline: targetBaseline,
+          }))
+        : [s],
+    );
+  }
   return segments.map((s) => {
     if (s.season !== 1 || s.baseline !== sourceBaseline) return s;
     const moved = { ...s, season: placement.season, baseline: targetBaseline };
@@ -2380,6 +2757,62 @@ export function rebaseCatalogEntrySegments<
     return coversWholeCatalogEntrySeason(s, placement)
       ? { ...moved, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1, nonLinear: true }
       : { ...moved, nonLinear: true, needsReview: true };
+  });
+}
+
+/**
+ * One segment of the source's own season 1 where the approved segments put its episodes (#540): its
+ * part in each of them, at the positions it had. With S3 E1–5 approved at the entry's position 2,
+ * a collection's S1 E1–3 at position 1 is S3 E1–2 at position 2. A non-linear segment has no
+ * positions to cut: one covering the whole entry covers the approved range; a partial one keeps its
+ * start and is flagged.
+ */
+function approvedEpisodes(
+  segment: {
+    episodeStart: number;
+    episodeEnd: number | null;
+    targetEpisodeStart: number;
+    nonLinear?: boolean;
+  },
+  placement: CatalogEntrySeasonPlacement,
+  approved: readonly NormalizedSegment[],
+): Array<{
+  season: number;
+  episodeStart: number;
+  episodeEnd: number | null;
+  targetEpisodeStart: number;
+  needsReview?: boolean;
+}> {
+  if (segment.nonLinear && coversWholeCatalogEntrySeason(segment, placement)) {
+    const open = approved.some((a) => a.episodeEnd === null);
+    return [
+      {
+        season: placement.season,
+        episodeStart: Math.min(...approved.map((a) => a.episodeStart)),
+        episodeEnd: open ? null : Math.max(...approved.map((a) => a.episodeEnd!)),
+        targetEpisodeStart: segment.targetEpisodeStart,
+      },
+    ];
+  }
+  const last = segment.episodeEnd ?? Number.POSITIVE_INFINITY;
+  return approved.flatMap((a) => {
+    const from = a.targetEpisodeStart;
+    const to =
+      a.episodeEnd === null ? Number.POSITIVE_INFINITY : from + a.episodeEnd - a.episodeStart;
+    const start = Math.max(segment.episodeStart, from);
+    const end = Math.min(last, to);
+    if (end < start) return [];
+    return [
+      {
+        season: placement.season,
+        episodeStart: a.episodeStart + start - from,
+        episodeEnd: end === Number.POSITIVE_INFINITY ? null : a.episodeStart + end - from,
+        targetEpisodeStart: segment.nonLinear
+          ? segment.targetEpisodeStart
+          : segment.targetEpisodeStart + start - segment.episodeStart,
+        ...(segment.nonLinear ? { needsReview: true } : {}),
+      },
+    ];
   });
 }
 
@@ -2961,6 +3394,53 @@ export async function loadMediaMergeCandidateSnapshotInTx(
   };
 }
 
+/** Overlaps within one platform variant of the media, which moving its segments may bring (#543). */
+function variantConflict(media: MergeCandidateMediaSnapshot): {
+  conflict: { variantId: string; errors: string[] } | null;
+} {
+  const variants = new Set(media.associations.flatMap((a) => (a.variantId ? [a.variantId] : [])));
+  for (const variantId of variants) {
+    const result = validateVariantSegments(
+      media.associations
+        .filter((a) => a.variantId === variantId && a.status !== "delisted")
+        .map((a) => ({ associationId: a.id, segments: a.segments })),
+      { baseline: media.baseline },
+    );
+    if (!result.valid)
+      return { conflict: { variantId, errors: result.errors.map((e) => e.message) } };
+  }
+  return { conflict: null };
+}
+
+/**
+ * What of the source approved segments would leave without a place on the target (#540): an
+ * association or an unresolved change request outside the entry's own season 1, on no approved
+ * episode, or covering the whole media, which on the target would read as the whole series.
+ */
+async function approvedSegmentsLeaveUnmappedInTx(
+  trx: DbExecutor,
+  source: MergeCandidateMediaSnapshot,
+  placement: CatalogEntrySeasonPlacement,
+  targetBaseline: BaselineSource,
+): Promise<Record<string, unknown> | null> {
+  const baseline = source.baseline!;
+  const unmapped = (segments: readonly NormalizedSegment[]) =>
+    !segments.every((s) => s.season === 1 && s.baseline === baseline) ||
+    rebaseCatalogEntrySegments(segments, baseline, placement, targetBaseline).length === 0;
+  const association = source.associations.find((a) => unmapped(a.segments));
+  if (association) return { namespace: association.namespace, nativeId: association.nativeId };
+  const requests = await trx
+    .selectFrom("change_requests")
+    .select(["id", "segments"])
+    .where("media_id", "=", source.id)
+    .where("status", "in", ["pending_evidence", "needs_review"])
+    .execute();
+  const request = requests.find(
+    (r) => (r.segments ?? []).length > 0 && unmapped(r.segments as NormalizedSegment[]),
+  );
+  return request ? { changeRequestId: request.id } : null;
+}
+
 /**
  * Verifies identity-chain, snapshot compatibility, lock safety, and exclusive catalog bounds
  * before automatically merging duplicate media inside a transaction.
@@ -3022,6 +3502,14 @@ export async function verifyAutoMergeEligibilityInTx(
 
   const picked = selectCanonicalMergeTarget(snapA, snapB);
   let target = picked.target;
+  // The target's own entry is confirmed on a later season of the series it holds: the whole target
+  // moves onto TMDB's numbering first, or stays out of any placement on it (#543).
+  const heldSeasonsOfTarget = heldTmdbSeasons(target.externalIds, input.targetTmdbSeasons);
+  const heldEntry = isCatalogEntrySource(picked.source, target)
+    ? ownEntryOnHeldSeries(target, heldSeasonsOfTarget)
+    : null;
+  if (heldEntry?.placement)
+    target = moveTargetOntoHeldSeries(target, heldEntry.placement, heldSeasonsOfTarget!);
   // A verified episode range is the entry's placement; it applies only with the entry as source.
   const range = input.catalogEntryPlacement ?? null;
   let placement: CatalogEntrySeasonPlacement | null;
@@ -3031,13 +3519,19 @@ export async function verifyAutoMergeEligibilityInTx(
   // that follows reports it.
   let unplaced: { reason: string; details: Record<string, unknown> } | null = null;
   // Where the target's own entry moves first, on TMDB, when it is a later season (#272).
-  let targetEntryPlacement: CatalogEntrySeasonPlacement | null = null;
+  let targetEntryPlacement: CatalogEntrySeasonPlacement | null = heldEntry?.placement ?? null;
+  let approvedEntryPlacement: ApprovedCatalogEntryPlacement | null = null;
   // The season names of the TMDB series the target holds, confirmed (#347).
   const tmdbNames = heldTmdbSeasonNames(target.externalIds, input.targetTmdbSeasons);
   // The pair matched by an IMDb/TVDB ID the target holds (#511): mergeMediaInTx places alike.
   const sharesSeriesExternalId = sharesHeldSeriesExternalId(
     input.matchedExternalId,
     target,
+    input.targetTmdbSeasons,
+  );
+  const matchedSeriesId = matchesHeldSeriesId(
+    input.matchedExternalId,
+    target.externalIds,
     input.targetTmdbSeasons,
   );
   if (range) {
@@ -3058,7 +3552,7 @@ export async function verifyAutoMergeEligibilityInTx(
   } else {
     // mergeMediaInTx applies the same rebase, so the checks below see the positions it will write.
     const placed = placeCatalogEntrySeasonWithTmdb(
-      { ...picked.source, sharesSeriesExternalId },
+      { ...picked.source, sharesSeriesExternalId, matchedSeriesId },
       {
         ...target,
         countsInParts: holdsCatalogEntryInParts(
@@ -3080,14 +3574,29 @@ export async function verifyAutoMergeEligibilityInTx(
         details: placed.refused.details,
       };
     placement = placed.placement;
+    // A request the review agent approved already says where the entry goes (#540). A premiere
+    // refused above still stops the merge: it contradicts the entry's own title or subject.
+    const approved = input.approvedCatalogEntry
+      ? approvedCatalogEntryPlacement(
+          picked.source,
+          target,
+          input.approvedCatalogEntry,
+          heldSeasonsOfTarget,
+        )
+      : null;
+    if (approved && !agreesWithApproved(placement, approved.placement)) {
+      approvedEntryPlacement = approved;
+      placement = approved.placement;
+    }
+    const seasons = approvedEntryPlacement ? approvedEntryPlacement.seasons : placed.seasons;
     // The merge gives the target TMDB's seasons too: check against them (#262), with the target's
     // own entry already moved onto the TMDB season it is (#272).
-    const { targetPlacement } = placed;
-    targetEntryPlacement = targetPlacement;
-    if (placed.seasons)
+    const targetPlacement = approvedEntryPlacement ? null : placed.targetPlacement;
+    targetEntryPlacement = targetPlacement ?? targetEntryPlacement;
+    if (seasons)
       target = {
         ...target,
-        seasons: [...placed.seasons],
+        seasons: [...seasons],
         associations: targetPlacement
           ? target.associations.map((a) => ({
               ...a,
@@ -3107,7 +3616,7 @@ export async function verifyAutoMergeEligibilityInTx(
     const secondPart =
       (titleSeasonPart(picked.source.title) ?? titleSeasonPart(picked.source.originalTitle))
         ?.part === 2;
-    if (!placement?.premiere && (placement === null || secondPart)) {
+    if (!approved && !placement?.premiere && (placement === null || secondPart)) {
       const gap = placeCatalogEntryInEpisodeGap(
         picked.source,
         target,
@@ -3146,6 +3655,57 @@ export async function verifyAutoMergeEligibilityInTx(
   if (placement === null && !unplaced) {
     const mismatch = namedSeasonCountMismatch(picked.source, target);
     if (mismatch) unplaced = { reason: "named_season_count_mismatch", details: mismatch };
+  }
+  // Its own entry is on a later season, yet its segments can't all be moved there: whatever lands
+  // beside them would share numbers that mean different episodes (#543).
+  if (
+    heldEntry &&
+    !heldEntry.placement &&
+    placement !== null &&
+    targetEntryPlacement?.season !== heldEntry.season
+  )
+    return {
+      eligible: false,
+      blockReason: "target_entry_season_unproven",
+      sourceMediaId: picked.source.id,
+      targetMediaId: target.id,
+      details: { targetEntrySeason: heldEntry.season, season: placement.season },
+    };
+  if (heldEntry?.placement) {
+    // The target moves only for a source placed beside its entry: an unplaced one says nothing.
+    if (placement === null)
+      return {
+        eligible: false,
+        blockReason: unplaced?.reason ?? "season_not_in_held_series",
+        sourceMediaId: picked.source.id,
+        targetMediaId: target.id,
+        details: { targetEntrySeason: heldEntry.season, ...unplaced?.details },
+      };
+    const { conflict } = variantConflict(target);
+    if (conflict)
+      return {
+        eligible: false,
+        blockReason: `conflicting_variant:${conflict.variantId}`,
+        sourceMediaId: picked.source.id,
+        targetMediaId: target.id,
+        details: conflict,
+      };
+  }
+  if (approvedEntryPlacement?.placement.approved) {
+    const unmapped = await approvedSegmentsLeaveUnmappedInTx(
+      trx,
+      picked.source,
+      approvedEntryPlacement.placement,
+      target.baseline!,
+    );
+    if (unmapped)
+      return {
+        eligible: false,
+        blockReason: "approved_segments_leave_unmapped",
+        sourceMediaId: picked.source.id,
+        targetMediaId: target.id,
+        details: unmapped,
+      };
   }
   // The target's own entry, open-ended on the season the 年番 is numbered on in, stops at its own
   // last episode (#249): mergeMediaInTx writes the same bound.
@@ -3531,6 +4091,8 @@ export async function verifyAutoMergeEligibilityInTx(
     sharedCollections,
     joinedCollections,
     sharesSeriesExternalId,
+    matchedSeriesId,
+    ...(approvedEntryPlacement ? { approvedEntryPlacement } : {}),
     placedSeason: placement?.season ?? null,
     displacedSeedAssociationIds,
     ...(range

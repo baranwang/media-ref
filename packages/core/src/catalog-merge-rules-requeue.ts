@@ -48,8 +48,14 @@ import { sql } from "kysely";
  *   as `disjoint_collection_positions` (`collectionJoinOnHeldSeries`, #524).
  * - 7: an entry titled as TMDB names the season it is placed on (「奇妙萌可之奇迹公主」, tv:136915's
  *   S7) passes the title check on a confirmed parent, not `title_mismatch` (#527).
+ * - 8: segments the review agent approved place the entry when the approval merges its media (#540);
+ *   a season its title names, of its year, up to five episodes short of TMDB's count, placed whole
+ *   non-linear on a series matched by ID (`namedSeasonNearCount`, #542); a single-season parent
+ *   whose own entry is confirmed on a later TMDB season, or one episode over the season its title's
+ *   number names, moves there first, so the series' other seasons merge (`ownEntryOnHeldSeries`,
+ *   `targetEntryOnTmdb`, #543).
  */
-export const CATALOG_MERGE_RULES_VERSION = 7;
+export const CATALOG_MERGE_RULES_VERSION = 8;
 
 /** Demands moved per sweep. The scheduler's daily budget still bounds how many run. */
 export const CATALOG_MERGE_RULES_REQUEUE_BATCH_SIZE = 100;

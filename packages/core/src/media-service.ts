@@ -354,6 +354,14 @@ function parseJsonArray<T>(raw: unknown): T[] {
 }
 
 /**
+ * Whether the review agent approved this request: it then checked the segments against the entry
+ * and the series, and the merge takes them as the entry's place (#540).
+ */
+function reviewAgentApproved(evidence: JsonObject | null): boolean {
+  return parseJsonObject(evidence?.reviewAgent)?.verdict === "approve";
+}
+
+/**
  * Whether the review agent approved this request and explained its `title_mismatch` (#445): the
  * request itself then says the collection and the catalog entry are one work under two titles.
  */
@@ -2734,6 +2742,10 @@ export async function approveChangeRequestInTransaction(
           extraTitlesByMediaId,
           acquireMergeLocks: true,
           targetTmdbSeasons,
+          // Where the request the review agent approved puts the entry on its media (#540).
+          approvedCatalogEntry: reviewAgentApproved(parsedEvidence)
+            ? { mediaId, namespace, nativeId, segments: requestedSegments }
+            : null,
           now,
         });
 
@@ -2743,17 +2755,30 @@ export async function approveChangeRequestInTransaction(
           break;
         }
         mergedAny = true;
-        if (mergeAttempt.targetMediaId !== mediaId) {
-          mediaId = mergeAttempt.targetMediaId;
-          const reloaded = await resolveCanonicalMediaById(trx, mediaId);
-          if (!reloaded) {
-            throw new MediaServiceError(
-              "MEDIA_NOT_FOUND",
-              404,
-              `Canonical target media not found: ${mediaId}`,
-            );
-          }
-          media = reloaded;
+        const redirected = mergeAttempt.targetMediaId !== mediaId;
+        mediaId = mergeAttempt.targetMediaId;
+        // Reloaded even for the same media: the merge may have given it TMDB's seasons.
+        const reloaded = await resolveCanonicalMediaById(trx, mediaId);
+        if (!reloaded) {
+          throw new MediaServiceError(
+            "MEDIA_NOT_FOUND",
+            404,
+            `Canonical target media not found: ${mediaId}`,
+          );
+        }
+        // The merge moved the media onto TMDB's numbering (#543), and the approved segments still
+        // speak in the one it had: refused, and the merge rolled back with it.
+        const renumbered =
+          !redirected &&
+          reloaded.baseline !== media.baseline &&
+          requestedSegments.some((s) => s.baseline !== reloaded.baseline);
+        media = reloaded;
+        if (renumbered) {
+          allMerged = false;
+          mergeBlockReason = "target_numbering_changed";
+          break;
+        }
+        if (redirected) {
           await acquireAdvisoryLock(
             trx,
             ADVISORY_LOCK_CLASSES.MEDIA_NAMESPACE,
