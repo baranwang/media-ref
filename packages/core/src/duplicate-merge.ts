@@ -20,6 +20,7 @@ import {
   titlesWithoutPlacedSeasonYear,
   tmdbSeasonStructure,
   verifyAutoMergeEligibilityInTx,
+  type ApprovedCatalogEntry,
   type CatalogEntryRange,
   type MergeCandidateMediaSnapshot,
   type TmdbSeasonEpisodes,
@@ -65,6 +66,8 @@ export interface VerifyAndAutoMergeDuplicateInput {
   targetSeasonEpisodes?: TmdbSeasonEpisodes | null;
   /** The external ID the pair was matched by, found for the explored media upstream (#511). */
   matchedExternalId?: { namespace: string; nativeId: string } | null;
+  /** The catalog entry an approved change request puts on one of the two media (#540). */
+  approvedCatalogEntry?: ApprovedCatalogEntry | null;
   now?: Date;
 }
 
@@ -145,6 +148,7 @@ export async function verifyAndAutoMergeDuplicateMediaInTx(
     targetTmdbSeasons: input.targetTmdbSeasons ?? null,
     targetSeasonEpisodes: input.targetSeasonEpisodes ?? null,
     matchedExternalId: input.matchedExternalId ?? null,
+    approvedCatalogEntry: input.approvedCatalogEntry ?? null,
   });
 
   if (!eligibility.eligible) {
@@ -189,6 +193,8 @@ export async function verifyAndAutoMergeDuplicateMediaInTx(
       displacedSeedAssociationIds: eligibility.displacedSeedAssociationIds,
       joinedSeasonCollections: eligibility.joinedCollections,
       sharesSeriesExternalId: eligibility.sharesSeriesExternalId,
+      matchedSeriesId: eligibility.matchedSeriesId,
+      approvedEntryPlacement: eligibility.approvedEntryPlacement ?? null,
       now,
     });
   } catch (error) {

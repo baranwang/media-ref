@@ -37,7 +37,11 @@ import {
   heldEntryPremiere,
   placeCatalogEntryByPremiere,
   placeCatalogEntrySeasonWithTmdb,
+  isCatalogEntrySource,
+  loadMediaMergeCandidateSnapshotInTx,
+  ownEntryOnHeldSeries,
   placeOwnCatalogEntryOnTmdbSeries,
+  type ApprovedCatalogEntryPlacement,
   preferSourceAssociation,
   rebaseCatalogEntrySegments,
   requestedCatalogEntrySeason,
@@ -306,6 +310,17 @@ export interface MergeMediaInput {
    * counts it in segments, as the check placed it.
    */
   sharesSeriesExternalId?: boolean;
+  /**
+   * Whether the check found the pair matched by an ID of the TMDB series the target holds
+   * (`matchesHeldSeriesId`, #542): a season the source's title names then places a few episodes
+   * short of TMDB's count, as the check placed it.
+   */
+  matchedSeriesId?: boolean;
+  /**
+   * Where the approved change request the merge serves put the source's entry, as the check found
+   * it on the same rows under the same locks (#540). It replaces the automatic placement.
+   */
+  approvedEntryPlacement?: ApprovedCatalogEntryPlacement | null;
   now?: Date;
 }
 
@@ -2083,6 +2098,7 @@ function rebasedSourceBaseline(input: RebaseMigratedChangeRequestsInput): Baseli
       (placement.season === 1 &&
         placement.rule !== "split_episodes" &&
         !boundsOpenEndAtEntryCount(placement) &&
+        !placement.approved &&
         !placement.episodeOffset))
   ) {
     // Same baseline and the same season: the requests' coordinates are already the target's.
@@ -2345,6 +2361,99 @@ async function placeCatalogEntrySegmentsInTx(
         .where("is_external_id", "=", false),
     )
     .execute();
+}
+
+/**
+ * Moves the source's own season-1 segments where an approved change request puts their episodes
+ * (#540). Unlike a move of the whole season, it may cut a collection's segment or leave out an
+ * episode the request maps nowhere, so each association it cuts gets a revision.
+ */
+async function placeApprovedEntrySegmentsInTx(
+  trx: Transaction<Database>,
+  input: {
+    mediaId: string;
+    sourceBaseline: BaselineSource;
+    targetBaseline: BaselineSource;
+    placement: CatalogEntrySeasonPlacement;
+    actorUserId: string | null;
+    reason: string;
+    now: Date;
+  },
+): Promise<void> {
+  const associations = await trx
+    .selectFrom("associations")
+    .select(["id", "variant_id", "status"])
+    .where("media_id", "=", input.mediaId)
+    .where("is_external_id", "=", false)
+    .where("status", "!=", "delisted")
+    .orderBy("id")
+    .execute();
+  const segmentsByAssoc = await loadSegmentsByAssociationIds(
+    trx,
+    associations.map((a) => a.id),
+  );
+  for (const association of associations) {
+    const before = segmentsByAssoc.get(association.id) ?? [];
+    if (before.length === 0) continue;
+    const after = rebaseCatalogEntrySegments(
+      before,
+      input.sourceBaseline,
+      input.placement,
+      input.targetBaseline,
+    );
+    // The eligibility check refuses such a merge: no segments would mean the whole series.
+    if (after.length === 0)
+      throw new MediaSyncError(
+        "SEGMENT_OVERLAP",
+        409,
+        `The approved segments leave association ${association.id} unmapped`,
+      );
+    await trx.deleteFrom("segments").where("association_id", "=", association.id).execute();
+    await trx
+      .insertInto("segments")
+      .values(
+        after.map((seg) => ({
+          association_id: association.id,
+          season: seg.season,
+          episode_start: seg.episodeStart,
+          episode_end: seg.episodeEnd,
+          target_episode_start: seg.targetEpisodeStart,
+          baseline: seg.baseline,
+          non_linear: seg.nonLinear,
+          needs_review: seg.needsReview,
+        })),
+      )
+      .execute();
+    const length = (s: { episodeStart: number; episodeEnd: number | null }) =>
+      s.episodeEnd === null ? null : s.episodeEnd - s.episodeStart;
+    const cut =
+      after.length !== before.length || after.some((s, i) => length(s) !== length(before[i]!));
+    if (!cut) continue;
+    const latest = await trx
+      .selectFrom("association_revisions")
+      .select(sql<number | null>`max(revision_number)`.as("max_rev"))
+      .where("association_id", "=", association.id)
+      .executeTakeFirst();
+    const revision = await trx
+      .insertInto("association_revisions")
+      .values({
+        association_id: association.id,
+        revision_number: (latest?.max_rev ?? 0) + 1,
+        change_request_id: null,
+        variant_id: association.variant_id,
+        status: association.status,
+        segments: JSON.stringify(after),
+        actor_user_id: input.actorUserId,
+        reason: `${input.reason}; approved_segments: S${input.placement.season}`,
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await trx
+      .updateTable("associations")
+      .set({ current_revision_id: revision.id, updated_at: input.now })
+      .where("id", "=", association.id)
+      .execute();
+  }
 }
 
 /**
@@ -2824,7 +2933,37 @@ export async function mergeMediaInTx(
     title: source.title,
     originalTitle: source.original_title,
     sharesSeriesExternalId: input.sharesSeriesExternalId === true,
+    matchedSeriesId: input.matchedSeriesId === true,
   };
+  const tmdbIds = input.targetTmdbSeasons
+    ? await trx
+        .selectFrom("associations")
+        .select(["namespace", "native_id as nativeId", "status"])
+        .where("media_id", "=", canonicalTarget.id)
+        .where("is_external_id", "=", true)
+        .where("namespace", "=", "tmdb")
+        .execute()
+    : [];
+  const tmdbSeasons = heldTmdbSeasons(tmdbIds, input.targetTmdbSeasons);
+  // The target's own entry, confirmed on a later season of the series it holds (#543): the target
+  // moves onto TMDB's numbering and baseline, as the eligibility check moved it.
+  const ownTargetBaseline = canonicalTarget.baseline;
+  const ownTargetSeasons = seasonsOf(canonicalTarget.id);
+  const heldEntryPlacement =
+    tmdbSeasons &&
+    isCatalogEntrySource(sourceSide, { baseline: ownTargetBaseline, seasons: ownTargetSeasons })
+      ? (ownEntryOnHeldSeries(
+          {
+            baseline: ownTargetBaseline,
+            seasons: ownTargetSeasons,
+            associations:
+              (await loadMediaMergeCandidateSnapshotInTx(trx, canonicalTarget.id))?.associations ??
+              [],
+          },
+          tmdbSeasons,
+        )?.placement ?? null)
+      : null;
+  if (heldEntryPlacement) canonicalTarget.baseline = "tmdb";
   // The target's catalog entries already in parts tell the eligibility check's placement (#338).
   const targetEntrySegments = await trx
     .selectFrom("segments")
@@ -2844,7 +2983,7 @@ export async function mergeMediaInTx(
     .where("associations.status", "in", ["confirmed", "seed_unconfirmed"])
     .where("segments.non_linear", "=", true)
     .execute();
-  const targetSeasons = seasonsOf(canonicalTarget.id);
+  const targetSeasons = heldEntryPlacement ? [...tmdbSeasons!] : ownTargetSeasons;
   const targetSide = {
     baseline: canonicalTarget.baseline,
     seasons: targetSeasons,
@@ -2900,20 +3039,16 @@ export async function mergeMediaInTx(
             );
     }
     placement = requested.placement;
+  } else if (input.approvedEntryPlacement) {
+    ({ placement, seasons: adoptedSeasons } = input.approvedEntryPlacement);
   } else {
-    const tmdbIds = input.targetTmdbSeasons
-      ? await trx
-          .selectFrom("associations")
-          .select(["namespace", "native_id as nativeId", "status"])
-          .where("media_id", "=", canonicalTarget.id)
-          .where("is_external_id", "=", true)
-          .where("namespace", "=", "tmdb")
-          .execute()
-      : [];
-    const tmdbSeasons = heldTmdbSeasons(tmdbIds, input.targetTmdbSeasons);
     const placed = placeCatalogEntrySeasonWithTmdb(
       // A season split into segments (#511) is placed only on the TMDB series the target holds.
-      { ...sourceSide, sharesSeriesExternalId: sourceSide.sharesSeriesExternalId && !!tmdbSeasons },
+      {
+        ...sourceSide,
+        sharesSeriesExternalId: sourceSide.sharesSeriesExternalId && !!tmdbSeasons,
+        matchedSeriesId: sourceSide.matchedSeriesId && !!tmdbSeasons,
+      },
       targetSide,
       tmdbSeasons,
       heldTmdbSeasonNames(tmdbIds, input.targetTmdbSeasons),
@@ -2925,6 +3060,17 @@ export async function mergeMediaInTx(
     targetPlacement = placed.targetPlacement;
   }
 
+  if (heldEntryPlacement) {
+    if (placement === null)
+      throw new MediaSyncError(
+        "TARGET_SEASON_NOT_APPLICABLE",
+        409,
+        `Source media ${source.id} is on no season of the TMDB series target ${canonicalTarget.id} holds`,
+      );
+    adoptedSeasons ??= tmdbSeasons;
+    targetPlacement = heldEntryPlacement;
+  }
+
   // The revisions say which premiere placed the entry (ADR 0009).
   if (placement?.premiere)
     reason =
@@ -2934,12 +3080,12 @@ export async function mergeMediaInTx(
   // Lock order steps 3 and 4: job rows, then request rows, before any request is written. The
   // target's own requests move with its entry (#272): fenced first, rewritten after both fences.
   const targetRebaseInput: RebaseMigratedChangeRequestsInput | null =
-    targetPlacement && canonicalTarget.baseline
+    targetPlacement && ownTargetBaseline
       ? {
           sourceMediaId: canonicalTarget.id,
-          sourceBaseline: canonicalTarget.baseline,
+          sourceBaseline: ownTargetBaseline,
           targetMediaId: canonicalTarget.id,
-          targetBaseline: canonicalTarget.baseline,
+          targetBaseline: canonicalTarget.baseline!,
           placement: targetPlacement,
           actorUserId: input.actorUserId,
           now,
@@ -2963,7 +3109,7 @@ export async function mergeMediaInTx(
     // baseline: its segments and requests move there before the source lands beside them.
     await placeCatalogEntrySegmentsInTx(trx, {
       mediaId: canonicalTarget.id,
-      sourceBaseline: canonicalTarget.baseline!,
+      sourceBaseline: ownTargetBaseline!,
       targetBaseline: canonicalTarget.baseline!,
       placement: targetPlacement,
       targetSeasons: adoptedSeasons,
@@ -3041,7 +3187,17 @@ export async function mergeMediaInTx(
       now,
     });
   }
-  if (placement !== null) {
+  if (placement?.approved) {
+    await placeApprovedEntrySegmentsInTx(trx, {
+      mediaId: source.id,
+      sourceBaseline: source.baseline!,
+      targetBaseline: canonicalTarget.baseline!,
+      placement,
+      actorUserId: input.actorUserId,
+      reason: reason ?? "media_merge",
+      now,
+    });
+  } else if (placement !== null) {
     await placeCatalogEntrySegmentsInTx(trx, {
       mediaId: source.id,
       sourceBaseline: source.baseline!,
@@ -3054,10 +3210,15 @@ export async function mergeMediaInTx(
   if (adoptedSeasons) {
     // TMDB only adds seasons to the ones the target lists (#262), or the target's own entry has
     // already moved onto the TMDB season it is (#272), or TMDB's other seasons join the target's
-    // own ones, which stay as they are (#291): no other segment of it moves.
+    // own ones, which stay as they are (#291): no other segment of it moves. A target moved onto
+    // its TMDB series whole (#543) takes its baseline too.
     await trx
       .updateTable("media")
-      .set({ seasons: JSON.stringify(adoptedSeasons), updated_at: now })
+      .set({
+        seasons: JSON.stringify(adoptedSeasons),
+        baseline: canonicalTarget.baseline,
+        updated_at: now,
+      })
       .where("id", "=", canonicalTarget.id)
       .execute();
   }
