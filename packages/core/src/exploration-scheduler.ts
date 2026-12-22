@@ -103,6 +103,11 @@ export const DEFAULT_EXPLORATION_BATCH_TIME_BUDGET_MS = 5 * 60 * 1000;
 const MIN_SEASON_RUN_MS = 90 * 1000;
 /** Wait before a demand with a transient outcome (a source down, a timeout) is explored again. */
 export const DEFAULT_EXPLORATION_TRANSIENT_RETRY_DELAY_MS = 60 * 60 * 1000;
+/**
+ * A demand due for longer than this can take the one place each batch keeps for the longest wait
+ * (#528). Without it, demands asked for once wait forever while hotter ones fill the daily budget.
+ */
+export const EXPLORATION_OVERDUE_MS = 24 * 60 * 60 * 1000;
 
 const UTC_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const POSITIVE_INT_STRING_PATTERN = /^[1-9]\d*$/;
@@ -1104,9 +1109,13 @@ export async function scheduleExplorationJobs(
     const busyJobDemandIds = new Set<string>();
     const supersededByDemand = new Map<string, readonly string[]>();
 
+    // One place per batch goes to the demand due the longest, tried once; the rest go by demand
+    // (#528). A batch of one goes by demand alone.
+    let overduePlace = maxToClaim > 1;
+
     while (scheduledJobs.length < maxToClaim) {
       const needed = maxToClaim - scheduledJobs.length;
-      const candidates = await trx
+      const eligible = trx
         .selectFrom("demands")
         .selectAll()
         .where("namespace_group", "in", eligibleGroups)
@@ -1130,15 +1139,30 @@ export async function scheduleExplorationJobs(
               ),
             ),
           ]),
-        )
+        );
+      const overdue = overduePlace
+        ? await eligible
+            .where("status", "in", ["open", "not_found"])
+            .where("next_eligible_at", "<=", new Date(now.getTime() - EXPLORATION_OVERDUE_MS))
+            .orderBy("next_eligible_at", "asc")
+            .orderBy("id", "asc")
+            .limit(1)
+            .forUpdate()
+            .skipLocked()
+            .execute()
+        : [];
+      overduePlace = false;
+      const byDemand = await eligible
+        .$if(overdue.length > 0, (qb) => qb.where("id", "!=", overdue[0]!.id))
         .orderBy("demand_count", "desc")
         .orderBy("last_demanded_at", "desc")
         .orderBy("created_at", "asc")
         .orderBy("id", "asc")
-        .limit(needed)
+        .limit(needed - overdue.length)
         .forUpdate()
         .skipLocked()
         .execute();
+      const candidates = [...overdue, ...byDemand];
 
       if (candidates.length === 0) {
         break;
