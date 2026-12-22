@@ -456,7 +456,7 @@ function magpieFetch(magpie: MagpieConfig): typeof fetch {
       ...(request.method !== "GET" && request.method !== "HEAD"
         ? { body: await request.text() }
         : {}),
-      signal: init?.signal ?? request.signal,
+      signal: transportSignal(init?.signal ?? request.signal, `magpie ${url.pathname}`),
     });
     const isResponsesStream =
       url.pathname.endsWith("/responses") &&
@@ -741,6 +741,32 @@ export function combineAbortSignals(
   return signal ?? timeoutSignal;
 }
 
+/**
+ * The signal one platform `fetch` gets: aborts with `signal`, but a reason of our own (a plain
+ * `Error`, such as the session budget's) is replaced by one naming the call. The runtime sometimes
+ * reports an abort reason as an uncaught exception though every promise of ours is handled (#532).
+ * All calls of a session shared one reason, so the report could not tell which call it came from: a
+ * named reason is this fetch's, a bare one was rejected by our own code. A timeout's or a plain
+ * abort's `DOMException` passes unchanged.
+ */
+function transportSignal(signal: AbortSignal, call: string): AbortSignal {
+  const controller = new AbortController();
+  const abort = () => {
+    const reason: unknown = signal.reason;
+    controller.abort(
+      reason instanceof Error && reason.name === "Error"
+        ? new Error(`${reason.message} (${call})`, { cause: reason })
+        : reason,
+    );
+  };
+  if (signal.aborted) {
+    abort();
+  } else {
+    signal.addEventListener("abort", abort, { once: true });
+  }
+  return controller.signal;
+}
+
 export function raceWithAbortSignal<T>(
   work: Promise<T>,
   signal?: AbortSignal,
@@ -779,7 +805,10 @@ export function createLiveOutboundClient(options: LiveOutboundClientOptions = {}
 
   return {
     async fetchExternal(request) {
-      const signal = combineAbortSignals(request.signal, request.timeoutMs);
+      const signal = combineAbortSignals(
+        request.signal && transportSignal(request.signal, `fetch ${request.namespace}`),
+        request.timeoutMs,
+      );
       let resolved: { url: string; headers?: Record<string, string> };
       let response: Response;
       if (options.proxyConfig?.[request.namespace]?.mode === "egress") {
