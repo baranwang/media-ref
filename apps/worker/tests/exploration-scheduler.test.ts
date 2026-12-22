@@ -836,6 +836,61 @@ describe("Exploration scheduler (#28)", () => {
     },
   );
 
+  // Illustrative media: hot demands always fill the batch, two cold ones have waited for days.
+  test("keeps one place per batch for the demand due the longest, once over a day (#528)", async () => {
+    const testDb = await createTestDb();
+    handles.push(testDb);
+    const now = new Date("2026-12-22T00:00:00.000Z");
+    const hoursAgo = (hours: number) => new Date(now.getTime() - hours * 3_600_000);
+    const seed = async (title: string, demandCount: number, dueSince: Date) => {
+      const media = await testDb.writeDb
+        .insertInto("media")
+        .values({
+          type: "tv",
+          baseline: "douban",
+          title,
+          year: 2020,
+          seasons: JSON.stringify([{ season: 1, episodeCount: 24, airYear: 2020 }]),
+        })
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      await testDb.writeDb
+        .insertInto("demands")
+        .values({
+          media_id: media.id,
+          season: 1,
+          namespace_group: "catalog",
+          demand_count: demandCount,
+          status: "not_found",
+          not_found_count: 1,
+          next_eligible_at: dueSince,
+          last_demanded_at: dueSince,
+        })
+        .execute();
+      return media.id;
+    };
+    const hot = [];
+    for (let i = 0; i < 6; i++) hot.push(await seed(`Hot ${i}`, 20 - i, hoursAgo(1)));
+    const coldest = await seed("Cold, due three days", 1, hoursAgo(72));
+    const cold = await seed("Cold, due two days", 1, hoursAgo(48));
+    const recent = await seed("Cold, due 23 hours", 1, hoursAgo(23));
+
+    const run = async (batchSize: number) =>
+      (
+        await scheduleExplorationJobs(testDb.writeDb, {
+          now,
+          config: { batchSize, dailyBudget: 100 },
+        })
+      ).jobs.map((job) => (job.payload as { mediaId: string }).mediaId);
+
+    // A batch of one goes by demand alone.
+    expect(await run(1)).toEqual([hot[0]]);
+    expect(await run(2)).toEqual([coldest, hot[1]]);
+    expect(await run(3)).toEqual([cold, hot[2], hot[3]]);
+    // Nothing else is over a day due: the whole batch goes by demand.
+    expect(await run(3)).toEqual([hot[4], hot[5], recent]);
+  });
+
   test("enforces global daily budget cap, claims highest demand_count first, and leaves evidence_check unaffected", async () => {
     const testDb = await createTestDb();
     handles.push(testDb);
