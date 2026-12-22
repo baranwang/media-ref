@@ -198,13 +198,12 @@ async function fetchViaEgress(
       throw new Error(`Egress relay only forwards https URLs, got ${target.protocol}`);
     }
     headers.set(EGRESS_HOST_HEADER, target.hostname);
-    const response = await egress.fetch(`http://egress${target.pathname}${target.search}`, {
-      method,
-      headers,
-      body,
-      redirect: "manual",
-      ...(signal !== undefined ? { signal } : {}),
-    });
+    const response = await fetchViaHk(
+      egress,
+      `http://egress${target.pathname}${target.search}`,
+      { method, headers, body, redirect: "manual" },
+      signal,
+    );
     const location = response.headers.get("location");
     const follow = request.redirect === undefined || request.redirect === "follow";
     if (!follow || !location || response.status < 300 || response.status >= 400) {
@@ -450,14 +449,18 @@ function magpieFetch(magpie: MagpieConfig): typeof fetch {
     headers.set("x-hk-service", "magpie");
     headers.set("authorization", `Bearer ${magpie.apiKey}`);
     const url = new URL(request.url);
-    const response = await magpie.fetcher.fetch(`${MAGPIE_ORIGIN}${url.pathname}${url.search}`, {
-      method: request.method,
-      headers,
-      ...(request.method !== "GET" && request.method !== "HEAD"
-        ? { body: await request.text() }
-        : {}),
-      signal: transportSignal(init?.signal ?? request.signal, `magpie ${url.pathname}`),
-    });
+    const response = await fetchViaHk(
+      magpie.fetcher,
+      `${MAGPIE_ORIGIN}${url.pathname}${url.search}`,
+      {
+        method: request.method,
+        headers,
+        ...(request.method !== "GET" && request.method !== "HEAD"
+          ? { body: await request.text() }
+          : {}),
+      },
+      transportSignal(init?.signal ?? request.signal, `magpie ${url.pathname}`),
+    );
     const isResponsesStream =
       url.pathname.endsWith("/responses") &&
       (response.headers.get("content-type") ?? "").includes("text/event-stream");
@@ -744,7 +747,8 @@ export function combineAbortSignals(
 /**
  * The signal one platform `fetch` gets: aborts with `signal`, but a reason of our own (a plain
  * `Error`, such as the session budget's) is replaced by one naming the call. The runtime sometimes
- * reports an abort reason as an uncaught exception though every promise of ours is handled (#532).
+ * reports an abort reason as an uncaught exception though every promise of ours is handled (#532;
+ * `fetchViaHk` avoids the known case).
  * All calls of a session shared one reason, so the report could not tell which call it came from: a
  * named reason is this fetch's, a bare one was rejected by our own code. A timeout's or a plain
  * abort's `DOMException` passes unchanged.
@@ -765,6 +769,63 @@ function transportSignal(signal: AbortSignal, call: string): AbortSignal {
     signal.addEventListener("abort", abort, { once: true });
   }
   return controller.signal;
+}
+
+/**
+ * How long an abort is kept from a fetch over the HK binding that has no response yet. In
+ * production every such fetch aborted within 158 ms of its start was reported, none aborted at
+ * 191 ms or later: about one round trip to HK. The rest is margin.
+ */
+const HK_ABORT_HOLD_MS = 1_000;
+
+/**
+ * A fetch over the HK binding. The runtime reports the abort reason of such a fetch as an uncaught
+ * exception, and the whole invocation as failed, when the abort comes before the tunnel is
+ * connected, though the fetch's own promise is handled (#532, #535). So the caller gets the abort at
+ * once, but the platform fetch only when its response arrives or `HK_ABORT_HOLD_MS` after it began.
+ */
+async function fetchViaHk(
+  fetcher: EgressFetcher,
+  url: string,
+  init: RequestInit,
+  signal: AbortSignal | undefined,
+): Promise<Response> {
+  if (!signal) {
+    return fetcher.fetch(url, init);
+  }
+  signal.throwIfAborted();
+  const controller = new AbortController();
+  const abort = () => controller.abort(signal.reason);
+  const startedAt = performance.now();
+  let connected = false;
+  let hold: ReturnType<typeof setTimeout> | undefined;
+  signal.addEventListener(
+    "abort",
+    () => {
+      const holdMs = connected ? 0 : HK_ABORT_HOLD_MS - (performance.now() - startedAt);
+      if (holdMs > 0) {
+        hold = setTimeout(abort, holdMs);
+      } else {
+        abort();
+      }
+    },
+    { once: true },
+  );
+  const response = fetcher.fetch(url, { ...init, signal: controller.signal }).then(
+    (value) => {
+      connected = true;
+      clearTimeout(hold);
+      if (signal.aborted) {
+        abort(); // Nobody reads this response: end its body.
+      }
+      return value;
+    },
+    (error: unknown) => {
+      clearTimeout(hold);
+      throw error;
+    },
+  );
+  return raceWithAbortSignal(response, signal);
 }
 
 export function raceWithAbortSignal<T>(
