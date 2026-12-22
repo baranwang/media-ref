@@ -12,7 +12,9 @@ export function getRouter() {
     defaultOptions: {
       queries: {
         staleTime: 60_000,
-        retry: 1,
+        // Not while rendering on the server: a catalog read that timed out would wait the full
+        // timeout twice before the visitor gets an answer.
+        retry: import.meta.env.SSR ? 0 : 1,
       },
     },
   });

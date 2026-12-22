@@ -34,8 +34,8 @@ import {
   RiArrowRightUpLine,
   RiGitMergeLine,
 } from "@remixicon/react";
-import { useQueries, useSuspenseQuery } from "@tanstack/react-query";
-import { createFileRoute, Link, notFound, redirect } from "@tanstack/react-router";
+import { useQueries, useQueryErrorResetBoundary, useSuspenseQuery } from "@tanstack/react-query";
+import { createFileRoute, Link, notFound, redirect, useRouter } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { NAMESPACE_LABELS, NamespaceLogo } from "@media-ref/ui/components/brand-logos";
 import { ContributeDrawer } from "#/components/contribute-drawer";
@@ -125,7 +125,32 @@ export const Route = createFileRoute("/media/$mediaId")({
   },
   component: MediaDetailPage,
   notFoundComponent: MediaNotFound,
+  errorComponent: MediaLoadFailed,
 });
+
+/** The page's data could not be read, for example while the catalog site it comes from is down. */
+function MediaLoadFailed() {
+  const router = useRouter();
+  const { reset } = useQueryErrorResetBoundary();
+  return (
+    <div className="flex-1 bg-background text-foreground">
+      <TopNav />
+      <main className="container flex flex-col items-center justify-center py-28 text-center">
+        <h1 className="text-xl font-semibold">暂时打不开这部媒体</h1>
+        <p className="mt-2 text-sm text-muted-foreground">资料来源可能没有响应，请稍后再试</p>
+        <Button
+          className="mt-6"
+          onClick={() => {
+            reset();
+            void router.invalidate();
+          }}
+        >
+          重试
+        </Button>
+      </main>
+    </div>
+  );
+}
 
 function MediaNotFound() {
   return (
