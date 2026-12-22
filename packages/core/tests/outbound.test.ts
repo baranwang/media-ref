@@ -621,6 +621,64 @@ describe("OutboundClient live HTTP routing", () => {
     ).rejects.toThrow("Simulated upstream timeout");
   });
 
+  test("an abort reason of ours reaches each fetch naming the call; other reasons pass unchanged (#532)", async () => {
+    const signals: AbortSignal[] = [];
+    const hang = (_input: unknown, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        const signal = init!.signal!;
+        signals.push(signal);
+        const fail = () => reject(signal.reason as Error);
+        if (signal.aborted) {
+          fail();
+        } else {
+          signal.addEventListener("abort", fail);
+        }
+      });
+    const live = createLiveOutboundClient({
+      fetchImpl: hang,
+      magpie: { fetcher: { fetch: hang }, apiKey: "magpie-key" },
+    });
+    const request = {
+      kind: "catalog",
+      namespace: "tmdb",
+      url: "https://api.themoviedb.org/3/tv/1",
+    } as const;
+
+    const session = new AbortController();
+    const calls = [
+      live.fetchExternal({ ...request, signal: session.signal, timeoutMs: 5_000 }),
+      live.callWebTool!("web_fetch", { url: "https://example.com" }, session.signal),
+      live.invokeModel({ messages: [{ role: "user", content: "x" }], signal: session.signal }),
+    ];
+    const settled = Promise.allSettled(calls);
+    await vi.waitFor(() => expect(signals).toHaveLength(3));
+    const reason = new Error("session_over");
+    session.abort(reason);
+    // The caller of a raced call still gets the session's own reason.
+    await expect(calls[2]).rejects.toBe(reason);
+    await settled;
+    const reasons = signals.map((s) => s.reason as Error);
+    expect(reasons.map((r) => r.message).sort()).toEqual([
+      "session_over (fetch tmdb)",
+      "session_over (magpie /mcp/magpie/web-search)",
+      "session_over (magpie /v1/responses)",
+    ]);
+    expect(reasons.every((r) => r.cause === reason)).toBe(true);
+
+    // Aborted before the call.
+    await expect(live.fetchExternal({ ...request, signal: session.signal })).rejects.toThrow(
+      "session_over (fetch tmdb)",
+    );
+
+    await expect(live.fetchExternal({ ...request, timeoutMs: 10 })).rejects.toMatchObject({
+      name: "TimeoutError",
+    });
+    const plain = new AbortController();
+    const cancelled = live.fetchExternal({ ...request, signal: plain.signal });
+    plain.abort();
+    await expect(cancelled).rejects.toBe(plain.signal.reason);
+  });
+
   test("propagates AbortSignal and enforces hard timeoutMs on fetchExternal and invokeModel", async () => {
     let observedFetchSignal: AbortSignal | undefined;
     const hangingFetch: typeof fetch = (_input, init) =>
