@@ -657,6 +657,8 @@ describe("OutboundClient live HTTP routing", () => {
     // The caller of a raced call still gets the session's own reason.
     await expect(calls[2]).rejects.toBe(reason);
     await settled;
+    // The two magpie fetches get it once their hold ends (#535).
+    await vi.waitFor(() => expect(signals.every((s) => s.aborted)).toBe(true), { timeout: 3_000 });
     const reasons = signals.map((s) => s.reason as Error);
     expect(reasons.map((r) => r.message).sort()).toEqual([
       "session_over (fetch tmdb)",
@@ -677,6 +679,88 @@ describe("OutboundClient live HTTP routing", () => {
     const cancelled = live.fetchExternal({ ...request, signal: plain.signal });
     plain.abort();
     await expect(cancelled).rejects.toBe(plain.signal.reason);
+  });
+
+  test("keeps an abort from an HK fetch until it is connected, while its caller gets it at once (#535)", async () => {
+    // Not `vi.waitFor`: it would advance the fake clock.
+    const settle = () => new Promise((resolve) => setImmediate(resolve));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const sent: Array<{ signal: AbortSignal; respond: (response: Response) => void }> = [];
+      const hk = {
+        fetch: (_input: unknown, init?: RequestInit) =>
+          new Promise<Response>((resolve, reject) => {
+            const signal = init!.signal!;
+            signal.addEventListener("abort", () => reject(signal.reason as Error));
+            sent.push({ signal, respond: resolve });
+          }),
+      };
+      const live = createLiveOutboundClient({
+        egressFetcher: hk,
+        proxyConfig: { youku: { mode: "egress" } },
+        magpie: { fetcher: hk, apiKey: "magpie-key" },
+      });
+      const start = async (kind: "egress" | "magpie") => {
+        const caller = new AbortController();
+        const count = sent.length;
+        const call =
+          kind === "egress"
+            ? live.fetchExternal({
+                kind: "platform",
+                namespace: "youku",
+                url: "https://www.youku.com/x",
+                signal: caller.signal,
+              })
+            : live.callWebTool!("web_fetch", { url: "https://example.com" }, caller.signal);
+        call.catch(() => {});
+        await settle();
+        expect(sent).toHaveLength(count + 1);
+        return { caller, call, fetch: sent[count]! };
+      };
+
+      for (const kind of ["egress", "magpie"] as const) {
+        // Not connected yet: the caller is done, the fetch is aborted when the hold ends.
+        const early = await start(kind);
+        vi.advanceTimersByTime(100);
+        early.caller.abort(new Error("session_over"));
+        await expect(early.call).rejects.toThrow("session_over");
+        vi.advanceTimersByTime(899);
+        expect(early.fetch.signal.aborted).toBe(false);
+        vi.advanceTimersByTime(1);
+        expect(early.fetch.signal.aborted).toBe(true);
+
+        // The response arrives during the hold: its body is ended right then.
+        const answered = await start(kind);
+        answered.caller.abort(new Error("session_over"));
+        await expect(answered.call).rejects.toThrow("session_over");
+        answered.fetch.respond(new Response("late"));
+        await settle();
+        expect(answered.fetch.signal.aborted).toBe(true);
+
+        // Past the hold: aborted at once.
+        const late = await start(kind);
+        vi.advanceTimersByTime(1_000);
+        late.caller.abort(new Error("session_over"));
+        expect(late.fetch.signal.aborted).toBe(true);
+        await expect(late.call).rejects.toThrow("session_over");
+      }
+
+      // Connected and streaming the body: aborted at once.
+      const streaming = await start("magpie");
+      streaming.fetch.respond(new Response(new ReadableStream()));
+      await settle();
+      streaming.caller.abort(new Error("session_over"));
+      expect(streaming.fetch.signal.aborted).toBe(true);
+
+      // Aborted before the call: nothing is sent.
+      const count = sent.length;
+      await expect(
+        live.callWebTool!("web_fetch", {}, AbortSignal.abort(new Error("session_over"))),
+      ).rejects.toThrow("session_over");
+      expect(sent).toHaveLength(count);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("propagates AbortSignal and enforces hard timeoutMs on fetchExternal and invokeModel", async () => {
