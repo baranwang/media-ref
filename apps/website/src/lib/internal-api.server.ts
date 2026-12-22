@@ -3,7 +3,7 @@ import { createConnectTransport } from "@connectrpc/connect-web";
 import { BrowseService, MediaService } from "@media-ref/client";
 import { getRequestHeader } from "@tanstack/react-start/server";
 import { env } from "cloudflare:workers";
-import { noteApiResponse } from "./upstream-rate-limit.server";
+import { noteApiResponse } from "./upstream-status.server";
 
 // Server-only: imported dynamically from server-function handlers.
 

@@ -35,7 +35,7 @@ function isNotFound(error: unknown): boolean {
 }
 
 /** The catalog site behind GetCatalogDetail is failing for now; the entry may well exist. */
-function isCatalogUnavailable(error: unknown): boolean {
+function isCatalogUnavailable(error: unknown): error is ConnectError {
   return error instanceof ConnectError && error.code === Code.Unavailable;
 }
 
@@ -162,9 +162,17 @@ export const fetchMediaDetail = createServerFn({ method: "GET" })
       try {
         detail = (await browse.getCatalogDetail({ key: detailKey })).detail ?? null;
       } catch (error) {
-        // A library title still renders without artwork. A catalog-key-only page cannot, so the
-        // error stays a 5xx: the edge keeps its stale copy and crawlers don't see a 404.
-        if (!isNotFound(error) && !(document && isCatalogUnavailable(error))) throw error;
+        // A library title still renders without artwork. A catalog-key-only page cannot, so it is
+        // answered as 503: the edge keeps its stale copy and crawlers don't see a 404.
+        if (isCatalogUnavailable(error)) {
+          if (!document) {
+            const { noteCatalogUnavailable } = await import("./upstream-status.server");
+            noteCatalogUnavailable(error.metadata);
+            throw error;
+          }
+        } else if (!isNotFound(error)) {
+          throw error;
+        }
       }
     }
     const item = mediaItemFrom(id, document, detail);

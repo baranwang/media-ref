@@ -1,6 +1,6 @@
 import { env, waitUntil } from "cloudflare:workers";
 import handler from "@tanstack/react-start/server-entry";
-import { answerRateLimitedAs429 } from "./lib/upstream-rate-limit.server";
+import { answerUpstreamStatus } from "./lib/upstream-status.server";
 
 // Server rendering never reads the visitor's cookies (the session is checked in the browser), so a
 // page's HTML is the same for everyone and is served from the data center the visitor reached,
@@ -90,7 +90,7 @@ export async function edgeCached(
 
 export default {
   fetch(request: Request): Promise<Response> {
-    const render: Render = (r) => answerRateLimitedAs429(async () => handler.fetch(r));
+    const render: Render = (r) => answerUpstreamStatus(async () => handler.fetch(r));
     // Dev serves edited code at once, so nothing is cached there.
     if (import.meta.env.DEV) return render(request);
     // The DOM lib types `caches` without the Workers-only `default` cache.
