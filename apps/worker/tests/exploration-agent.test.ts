@@ -3042,8 +3042,11 @@ describe("Exploration agent: discover → judge → gate", () => {
     const outbound = createFakeOutboundClient({
       fetchExternal(request) {
         const url = new URL(request.url);
-        if (request.namespace === "tmdb" && url.pathname.endsWith("/tv/991980/season/1")) {
-          return jsonResponse(request.url, { season_number: 1, episodes: opts.tmdbSeason });
+        if (request.namespace === "tmdb" && url.pathname.endsWith(`/season/${opts.demandSeason}`)) {
+          return jsonResponse(request.url, {
+            season_number: opts.demandSeason,
+            episodes: opts.tmdbSeason,
+          });
         }
         if (request.namespace === "tmdb" && url.pathname.endsWith("/tv/991980")) {
           return jsonResponse(request.url, {
@@ -3272,6 +3275,82 @@ describe("Exploration agent: discover → judge → gate", () => {
       },
     ]);
   });
+
+  // 咸鱼飞升 (mgtv 755817) badcase (#541): the prompt did not say a page with no feature episode is
+  // an unreleased season's, so the model refused it itself as recut_or_short.
+  test("the prompt has an unreleased season's official page submitted without feature episodes (#541 咸鱼飞升)", async () => {
+    const cid = "mzc002001bw7ao5";
+    const { outbound, toolResult, changeRequests } = await tencentCase({
+      title: "咸鱼飞升",
+      seasons: [{ season: 1, episodeCount: 1, airYear: null }],
+      demandSeason: 1,
+      tmdbSeason: [{ episode_number: 1, air_date: null }],
+      cover: { cid, year: 2026, features: 0 },
+      script: submitsOpen(cid),
+    });
+    const system = outbound.modelRequests[0]!.messages[0]!.content;
+    expect(system).toMatch(
+      /undatedListing or emptySeason[^\n]*featureEpisodeCount 0[^\n]*submit \{ season, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1 \}/,
+    );
+    expect(system).toMatch(
+      /aired or finished is not covered by a page with featureEpisodeCount 0, and commentary, fan content, or trailers of another work/,
+    );
+    expect(toolResult(2)).toMatchObject({ ok: true });
+    expect(changeRequests).toHaveLength(1);
+  });
+
+  const emptySeasonCase = (season3: { episodeCount: number; airYear: number | null }) => {
+    const cid = "mzc002001bw7ao5";
+    return tencentCase({
+      title: "天宝伏妖录",
+      seasons: [
+        { season: 1, episodeCount: 13, airYear: 2020 },
+        { season: 2, episodeCount: 13, airYear: 2021 },
+        { season: 3, ...season3 },
+      ],
+      demandSeason: 3,
+      tmdbSeason: [],
+      cover: { cid, year: 2049, features: 0 },
+      script: [
+        ["get_collection", { namespace: "tencent", id: coverUrl(cid) }],
+        ...[1, 2].map((): [string, ModelToolCall["arguments"]] => [
+          "submit_mapping",
+          {
+            namespace: "tencent",
+            canonicalId: cid,
+            segments: [{ season: 3, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1 }],
+          },
+        ]),
+      ],
+    });
+  };
+
+  test("an open end over an unreleased empty season is submitted for a page with no feature episode (#539, #541 天宝伏妖录)", async () => {
+    const { toolResult, changeRequests } = await emptySeasonCase({
+      episodeCount: 0,
+      airYear: null,
+    });
+    expect(toolResult(1)).toMatchObject({ ok: false, error: "GATE_CONFLICTS" });
+    expect(toolResult(2)).toMatchObject({ ok: true });
+    expect(changeRequests).toEqual([
+      {
+        native_id: "mzc002001bw7ao5",
+        segments: [expect.objectContaining({ season: 3, episodeStart: 1, episodeEnd: null })],
+      },
+    ]);
+  });
+
+  test.each([
+    { name: "dates", season3: { episodeCount: 0, airYear: 2023 } },
+    { name: "counts episodes in", season3: { episodeCount: 13, airYear: null } },
+  ])(
+    "an empty episode list of a season the catalog $name does not excuse a page with no feature episode (#541)",
+    async ({ season3 }) => {
+      const { toolResult, changeRequests } = await emptySeasonCase(season3);
+      expect(toolResult(1)).toMatchObject({ ok: false, error: "SEGMENTS_OUTSIDE_COLLECTION" });
+      expect(changeRequests).toEqual([]);
+    },
+  );
 
   test("a season with an aired episode is not excused by a trailers-only collection (#496)", async () => {
     // Episode 1 aired before T0: the season has started, so the collection must hold it.
