@@ -813,6 +813,21 @@ describe("the season re-check drops a stale own season 1 already written (#550)"
     expect(await entries(db, media)).toEqual({ "37407388": "confirmed S3 E1- @1 tmdb NL ?" });
   });
 
+  test("both segments on TMDB's seasons of TMDB-baseline media", async () => {
+    const db = await setupDb();
+    const media = await create(db, {
+      ...forged([
+        [1, 1, 26, 1, "tmdb", "?"],
+        [6, 1, null, 1, "tmdb", "NL"],
+      ]),
+      baseline: "tmdb",
+    });
+    expect(await recheck(db, "34809222", "锻刀大赛 第六季", 2019, 26)).toMatchObject({
+      result: { outcome: "dropped_stale_own_season", season: 6 },
+    });
+    expect((await entries(db, media))["34809222"]).toBe("confirmed S6 E1- @1 tmdb NL");
+  });
+
   test("without a season in its title, the placement rules must name the later season", async () => {
     for (const [year, count, dropped] of [
       [2019, 30, true],

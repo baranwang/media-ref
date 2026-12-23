@@ -115,11 +115,18 @@ type EntryNamespace = (typeof ENTRY_NAMESPACES)[number];
 
 function catalogSeasonInputs(db: Db, lockSeries = false) {
   const keyPrefix = `${CATALOG_SEASON_RECHECK_JOB_TYPE}:v${CATALOG_SEASON_RULES_VERSION}:`;
-  const coordinates = sql<{ positions: string | null; other_baseline: boolean | null }>`(
+  // `stale_own_season` is the shape `staleOwnSeasonSegment` reads closer (#550).
+  const coordinates = sql<{
+    positions: string | null;
+    other_baseline: boolean | null;
+    stale_own_season: boolean | null;
+  }>`(
     select string_agg(
       concat_ws(':', s.season, s.episode_start, s.episode_end, s.target_episode_start, s.baseline),
       ',' order by s.season, s.episode_start, s.target_episode_start
-    ) as positions, bool_or(s.baseline <> m.baseline) as other_baseline
+    ) as positions, bool_or(s.baseline <> m.baseline) as other_baseline,
+    count(*) = 2 and bool_and(s.target_episode_start = 1) and bool_or(s.season > 1)
+      and bool_or(s.season = 1 and s.needs_review and not s.non_linear) as stale_own_season
     from segments s where s.association_id = a.id
   )`.as("coordinates");
   const checkKey = sql<string>`${keyPrefix} || a.id::text
@@ -153,8 +160,9 @@ function catalogSeasonInputs(db: Db, lockSeries = false) {
  * Queues a check for confirmed, unlocked Douban/Bangumi entries on TV media with a baseline whose
  * segments may name the wrong season: any segment in another baseline than the media's, or, on
  * Douban/Bangumi-baseline media that lists more than one regular season or holds its series' TMDB
- * ID, segments in its baseline (the job reads the entry's title, year and episode count). The job rows are the record, as in
- * the review-rules re-check: the key covers the association's revision, media and segments and
+ * ID, segments in its baseline (the job reads the entry's title, year and episode count); or, in
+ * any baseline, a flagged own season 1 beside a later season (`staleOwnSeasonSegment`, #550). The
+ * job rows are the record, as in the review-rules re-check: the key covers the association's revision, media and segments and
  * the media's baseline and season list. The latest job also records the confirmed TMDB series ID,
  * including an explicit null. Older jobs without this field get one
  * more check. Compare only the latest job so removing or restoring a previous ID counts too. A
@@ -182,6 +190,7 @@ export async function enqueueCatalogSeasonRechecks(
     .where((eb) =>
       eb.or([
         eb("coordinates.other_baseline", "=", true),
+        eb("coordinates.stale_own_season", "=", true),
         eb.and([
           eb("m.baseline", "in", [...ENTRY_NAMESPACES]),
           eb("coordinates.positions", "is not", null),
