@@ -54,8 +54,13 @@ import { sql } from "kysely";
  *   whose own entry is confirmed on a later TMDB season, or one episode over the season its title's
  *   number names, moves there first, so the series' other seasons merge (`ownEntryOnHeldSeries`,
  *   `targetEntryOnTmdb`, #543).
+ * - 10: a confirmed film entry, or the entry of a series' only season, matched by an ID the target
+ *   holds confirmed, displaces an unconfirmed seed there though no season placement is needed
+ *   (`outweighsSeedUnplaced`, #549); a later season's entry no longer keeps its own `season 1`
+ *   segment on the target, over the real first season (`replacesWholeEntrySegment`, and
+ *   `CATALOG_SEASON_RULES_VERSION` 5 for the ones already written, #550).
  */
-export const CATALOG_MERGE_RULES_VERSION = 8;
+export const CATALOG_MERGE_RULES_VERSION = 10;
 
 /** Demands moved per sweep. The scheduler's daily budget still bounds how many run. */
 export const CATALOG_MERGE_RULES_REQUEUE_BATCH_SIZE = 100;

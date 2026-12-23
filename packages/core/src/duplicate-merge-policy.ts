@@ -228,6 +228,8 @@ export interface VerifyAutoMergeEligibilityInput {
    * The external ID the caller matched the two media by: the explored media's own ID (from its
    * TMDB series) that the other media holds (#511). An IMDb or TVDB ID the target holds confirmed
    * lets a season its title names place where TMDB counts it in segments (`namedSeasonInSegments`).
+   * One the target holds confirmed also lets a film's entry, or a one-season series', outweigh an
+   * unconfirmed seed there (`outweighsSeedUnplaced`, #549).
    */
   matchedExternalId?: { namespace: string; nativeId: string } | null;
   /** The approved change request the merge serves, when it is one (#540). */
@@ -330,7 +332,7 @@ export type AutoMergeEligibilityResult =
       /** The target season the source's own season 1 lands on, or null when it doesn't move. */
       placedSeason: number | null;
       /**
-       * The target's unconfirmed seed catalog entries the placed source entry contradicts (#317),
+       * The target's unconfirmed seed catalog entries the source entry contradicts (#317, #549),
        * for `mergeMediaInTx` to delist: pass them on as `displacedSeedAssociationIds`.
        */
       displacedSeedAssociationIds: string[];
@@ -3441,6 +3443,69 @@ async function approvedSegmentsLeaveUnmappedInTx(
   return request ? { changeRequestId: request.id } : null;
 }
 
+/** Whether the external ID the caller matched the pair by is one the target holds confirmed. */
+function holdsMatchedExternalId(
+  matched: { namespace: string; nativeId: string } | null | undefined,
+  target: Pick<MergeCandidateMediaSnapshot, "externalIds">,
+): boolean {
+  return (
+    !!matched &&
+    ["tmdb", "imdb", "tvdb"].includes(matched.namespace) &&
+    target.externalIds.some(
+      (e) =>
+        e.namespace === matched.namespace &&
+        e.nativeId === matched.nativeId &&
+        e.status === "confirmed",
+    )
+  );
+}
+
+/**
+ * Whether a source entry no rule placed on a season may still outweigh the target's unconfirmed
+ * seed (#549), given that the pair matched by an external ID the target holds confirmed: there is
+ * only one place it can go.
+ *
+ * - A film has no seasons: 「疯狂的麦克斯：狂暴女神」 34996127 against the seed 26635029, another film
+ *   of the series.
+ * - A series listing one regular season, on the target and on TMDB (`tmdbSeasons`), is that season
+ *   to media of one entry on its own season 1: 「法医秦明之玩偶」 (30 集), which TMDB lists as an
+ *   undated S1 of one episode. The season must not say otherwise. Dated another year, the entry
+ *   may be a season TMDB doesn't list yet; longer than the entry, it may number several entries on
+ *   (「【我推的孩子】」, 11 集 of TMDB's 35), the seed one of them. So may a title naming a later
+ *   season, in whatever form (「第二季」, 「Part 2」, 「年番2」), or a second part (「（下）」).
+ */
+function outweighsSeedUnplaced(
+  source: MergeCandidateMediaSnapshot,
+  target: MergeCandidateMediaSnapshot,
+  tmdbSeasons: readonly SeasonSnapshot[] | null,
+): boolean {
+  if (source.type !== target.type) return false;
+  if (source.type === "movie") return true;
+  const own = catalogEntryOwnSeason(source, target);
+  const entries = source.associations.filter((a) => a.namespace === source.baseline);
+  if (
+    !own ||
+    entries.length !== 1 ||
+    entries[0]!.segments.length === 0 ||
+    entries[0]!.segments.some((s) => s.season !== 1)
+  )
+    return false;
+  const laterPart = [source.title, source.originalTitle].some(
+    (title) =>
+      (titleSeasonNumber(title) ?? titleSeasonSuffix(title)?.season ?? 1) !== 1 ||
+      titleSeasonPart(title)?.part === 2,
+  );
+  if (laterPart) return false;
+  const fits = (seasons: readonly SeasonSnapshot[]) => {
+    const regular = seasons.filter((s) => s.season > 0);
+    const only = regular.length === 1 ? regular[0]! : null;
+    if (only?.season !== 1 || only.episodeCount > own.episodeCount) return false;
+    const year = only.airYear ?? target.year;
+    return year === null || year === own.airYear;
+  };
+  return tmdbSeasons !== null && fits(target.seasons) && fits(tmdbSeasons);
+}
+
 /**
  * Verifies identity-chain, snapshot compatibility, lock safety, and exclusive catalog bounds
  * before automatically merging duplicate media inside a transaction.
@@ -3918,6 +3983,11 @@ export async function verifyAutoMergeEligibilityInTx(
   );
 
   const displacedSeedAssociationIds: string[] = [];
+  const outweighsUnplaced =
+    placement === null &&
+    unplaced === null &&
+    holdsMatchedExternalId(input.matchedExternalId, target) &&
+    outweighsSeedUnplaced(source, target, heldSeasonsOfTarget);
   for (const catalogNs of catalogNamespaces) {
     const tgtAssocs = target.associations.filter((a) => a.namespace === catalogNs);
     const srcAssocs = source.associations.filter((a) => a.namespace === catalogNs);
@@ -3950,9 +4020,12 @@ export async function verifyAutoMergeEligibilityInTx(
     // not hold the merge back (#317): the seed import put 「大主宰」 (2019, 2D) on the 2023 3D
     // series as S1 E1–open, over every 年番 TMDB numbers on there. Unconfirmed, it is evidence
     // the placed entry outweighs, and the merge delists it. A confirmed entry still blocks, and so
-    // does a seed when the entry is left in its own coordinates, which say nothing of positions.
-    if (!validation.valid && placement !== null) {
-      const incoming = entries.filter((e) => !e.fromTarget && e.status === "confirmed");
+    // does a seed when the entry is left in its own coordinates, which say nothing of positions,
+    // unless an external ID matched the pair and it has only one place to go (#549).
+    if (!validation.valid && (placement !== null || outweighsUnplaced)) {
+      const incoming = entries.filter(
+        (e) => !e.fromTarget && e.status === "confirmed" && (placement !== null || !e.needsReview),
+      );
       const sourceKeys = new Set(srcAssocs.map((a) => a.nativeId));
       const seeds = entries.filter(
         (e) =>

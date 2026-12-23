@@ -243,66 +243,21 @@ function segmentsWithin(inner: NormalizedSegment, outer: NormalizedSegment): boo
   );
 }
 
+/** What a background job read before it decided on a correction (see `MoveAssociationSegmentsInput`). */
+type CorrectionGuards = Pick<
+  MoveAssociationSegmentsInput,
+  "expectedRevisionId" | "refuseLocked" | "expectedMedia"
+>;
+
 /**
- * Moves an association's segments from one season onto a season the media already has, in the
- * media's baseline, and records the result as a new revision (#212). It is the reviewers' formal
- * correction path for coordinates a merge or baseline switch left wrong, so nobody has to write
- * `segments` directly. Episode positions and the page mapping are kept; only season and baseline
- * change, unless `episodeRange` gives the one moved segment new linear episodes (#241: a Douban
- * 年番 whose own 1–52 are the parent's S1 E53–104; `fromSeason` may equal `toSeason` then, to bound
- * an open end such as 年番1's S1 E1.. to E1–52). A moved segment stays flagged `needs_review` unless it has an explicit end that lies
- * within the season's known episode count (and `keepNeedsReview` is unset); an open-ended segment
- * always stays flagged. A move
- * can't take episodes another association (or the association's other seasons) already holds;
- * overlaps that were there before the move, among untouched entries, don't block it.
+ * Locks the association a correction rewrites and its media, and checks both can still be
+ * corrected as the caller read them; it throws before writing anything.
  */
-export async function moveAssociationSegments(
-  db: Db,
-  input: MoveAssociationSegmentsInput,
-): Promise<MoveAssociationSegmentsResult> {
-  return db.transaction().execute((trx) => moveAssociationSegmentsInTx(trx, input));
-}
-
-/** `moveAssociationSegments` in the caller's transaction; it throws before writing anything. */
-export async function moveAssociationSegmentsInTx(
+async function lockForCorrectionInTx(
   trx: Transaction<Database>,
-  input: MoveAssociationSegmentsInput,
-): Promise<MoveAssociationSegmentsResult> {
-  const associationId = input.associationId.trim();
-  if (!isUuid(associationId)) {
-    throw new SegmentCorrectionError(
-      "INVALID_ASSOCIATION_ID",
-      400,
-      "associationId must be a valid UUID",
-    );
-  }
-  for (const [name, value] of [
-    ["fromSeason", input.fromSeason],
-    ["toSeason", input.toSeason],
-  ] as const) {
-    if (!Number.isInteger(value) || value < 0) {
-      throw new SegmentCorrectionError(
-        "INVALID_SEASON",
-        400,
-        `${name} must be an integer >= 0, got ${String(value)}`,
-      );
-    }
-  }
-  const reason = input.reason.trim();
-  if (reason.length === 0) {
-    throw new SegmentCorrectionError(
-      "REASON_REQUIRED",
-      400,
-      "reason is required: say why the coordinates were wrong and which rule fix goes with it",
-    );
-  }
-  const range = input.episodeRange ?? null;
-  const rangeError = range && episodeRangeError(range);
-  if (rangeError) {
-    throw new SegmentCorrectionError("INVALID_EPISODE_RANGE", 400, rangeError);
-  }
-  const now = input.now ?? new Date();
-
+  associationId: string,
+  input: CorrectionGuards,
+) {
   // Take the same advisory locks as approval, in the same order, before any row lock.
   const peek = await loadAssociation(trx, associationId, false);
   if (!peek || peek.is_external_id) {
@@ -401,6 +356,201 @@ export async function moveAssociationSegmentsInTx(
     );
   }
   const baseline: BaselineSource = media.baseline;
+  return { association, media, baseline };
+}
+
+/**
+ * Writes a correction's segments with their revision, closes the media's `segments_needs_review`
+ * alerts once nothing is flagged, and settles the demands of the seasons the segments left
+ * (`left`) or cover now (`covered`).
+ */
+async function writeCorrectedSegmentsInTx(
+  trx: Transaction<Database>,
+  input: {
+    association: NonNullable<Awaited<ReturnType<typeof loadAssociation>>>;
+    segments: readonly NormalizedSegment[];
+    left: number;
+    covered: { season: number; segments: NormalizedSegment[] };
+    actorUserId: string | null;
+    reason: string;
+    now: Date;
+  },
+) {
+  const { association, reason, now } = input;
+  await trx.deleteFrom("segments").where("association_id", "=", association.id).execute();
+  await trx
+    .insertInto("segments")
+    .values(
+      input.segments.map((seg) => ({
+        association_id: association.id,
+        season: seg.season,
+        episode_start: seg.episodeStart,
+        episode_end: seg.episodeEnd,
+        target_episode_start: seg.targetEpisodeStart,
+        baseline: seg.baseline,
+        non_linear: seg.nonLinear,
+        needs_review: seg.needsReview,
+        updated_at: now,
+      })),
+    )
+    .execute();
+
+  const latest = await trx
+    .selectFrom("association_revisions")
+    .select(["id", "revision_number", "status", "change_request_id", "restored_from_revision_id"])
+    .where("association_id", "=", association.id)
+    .orderBy("revision_number", "desc")
+    .limit(1)
+    .executeTakeFirst();
+  const revisionNumber = (latest?.revision_number ?? 0) + 1;
+  // A correction changes coordinates, not who approved the association: point at the approval
+  // revision that stands now, as a restore does, so revoking that change request still finds it.
+  const approvalRevisionId =
+    association.status === "confirmed" && latest?.status === "confirmed"
+      ? (latest.restored_from_revision_id ?? (latest.change_request_id ? latest.id : null))
+      : null;
+  const revision = await trx
+    .insertInto("association_revisions")
+    .values({
+      association_id: association.id,
+      revision_number: revisionNumber,
+      change_request_id: null,
+      restored_from_revision_id: approvalRevisionId,
+      variant_id: association.variant_id,
+      status: association.status,
+      segments: JSON.stringify(input.segments),
+      actor_user_id: input.actorUserId,
+      reason,
+    })
+    .returning("id")
+    .executeTakeFirstOrThrow();
+  await trx
+    .updateTable("associations")
+    .set({ current_revision_id: revision.id, updated_at: now })
+    .where("id", "=", association.id)
+    .execute();
+
+  // The segments_needs_review alert asks for exactly this; close it once nothing is flagged.
+  let resolvedAlertCount = 0;
+  const stillFlagged = await trx
+    .selectFrom("segments")
+    .innerJoin("associations", "associations.id", "segments.association_id")
+    .select("segments.id")
+    .where("associations.media_id", "=", association.media_id)
+    .where("associations.status", "!=", "delisted")
+    .where("segments.needs_review", "=", true)
+    .limit(1)
+    .executeTakeFirst();
+  if (!stillFlagged) {
+    const resolved = await trx
+      .updateTable("review_alerts")
+      .set({ status: "resolved", resolved_at: now, resolved_by_user_id: input.actorUserId })
+      .where("media_id", "=", association.media_id)
+      .where("alert_type", "=", REVIEW_ALERT_TYPES.SEGMENTS_NEEDS_REVIEW)
+      .where("status", "=", "open")
+      .returning("id")
+      .execute();
+    resolvedAlertCount = resolved.length;
+  }
+
+  // The target season may be covered now; the season the segments left may not be (#228).
+  const namespaceGroup = getNamespaceGroup(association.namespace);
+  if (namespaceGroup === "catalog") {
+    await fulfillCoveredCatalogDemandsInTx(trx, { mediaId: association.media_id, now });
+  } else if (association.status === "confirmed") {
+    await fulfillCoveredDemandsForAssociationInTx(trx, {
+      mediaId: association.media_id,
+      namespace: association.namespace,
+      segments: input.covered.segments,
+      now,
+    });
+  }
+  await reopenDemandsAfterSegmentMoveInTx(trx, {
+    mediaId: association.media_id,
+    seasons: [input.left],
+    namespaceGroup,
+    now,
+  });
+  // A confirmed Douban subject's platform list also counts toward platform coverage (#130): the
+  // season it moved to now wants those platforms too, and the season it left no longer does (#232).
+  if (association.namespace === "douban" && association.status === "confirmed") {
+    await reopenDemandsAfterSegmentMoveInTx(trx, {
+      mediaId: association.media_id,
+      seasons: [input.left, input.covered.season],
+      namespaceGroup: "platform",
+      now,
+    });
+    await fulfillCoveredGroupDemandsInTx(trx, {
+      mediaId: association.media_id,
+      namespaceGroup: "platform",
+      now,
+    });
+  }
+
+  return { revisionId: revision.id, revisionNumber, resolvedAlertCount };
+}
+
+/**
+ * Moves an association's segments from one season onto a season the media already has, in the
+ * media's baseline, and records the result as a new revision (#212). It is the reviewers' formal
+ * correction path for coordinates a merge or baseline switch left wrong, so nobody has to write
+ * `segments` directly. Episode positions and the page mapping are kept; only season and baseline
+ * change, unless `episodeRange` gives the one moved segment new linear episodes (#241: a Douban
+ * 年番 whose own 1–52 are the parent's S1 E53–104; `fromSeason` may equal `toSeason` then, to bound
+ * an open end such as 年番1's S1 E1.. to E1–52). A moved segment stays flagged `needs_review` unless it has an explicit end that lies
+ * within the season's known episode count (and `keepNeedsReview` is unset); an open-ended segment
+ * always stays flagged. A move
+ * can't take episodes another association (or the association's other seasons) already holds;
+ * overlaps that were there before the move, among untouched entries, don't block it.
+ */
+export async function moveAssociationSegments(
+  db: Db,
+  input: MoveAssociationSegmentsInput,
+): Promise<MoveAssociationSegmentsResult> {
+  return db.transaction().execute((trx) => moveAssociationSegmentsInTx(trx, input));
+}
+
+/** `moveAssociationSegments` in the caller's transaction; it throws before writing anything. */
+export async function moveAssociationSegmentsInTx(
+  trx: Transaction<Database>,
+  input: MoveAssociationSegmentsInput,
+): Promise<MoveAssociationSegmentsResult> {
+  const associationId = input.associationId.trim();
+  if (!isUuid(associationId)) {
+    throw new SegmentCorrectionError(
+      "INVALID_ASSOCIATION_ID",
+      400,
+      "associationId must be a valid UUID",
+    );
+  }
+  for (const [name, value] of [
+    ["fromSeason", input.fromSeason],
+    ["toSeason", input.toSeason],
+  ] as const) {
+    if (!Number.isInteger(value) || value < 0) {
+      throw new SegmentCorrectionError(
+        "INVALID_SEASON",
+        400,
+        `${name} must be an integer >= 0, got ${String(value)}`,
+      );
+    }
+  }
+  const reason = input.reason.trim();
+  if (reason.length === 0) {
+    throw new SegmentCorrectionError(
+      "REASON_REQUIRED",
+      400,
+      "reason is required: say why the coordinates were wrong and which rule fix goes with it",
+    );
+  }
+  const range = input.episodeRange ?? null;
+  const rangeError = range && episodeRangeError(range);
+  if (rangeError) {
+    throw new SegmentCorrectionError("INVALID_EPISODE_RANGE", 400, rangeError);
+  }
+  const now = input.now ?? new Date();
+
+  const { association, media, baseline } = await lockForCorrectionInTx(trx, associationId, input);
   const seasons = parseMediaSeasonsJson(media.seasons);
   const target = seasons.find((s) => s.season === input.toSeason);
   if (!target) {
@@ -535,120 +685,20 @@ export async function moveAssociationSegmentsInTx(
     );
   }
 
-  await trx.deleteFrom("segments").where("association_id", "=", association.id).execute();
-  await trx
-    .insertInto("segments")
-    .values(
-      nextSegments.map((seg) => ({
-        association_id: association.id,
-        season: seg.season,
-        episode_start: seg.episodeStart,
-        episode_end: seg.episodeEnd,
-        target_episode_start: seg.targetEpisodeStart,
-        baseline: seg.baseline,
-        non_linear: seg.nonLinear,
-        needs_review: seg.needsReview,
-        updated_at: now,
-      })),
-    )
-    .execute();
-
-  const latest = await trx
-    .selectFrom("association_revisions")
-    .select(["id", "revision_number", "status", "change_request_id", "restored_from_revision_id"])
-    .where("association_id", "=", association.id)
-    .orderBy("revision_number", "desc")
-    .limit(1)
-    .executeTakeFirst();
-  const revisionNumber = (latest?.revision_number ?? 0) + 1;
-  // A correction changes coordinates, not who approved the association: point at the approval
-  // revision that stands now, as a restore does, so revoking that change request still finds it.
-  const approvalRevisionId =
-    association.status === "confirmed" && latest?.status === "confirmed"
-      ? (latest.restored_from_revision_id ?? (latest.change_request_id ? latest.id : null))
-      : null;
-  const revision = await trx
-    .insertInto("association_revisions")
-    .values({
-      association_id: association.id,
-      revision_number: revisionNumber,
-      change_request_id: null,
-      restored_from_revision_id: approvalRevisionId,
-      variant_id: association.variant_id,
-      status: association.status,
-      segments: JSON.stringify(nextSegments),
-      actor_user_id: input.actorUserId,
-      reason,
-    })
-    .returning("id")
-    .executeTakeFirstOrThrow();
-  await trx
-    .updateTable("associations")
-    .set({ current_revision_id: revision.id, updated_at: now })
-    .where("id", "=", association.id)
-    .execute();
-
-  // The segments_needs_review alert asks for exactly this; close it once nothing is flagged.
-  let resolvedAlertCount = 0;
-  const stillFlagged = await trx
-    .selectFrom("segments")
-    .innerJoin("associations", "associations.id", "segments.association_id")
-    .select("segments.id")
-    .where("associations.media_id", "=", association.media_id)
-    .where("associations.status", "!=", "delisted")
-    .where("segments.needs_review", "=", true)
-    .limit(1)
-    .executeTakeFirst();
-  if (!stillFlagged) {
-    const resolved = await trx
-      .updateTable("review_alerts")
-      .set({ status: "resolved", resolved_at: now, resolved_by_user_id: input.actorUserId })
-      .where("media_id", "=", association.media_id)
-      .where("alert_type", "=", REVIEW_ALERT_TYPES.SEGMENTS_NEEDS_REVIEW)
-      .where("status", "=", "open")
-      .returning("id")
-      .execute();
-    resolvedAlertCount = resolved.length;
-  }
-
-  // The target season may be covered now; the season the segments left may not be (#228).
-  const namespaceGroup = getNamespaceGroup(association.namespace);
-  if (namespaceGroup === "catalog") {
-    await fulfillCoveredCatalogDemandsInTx(trx, { mediaId: association.media_id, now });
-  } else if (association.status === "confirmed") {
-    await fulfillCoveredDemandsForAssociationInTx(trx, {
-      mediaId: association.media_id,
-      namespace: association.namespace,
-      segments: moved,
-      now,
-    });
-  }
-  await reopenDemandsAfterSegmentMoveInTx(trx, {
-    mediaId: association.media_id,
-    seasons: [input.fromSeason],
-    namespaceGroup,
+  const { revisionId, revisionNumber, resolvedAlertCount } = await writeCorrectedSegmentsInTx(trx, {
+    association,
+    segments: nextSegments,
+    left: input.fromSeason,
+    covered: { season: input.toSeason, segments: moved },
+    actorUserId: input.actorUserId,
+    reason,
     now,
   });
-  // A confirmed Douban subject's platform list also counts toward platform coverage (#130): the
-  // season it moved to now wants those platforms too, and the season it left no longer does (#232).
-  if (association.namespace === "douban" && association.status === "confirmed") {
-    await reopenDemandsAfterSegmentMoveInTx(trx, {
-      mediaId: association.media_id,
-      seasons: [input.fromSeason, input.toSeason],
-      namespaceGroup: "platform",
-      now,
-    });
-    await fulfillCoveredGroupDemandsInTx(trx, {
-      mediaId: association.media_id,
-      namespaceGroup: "platform",
-      now,
-    });
-  }
 
   return {
     associationId: association.id,
     mediaId: association.media_id,
-    revisionId: revision.id,
+    revisionId,
     revisionNumber,
     baseline,
     movedSegmentCount: moved.length,
@@ -656,4 +706,48 @@ export async function moveAssociationSegmentsInTx(
     segments: nextSegments,
     resolvedAlertCount,
   };
+}
+
+/**
+ * Drops an association's segments on `season`, where its other segments say where those episodes
+ * are (#550), and records the rest as a new revision. For a background job that proved it from the
+ * association and media as it read them: any change since, or a lock, refuses it.
+ */
+export async function dropAssociationSeasonInTx(
+  trx: Transaction<Database>,
+  input: Required<Pick<MoveAssociationSegmentsInput, "expectedRevisionId" | "expectedMedia">> & {
+    associationId: string;
+    season: number;
+    /** The season the association's remaining segments are on. */
+    keptSeason: number;
+    reason: string;
+    now: Date;
+  },
+): Promise<{ revisionId: string; segments: NormalizedSegment[] }> {
+  const { association } = await lockForCorrectionInTx(trx, input.associationId, {
+    expectedRevisionId: input.expectedRevisionId,
+    expectedMedia: input.expectedMedia,
+    refuseLocked: true,
+  });
+  const previous = await loadSegmentsInTx(trx, association.id);
+  const segments = previous.filter((seg) => seg.season !== input.season);
+  if (segments.length === previous.length || !segments.some((s) => s.season === input.keptSeason))
+    throw new SegmentCorrectionError(
+      "ASSOCIATION_CHANGED",
+      409,
+      `Association ${association.id} no longer has segments on both seasons ${input.season} and ${input.keptSeason}`,
+    );
+  const { revisionId } = await writeCorrectedSegmentsInTx(trx, {
+    association,
+    segments,
+    left: input.season,
+    covered: {
+      season: input.keptSeason,
+      segments: segments.filter((s) => s.season === input.keptSeason),
+    },
+    actorUserId: null,
+    reason: input.reason,
+    now: input.now,
+  });
+  return { revisionId, segments };
 }
