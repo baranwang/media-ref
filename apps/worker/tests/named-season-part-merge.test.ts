@@ -1,0 +1,915 @@
+import type { Message, MessageBatch, ScheduledController } from "@cloudflare/workers-types";
+import {
+  CATALOG_SEASON_RECHECK_JOB_TYPE,
+  convergeDuplicateMedia,
+  DOUBAN_API,
+  placeNamedSeasonPart,
+  verifyAndAutoMergeDuplicateMedia,
+  type CatalogEntryPremiere,
+  type ExternalHttpRequest,
+  type ExternalHttpResponse,
+  type JobQueueMessage,
+  type SeasonEpisodeAirDates,
+} from "@media-ref/core";
+import type { Db } from "@media-ref/db";
+import { createTestDb, type TestDbHandle } from "@media-ref/db/testing";
+import { afterEach, describe, expect, test } from "vite-plus/test";
+import { createBackgroundWorker } from "../src/index.ts";
+import { createFakeOutboundClient } from "./bilibili-premiere.ts";
+
+DOUBAN_API.apiKey = "test-douban-key";
+DOUBAN_API.minIntervalMs = 0;
+DOUBAN_API.retryDelayMs = 0;
+
+// #548, #551: production state on 2026-12-23. Media 0a307404 「石纪元」 is in the Douban baseline and
+// lists tv:86031's seasons; e92f2b2a 「护镖人」 is in the TMDB baseline.
+type Season = { season: number; episodeCount: number; airYear: number };
+interface Series {
+  tmdb: string;
+  imdb: string;
+  title: string;
+  originalTitle: string;
+  baseline: "douban" | "tmdb";
+  seasons: Season[];
+  /** Each season's runs: from episode n, weekly (or `step` days apart) from that date. */
+  runs: Record<number, [firstEpisode: number, date: string, step?: number][]>;
+}
+const DR_STONE: Series = {
+  tmdb: "tv:86031",
+  imdb: "tt9679542",
+  title: "石纪元",
+  originalTitle: "Dr.STONE",
+  baseline: "douban",
+  seasons: [
+    { season: 0, episodeCount: 3, airYear: 2019 },
+    { season: 1, episodeCount: 24, airYear: 2019 },
+    { season: 2, episodeCount: 11, airYear: 2021 },
+    { season: 3, episodeCount: 22, airYear: 2023 },
+    { season: 4, episodeCount: 37, airYear: 2025 },
+  ],
+  runs: {
+    1: [[1, "2019-07-05"]],
+    2: [[1, "2021-01-14"]],
+    3: [
+      [1, "2023-04-06"],
+      [12, "2023-10-12"],
+    ],
+    4: [
+      [1, "2025-01-09"],
+      [13, "2025-07-10"],
+      [25, "2026-04-02"],
+    ],
+  },
+};
+const ESCORT: Series = {
+  tmdb: "tv:327703",
+  imdb: "tt32770300",
+  title: "护镖人",
+  originalTitle: "护镖人之无敌镖人，开局护送灭世帝女！",
+  baseline: "tmdb",
+  seasons: [94, 88, 63, 41, 64, 65, 84, 72, 141, 146, 149].map((episodeCount, i) => ({
+    season: i + 1,
+    episodeCount,
+    airYear: 2026,
+  })),
+  runs: Object.fromEntries(
+    [
+      "2026-05-24",
+      "2026-06-01",
+      "2026-06-26",
+      "2026-07-04",
+      "2026-07-23",
+      "2026-08-10",
+      "2026-08-25",
+      "2026-09-15",
+      "2026-10-27",
+      "2026-11-18",
+      "2026-12-14",
+    ].map((date, i) => [i + 1, [[1, date, 0]]]),
+  ),
+};
+
+function episodesOf(series: Series, season: number): SeasonEpisodeAirDates {
+  const count = series.seasons.find((s) => s.season === season)!.episodeCount;
+  const runs = series.runs[season] ?? [];
+  return {
+    season,
+    episodes: Array.from({ length: count }, (_, i) => {
+      const run = runs.findLast(([first]) => first <= i + 1);
+      if (!run) return { episode: i + 1, airDate: null };
+      const [first, date, step = 7] = run;
+      return {
+        episode: i + 1,
+        airDate: new Date(Date.parse(date) + (i + 1 - first) * step * 86_400_000)
+          .toISOString()
+          .slice(0, 10),
+      };
+    }),
+  };
+}
+
+interface Entry {
+  id: string;
+  title: string;
+  originalTitle: string;
+  episodes: number;
+  year: number;
+  premiere: string | null;
+}
+const S3_PART2: Entry = {
+  id: "36318293",
+  title: "石纪元 第三季 Part 2",
+  originalTitle: "Dr.STONE NEW WORLD Part 2",
+  episodes: 11,
+  year: 2023,
+  premiere: "2023-10-12",
+};
+const S4_PART2: Entry = {
+  id: "37005375",
+  title: "石纪元 第四季 Part.2",
+  originalTitle: "Dr.STONE SCIENCE FUTURE 第2クール",
+  episodes: 12,
+  year: 2025,
+  premiere: "2025-07-10",
+};
+const S4_PART3: Entry = {
+  id: "37005376",
+  title: "石纪元 第四季 Part 3",
+  originalTitle: "Dr.STONE SCIENCE FUTURE Part 3",
+  episodes: 13,
+  year: 2026,
+  premiere: "2026-04-02",
+};
+const ESCORT_S7: Entry = {
+  id: "38931506",
+  title: "护镖人之无敌镖人，开局护送灭世帝女第七季",
+  originalTitle: "护镖人之无敌镖人，开局护送灭世帝女第七季",
+  episodes: 84,
+  year: 2026,
+  // S8's first day: Douban's date is wrong.
+  premiere: "2026-09-15",
+};
+
+type Segment = [season: number, start: number, end: number | null, target?: number];
+interface Mapped {
+  id: string;
+  title: string | null;
+  episodes: number;
+  segment: Segment;
+  needsReview?: boolean;
+  status?: "confirmed" | "seed_unconfirmed";
+}
+const S3_START: Mapped = {
+  id: "35417825",
+  title: "石纪元 第三季",
+  episodes: 11,
+  segment: [3, 1, 11],
+};
+const S4_START: Mapped = {
+  id: "36700351",
+  title: "石纪元 第四季",
+  episodes: 12,
+  segment: [4, 1, 12],
+};
+const mappedPart = (entry: Entry, segment: Segment, title: string | null = null): Mapped => ({
+  id: entry.id,
+  title,
+  episodes: entry.episodes,
+  segment,
+});
+
+const premiereAt = (season: number, firstEpisode: number, date: string): CatalogEntryPremiere => ({
+  season,
+  firstEpisode,
+  premiereDate: date,
+  airDate: date,
+  // Douban files the season's first episode under the entry the part follows.
+  imdbConflict: "35417825",
+});
+
+/** The pure placement of an entry on 石纪元, beside `mapped`. */
+function place(
+  entry: Entry,
+  mapped: readonly Mapped[],
+  premiere: CatalogEntryPremiere | null,
+  options: {
+    dated?: boolean | SeasonEpisodeAirDates;
+    matched?: boolean;
+    seasons?: Season[];
+    tmdbSeasons?: Season[] | null;
+  } = {},
+) {
+  const { dated = false, matched = true, seasons = DR_STONE.seasons } = options;
+  const season = entry.title.includes("第四季") ? 4 : 3;
+  return placeNamedSeasonPart(
+    {
+      baseline: "douban",
+      seasons: [{ season: 1, episodeCount: entry.episodes, airYear: entry.year }],
+      title: entry.title,
+      originalTitle: entry.originalTitle,
+      matchedSeriesId: matched,
+    },
+    {
+      baseline: "douban",
+      seasons,
+      associations: mapped.map((m) => ({
+        id: m.id,
+        namespace: "douban" as const,
+        status: m.status ?? "confirmed",
+        title: m.title,
+        episodeCount: m.episodes,
+        segments: [
+          {
+            season: m.segment[0],
+            episodeStart: m.segment[1],
+            episodeEnd: m.segment[2],
+            targetEpisodeStart: 1,
+            baseline: "douban" as const,
+            nonLinear: false,
+            needsReview: m.needsReview ?? false,
+          },
+        ],
+      })),
+    },
+    options.tmdbSeasons === undefined ? seasons : options.tmdbSeasons,
+    premiere,
+    dated === true ? episodesOf(DR_STONE, season) : dated || null,
+  );
+}
+
+const P32 = premiereAt(3, 12, "2023-10-12");
+const P42 = premiereAt(4, 13, "2025-07-10");
+const P43 = premiereAt(4, 25, "2026-04-02");
+const refused = (reason: string) => ({ ok: false, reason });
+
+describe("a later part of the season its title names (#548)", () => {
+  test("starts at the episode its premiere aired as, filling what is free", () => {
+    expect(place(S3_PART2, [S3_START], P32)).toEqual({ ok: true, season: 3, firstEpisode: 12 });
+    // Part 3 with Part 2 still missing, and with it.
+    expect(place(S4_PART3, [S4_START], P43)).toEqual({ ok: true, season: 4, firstEpisode: 25 });
+    expect(place(S4_PART3, [S4_START, mappedPart(S4_PART2, [4, 13, 24])], P43)).toEqual({
+      ok: true,
+      season: 4,
+      firstEpisode: 25,
+    });
+    // Part 2 with Part 3 mapped after it.
+    expect(place(S4_PART2, [S4_START, mappedPart(S4_PART3, [4, 25, 37])], P42)).toEqual({
+      ok: true,
+      season: 4,
+      firstEpisode: 13,
+    });
+    // The season start titled as its Part 1, or a first season without its number.
+    expect(place(S3_PART2, [{ ...S3_START, title: "石纪元 第3季 Part.1" }], P32)).toMatchObject({
+      ok: true,
+    });
+    for (const title of ["石纪元 第三季 第二部分", "石纪元 第三季 第2クール", "石纪元 第3季Part.2"])
+      expect(place({ ...S3_PART2, title }, [S3_START], P32)).toMatchObject({ firstEpisode: 12 });
+  });
+
+  test("Part 2 without Part 3 mapped needs TMDB's dates to show where it ends", () => {
+    expect(place(S4_PART2, [S4_START], P42)).toMatchObject({
+      ...refused("episode_gap_unverified"),
+      details: { season: 4, gap: { start: 13, end: 37 } },
+    });
+    expect(place(S4_PART2, [S4_START], P42, { dated: true })).toEqual({
+      ok: true,
+      season: 4,
+      firstEpisode: 13,
+    });
+    // E25 airs on a week after E24, or TMDB doesn't date it yet: 12 集 may be a wrong count.
+    const { episodes } = episodesOf(DR_STONE, 4);
+    for (const next of ["2025-10-02", null])
+      expect(
+        place(S4_PART2, [S4_START], P42, {
+          dated: {
+            season: 4,
+            episodes: episodes.map((e) => (e.episode === 25 ? { ...e, airDate: next } : e)),
+          },
+        }),
+      ).toMatchObject(refused("episode_gap_air_dates_mismatch"));
+  });
+
+  test("without a premiere it only follows all the earlier parts, filling what is free", () => {
+    expect(place(S3_PART2, [S3_START], null)).toEqual({ ok: true, season: 3, firstEpisode: 12 });
+    // A year later than the season waits on TMDB's dates.
+    const both = [S4_START, mappedPart(S4_PART2, [4, 13, 24])];
+    expect(place(S4_PART3, both, null)).toMatchObject(refused("episode_gap_unverified"));
+    expect(place(S4_PART3, both, null, { dated: true })).toMatchObject({ firstEpisode: 25 });
+    expect(place({ ...S4_PART3, year: 2027 }, both, null, { dated: true })).toMatchObject(
+      refused("episode_gap_air_dates_mismatch"),
+    );
+    // Part 2 missing, or more free than its count.
+    expect(place(S4_PART3, [S4_START], null, { dated: true })).toMatchObject(
+      refused("part_order_mismatch"),
+    );
+    expect(place(S4_PART2, [S4_START], null, { dated: true })).toMatchObject(
+      refused("part_episode_gap_mismatch"),
+    );
+  });
+
+  test.each<[string, string, ReturnType<typeof place>]>([
+    [
+      "a season TMDB counts otherwise",
+      "part_season_not_in_target",
+      place(S3_PART2, [S3_START], P32, {
+        tmdbSeasons: DR_STONE.seasons.map((s) => (s.season === 3 ? { ...s, episodeCount: 23 } : s)),
+      }),
+    ],
+    [
+      "a season the parent doesn't list",
+      "part_season_not_in_target",
+      place(S3_PART2, [S3_START], P32, { seasons: DR_STONE.seasons.slice(0, 3) }),
+    ],
+    [
+      "no shared ID",
+      "part_series_unconfirmed",
+      place(S3_PART2, [S3_START], P32, { matched: false }),
+    ],
+    [
+      "no TMDB seasons",
+      "part_series_unconfirmed",
+      place(S3_PART2, [S3_START], P32, { tmdbSeasons: null }),
+    ],
+    [
+      "one episode too few",
+      "episode_gap_unverified",
+      place({ ...S3_PART2, episodes: 10 }, [S3_START], P32),
+    ],
+    [
+      "one episode too few, dated",
+      "episode_gap_air_dates_mismatch",
+      place({ ...S3_PART2, episodes: 10 }, [S3_START], P32, { dated: true }),
+    ],
+    [
+      "more episodes than the season has left",
+      "part_episode_gap_mismatch",
+      place({ ...S3_PART2, episodes: 12 }, [S3_START], P32),
+    ],
+    [
+      "an unknown count",
+      "part_entry_incomplete",
+      place({ ...S3_PART2, episodes: 0 }, [S3_START], P32),
+    ],
+    ["another year", "part_air_year_mismatch", place({ ...S3_PART2, year: 2024 }, [S3_START], P32)],
+    [
+      "a premiere on another season",
+      "part_premiere_mismatch",
+      place(S3_PART2, [S3_START], premiereAt(4, 13, "2025-07-10")),
+    ],
+    [
+      "a premiere on the season's first episode",
+      "part_premiere_mismatch",
+      place(S3_PART2, [S3_START], premiereAt(3, 1, "2023-04-06")),
+    ],
+    ["no season start mapped", "part_season_start_missing", place(S3_PART2, [], P32)],
+    [
+      "an untitled season start",
+      "part_season_start_missing",
+      place(S3_PART2, [{ ...S3_START, title: null }], P32),
+    ],
+    [
+      "another show's entry before it",
+      "part_season_start_missing",
+      place(S3_PART2, [{ ...S3_START, title: "石纪元外传 第三季" }], P32),
+    ],
+    [
+      "a season start still a seed",
+      "part_season_unconfirmed",
+      place(S3_PART2, [{ ...S3_START, status: "seed_unconfirmed" }], P32),
+    ],
+    [
+      "a season start flagged for review",
+      "unknown_catalog_entry_positions",
+      place(S3_PART2, [{ ...S3_START, needsReview: true }], P32),
+    ],
+    [
+      "a season start reaching into it",
+      "part_season_start_missing",
+      place(S3_PART2, [{ ...S3_START, segment: [3, 1, 12] }], P32),
+    ],
+    [
+      "another entry in its episodes",
+      "part_episode_gap_mismatch",
+      place(S3_PART2, [S3_START, { ...S3_START, id: "x", title: null, segment: [3, 20, 22] }], P32),
+    ],
+    [
+      "an episode between Part 1 and Part 2",
+      "part_order_mismatch",
+      place(S3_PART2, [{ ...S3_START, segment: [3, 1, 10] }], P32),
+    ],
+    [
+      "Part 3 right after Part 1",
+      "part_order_mismatch",
+      place(
+        { ...S3_PART2, title: "石纪元 第三季 Part 3", originalTitle: "Dr.STONE" },
+        [S3_START],
+        P32,
+      ),
+    ],
+    [
+      "Part 3 mapped before Part 2",
+      "part_order_mismatch",
+      place(
+        S4_PART2,
+        [S4_START, mappedPart(S4_PART3, [4, 13, 24], S4_PART3.title)],
+        premiereAt(4, 25, "2025-07-10"),
+      ),
+    ],
+    [
+      "titles naming two parts",
+      "part_title_conflict",
+      place({ ...S3_PART2, originalTitle: "Dr.STONE NEW WORLD Part 3" }, [S3_START], P32),
+    ],
+    [
+      "titles naming two seasons",
+      "part_title_conflict",
+      place({ ...S3_PART2, originalTitle: "Dr.STONE Season 4 Part 2" }, [S3_START], P32),
+    ],
+  ])("refuses %s", (_, reason, result) => {
+    expect(result).toMatchObject(refused(reason));
+  });
+
+  test("leaves titles naming no part of a season to the other rules", () => {
+    for (const title of ["石纪元 龙水", "石纪元 第三季", "石纪元 第三季 Part 1", "石纪元 Part 2"])
+      expect(place({ ...S3_PART2, title, originalTitle: "Dr.STONE" }, [S3_START], P32)).toBeNull();
+  });
+});
+
+const handles: TestDbHandle[] = [];
+afterEach(async () => {
+  while (handles.length > 0) await handles.pop()?.cleanup();
+});
+
+async function freshDb() {
+  const testDb = await createTestDb();
+  handles.push(testDb);
+  return testDb.writeDb;
+}
+
+async function addMedia(
+  db: Db,
+  media: {
+    title: string;
+    originalTitle: string;
+    year: number;
+    baseline: string;
+    seasons: Season[];
+  },
+) {
+  const row = await db
+    .insertInto("media")
+    .values({
+      type: "tv",
+      baseline: media.baseline as "douban" | "tmdb",
+      title: media.title,
+      original_title: media.originalTitle,
+      year: media.year,
+      seasons: JSON.stringify(media.seasons),
+    })
+    .returning("id")
+    .executeTakeFirstOrThrow();
+  return row.id;
+}
+
+async function addAssociation(
+  db: Db,
+  mediaId: string,
+  baseline: "douban" | "tmdb",
+  association: Mapped & { platform?: "bilibili" },
+) {
+  const namespace = association.platform ?? "douban";
+  let variantId: string | null = null;
+  if (association.platform) {
+    const variant = await db
+      .insertInto("variants")
+      .values({ media_id: mediaId, platform: association.platform, description: "原声" })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    variantId = variant.id;
+  }
+  const { id } = await db
+    .insertInto("associations")
+    .values({
+      media_id: mediaId,
+      namespace,
+      native_id: association.id,
+      variant_id: variantId,
+      status: association.status ?? "confirmed",
+      title: association.title,
+      episode_count: association.episodes,
+    })
+    .returning("id")
+    .executeTakeFirstOrThrow();
+  const [season, start, end, target = 1] = association.segment;
+  await db
+    .insertInto("segments")
+    .values({
+      association_id: id,
+      season,
+      episode_start: start,
+      episode_end: end,
+      target_episode_start: target,
+      baseline,
+      needs_review: association.needsReview ?? false,
+    })
+    .execute();
+  return id;
+}
+
+async function addParent(db: Db, series: Series, mapped: readonly Mapped[]) {
+  const id = await addMedia(db, { ...series, year: series.seasons[0]!.airYear });
+  for (const [namespace, nativeId] of [
+    ["tmdb", series.tmdb],
+    ["imdb", series.imdb],
+  ] as const)
+    await db
+      .insertInto("associations")
+      .values({
+        media_id: id,
+        namespace,
+        native_id: nativeId,
+        is_external_id: true,
+        status: "confirmed",
+      })
+      .execute();
+  for (const m of mapped) await addAssociation(db, id, series.baseline, m);
+  return id;
+}
+
+async function addOrphan(db: Db, entry: Entry) {
+  const id = await addMedia(db, {
+    ...entry,
+    baseline: "douban",
+    seasons: [{ season: 1, episodeCount: entry.episodes, airYear: entry.year }],
+  });
+  await addAssociation(db, id, "douban", {
+    id: entry.id,
+    title: null,
+    episodes: entry.episodes,
+    segment: [1, 1, entry.episodes],
+  });
+  return id;
+}
+
+async function segmentsOf(db: Db, nativeId: string) {
+  const rows = await db
+    .selectFrom("segments as s")
+    .innerJoin("associations as a", "a.id", "s.association_id")
+    .select(["s.season", "s.episode_start", "s.episode_end", "s.target_episode_start"])
+    .select(["s.baseline", "s.needs_review", "a.media_id"])
+    .where("a.native_id", "=", nativeId)
+    .orderBy("s.season")
+    .orderBy("s.episode_start")
+    .execute();
+  return rows.map(
+    (s) =>
+      `${s.baseline}/S${s.season}:${s.episode_start}-${s.episode_end ?? ""}@${s.target_episode_start}` +
+      (s.needs_review ? " NR" : ""),
+  );
+}
+async function mergedInto(db: Db, mediaId: string) {
+  const row = await db
+    .selectFrom("media")
+    .select("merged_into_media_id")
+    .where("id", "=", mediaId)
+    .executeTakeFirstOrThrow();
+  return row.merged_into_media_id;
+}
+
+const json = (url: string, payload: unknown): ExternalHttpResponse => ({
+  status: 200,
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify(payload),
+  url,
+});
+
+/** Douban's entries and TMDB's series as they answer in production. */
+function httpStub(series: Series, entries: readonly Entry[]) {
+  return (request: ExternalHttpRequest): ExternalHttpResponse => {
+    const url = new URL(request.url);
+    const subject = /\/subject\/(\d+)$/.exec(url.pathname)?.[1];
+    const entry = entries.find((e) => e.id === subject);
+    if (url.hostname === "frodo.douban.com" && entry)
+      return json(request.url, {
+        id: entry.id,
+        title: entry.title,
+        original_title: entry.originalTitle,
+        year: String(entry.year),
+        is_tv: true,
+        episodes_count: entry.episodes,
+        pubdate: entry.premiere ? [`${entry.premiere}(日本)`] : [],
+      });
+    if (url.hostname === "api.douban.com" && url.pathname.startsWith("/v2/movie/imdb/"))
+      return json(request.url, { id: "https://api.douban.com/movie/36700351" });
+    if (url.hostname === "api.themoviedb.org") {
+      const path = url.pathname.replace(/^\/3/, "");
+      const id = series.tmdb.slice(3);
+      if (path === `/tv/${id}`)
+        return json(request.url, {
+          id: Number(id),
+          name: series.title,
+          original_name: series.originalTitle,
+          first_air_date: `${series.seasons[0]!.airYear}-01-01`,
+          seasons: series.seasons.map((s) => ({
+            season_number: s.season,
+            episode_count: s.episodeCount,
+            air_date: `${s.airYear}-01-01`,
+            name: `第 ${s.season} 季`,
+          })),
+          external_ids: { imdb_id: series.imdb },
+        });
+      if (path.endsWith("/episode/1/external_ids")) return json(request.url, { imdb_id: "tt1" });
+      const season = /^\/tv\/\d+\/season\/(\d+)$/.exec(path)?.[1];
+      if (season)
+        return json(request.url, {
+          episodes: episodesOf(series, Number(season)).episodes.map((e) => ({
+            episode_number: e.episode,
+            air_date: e.airDate,
+          })),
+        });
+    }
+    throw new Error(`Unexpected request: ${request.url}`);
+  };
+}
+
+/** Records the conflict exploration left, and retries it as the hourly convergence does. */
+async function converge(
+  db: Db,
+  series: Series,
+  entry: Entry,
+  orphanId: string,
+  parentId: string,
+  reason: string,
+) {
+  await db
+    .insertInto("review_alerts")
+    .values({
+      alert_type: "agent_external_id_conflict",
+      media_id: orphanId,
+      status: "open",
+      details: JSON.stringify({
+        namespace: "tmdb",
+        nativeId: series.tmdb,
+        otherMediaId: parentId,
+        matchedBy: { identityChain: "title" },
+        autoMergeBlockedReason: reason,
+        autoMergeCheckedAt: "2026-12-23T02:05:00.000Z",
+        autoMergeAttempts: 1,
+      }),
+    })
+    .execute();
+  return convergeDuplicateMedia(db, {
+    now: new Date("2026-12-24T02:05:00Z"),
+    outbound: createFakeOutboundClient({ fetchExternal: httpStub(series, [entry]) }),
+  });
+}
+
+describe("石纪元's parts merge into the series (#548)", () => {
+  test("第三季 Part 2 is S3 E12–22, its bilibili collection at its own positions", async () => {
+    const db = await freshDb();
+    const parentId = await addParent(db, DR_STONE, [S3_START, S4_START]);
+    await addAssociation(db, parentId, "douban", {
+      platform: "bilibili",
+      id: "ss44865",
+      title: "Ｄｒ．ＳＴＯＮＥ 石纪元 (第三季)",
+      episodes: 22,
+      segment: [3, 1, 22],
+    });
+    const orphanId = await addOrphan(db, S3_PART2);
+    await addAssociation(db, orphanId, "douban", {
+      platform: "bilibili",
+      id: "ss45008",
+      title: "Dr. STONE 新石紀（第三季）",
+      episodes: 22,
+      segment: [1, 1, 11, 12],
+    });
+    const result = await converge(
+      db,
+      DR_STONE,
+      S3_PART2,
+      orphanId,
+      parentId,
+      "conflicting_catalog_association:douban",
+    );
+    expect(result.mergedPairs).toMatchObject([
+      { sourceMediaId: orphanId, targetMediaId: parentId },
+    ]);
+    expect(await segmentsOf(db, "36318293")).toEqual(["douban/S3:12-22@1"]);
+    expect(await segmentsOf(db, "ss45008")).toEqual(["douban/S3:12-22@12"]);
+    expect(await segmentsOf(db, "35417825")).toEqual(["douban/S3:1-11@1"]);
+    expect(await segmentsOf(db, "ss44865")).toEqual(["douban/S3:1-22@1"]);
+  });
+
+  test("第四季 Part 3 is S4 E25–37 while Part.2 still lies on S1", async () => {
+    const db = await freshDb();
+    const parentId = await addParent(db, DR_STONE, [
+      S4_START,
+      { ...mappedPart(S4_PART2, [1, 1, 12]), needsReview: true },
+    ]);
+    const orphanId = await addOrphan(db, S4_PART3);
+    await converge(db, DR_STONE, S4_PART3, orphanId, parentId, "season_episode_count_mismatch");
+    expect(await mergedInto(db, orphanId)).toBe(parentId);
+    expect(await segmentsOf(db, "37005376")).toEqual(["douban/S4:25-37@1"]);
+  });
+
+  test("an orphan Part.2 before Part 3 merges once TMDB's dates are fetched", async () => {
+    const db = await freshDb();
+    const parentId = await addParent(db, DR_STONE, [S4_START]);
+    const orphanId = await addOrphan(db, S4_PART2);
+    await converge(db, DR_STONE, S4_PART2, orphanId, parentId, "x");
+    expect(await mergedInto(db, orphanId)).toBe(parentId);
+    expect(await segmentsOf(db, "37005375")).toEqual(["douban/S4:13-24@1"]);
+  });
+
+  test.each<[string, Entry, Mapped[], string]>([
+    ["no season start", S3_PART2, [S4_START], "part_season_start_missing"],
+    ["another count", { ...S4_PART3, episodes: 14 }, [S4_START], "part_episode_gap_mismatch"],
+    ["another year", { ...S4_PART3, year: 2025 }, [S4_START], "part_air_year_mismatch"],
+  ])("stays apart with %s", async (_, entry, mapped, reason) => {
+    const db = await freshDb();
+    const parentId = await addParent(db, DR_STONE, mapped);
+    const orphanId = await addOrphan(db, entry);
+    await converge(db, DR_STONE, entry, orphanId, parentId, "x");
+    expect(await mergedInto(db, orphanId)).toBeNull();
+    const alert = await db
+      .selectFrom("review_alerts")
+      .select("details")
+      .where("media_id", "=", orphanId)
+      .executeTakeFirstOrThrow();
+    expect(alert.details).toMatchObject({ lastAutoMergeBlockedReason: reason });
+  });
+
+  test("a pair no external ID matched, and the special 龙水, stay apart", async () => {
+    const db = await freshDb();
+    const parentId = await addParent(db, DR_STONE, [S3_START]);
+    const orphanId = await addOrphan(db, S3_PART2);
+    const structure = { nativeId: DR_STONE.tmdb, seasons: DR_STONE.seasons };
+    const merge = (mediaIdA: string, matched: boolean) =>
+      verifyAndAutoMergeDuplicateMedia(db, {
+        mediaIdA,
+        mediaIdB: parentId,
+        actorUserId: null,
+        reason: "test_548",
+        targetTmdbSeasons: { ...structure, entryPremieres: { [orphanId]: P32 } },
+        ...(matched ? { matchedExternalId: { namespace: "imdb", nativeId: DR_STONE.imdb } } : {}),
+      });
+    expect(await merge(orphanId, false)).toMatchObject({
+      merged: false,
+      blockReason: "part_series_unconfirmed",
+    });
+    const special = await addOrphan(db, {
+      id: "35674355",
+      title: "石纪元 龙水",
+      originalTitle: "Dr.STONE 龍水",
+      episodes: 1,
+      year: 2022,
+      premiere: "2022-07-10",
+    });
+    expect(await merge(special, true)).toMatchObject({ merged: false });
+    expect(await merge(orphanId, true)).toMatchObject({ merged: true });
+  });
+});
+
+describe("护镖人 第七季 goes by its title over Douban's wrong date (#551)", () => {
+  test("merges onto S7 (84), not S8 (72) that began on its premiere date", async () => {
+    const db = await freshDb();
+    const parentId = await addParent(db, ESCORT, [
+      { id: "38509775", title: null, episodes: 94, segment: [1, 1, 94] },
+      { id: "38931507", title: null, episodes: 72, segment: [8, 1, 72] },
+    ]);
+    const orphanId = await addOrphan(db, ESCORT_S7);
+    await converge(db, ESCORT, ESCORT_S7, orphanId, parentId, "premiere_title_season_conflict");
+    expect(await mergedInto(db, orphanId)).toBe(parentId);
+    expect(await segmentsOf(db, "38931506")).toEqual(["tmdb/S7:1-84@1"]);
+  });
+
+  test("a near count keeps refusing", async () => {
+    const db = await freshDb();
+    const entry = { ...ESCORT_S7, episodes: 83 };
+    const parentId = await addParent(db, ESCORT, []);
+    const orphanId = await addOrphan(db, entry);
+    await converge(db, ESCORT, entry, orphanId, parentId, "premiere_title_season_conflict");
+    expect(await mergedInto(db, orphanId)).toBeNull();
+  });
+});
+
+describe("the season re-check moves an entry to the season its title names (#548, #551)", () => {
+  async function sweep(
+    db: Db,
+    entry: Entry,
+    clock = new Date("2026-12-23T00:11:00Z"),
+    series = DR_STONE,
+  ) {
+    const emitted: JobQueueMessage[] = [];
+    const worker = createBackgroundWorker({
+      db,
+      outbound: createFakeOutboundClient({
+        fetchExternal: httpStub(series, [
+          entry,
+          { ...S4_PART2, id: S4_START.id, title: S4_START.title!, premiere: "2025-01-09" },
+          S4_PART3,
+        ]),
+      }),
+      queue: {
+        async send(message) {
+          emitted.push(message);
+        },
+      },
+      config: { jobTypes: [CATALOG_SEASON_RECHECK_JOB_TYPE] },
+      now: () => clock,
+    });
+    await worker.scheduled({
+      scheduledTime: clock.getTime(),
+      cron: "* * * * *",
+      noRetry() {},
+    } as ScheduledController);
+    await worker.queue({
+      queue: "media-ref-jobs",
+      messages: emitted.splice(0).map(
+        (body, i) =>
+          ({
+            id: `msg-${i}`,
+            timestamp: clock,
+            body,
+            attempts: 1,
+            ack() {},
+            retry() {},
+          }) as Message<JobQueueMessage>,
+      ),
+      metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } },
+      ackAll() {},
+      retryAll() {},
+    } as MessageBatch<JobQueueMessage>);
+    const { id } = await db
+      .selectFrom("associations")
+      .select("id")
+      .where("native_id", "=", entry.id)
+      .executeTakeFirstOrThrow();
+    const jobs = await db
+      .selectFrom("background_jobs")
+      .select(["status", "result", "error_message", "payload"])
+      .orderBy("created_at", "desc")
+      .execute();
+    return jobs.find((job) => job.payload.associationId === id)!;
+  }
+  // As production has it: no title of its own, flagged, on S1 of the Douban-baseline media.
+  const misplaced = { ...mappedPart(S4_PART2, [1, 1, 12]), needsReview: true };
+
+  test.each([
+    ["with Part 3 merged", [mappedPart(S4_PART3, [4, 25, 37])]],
+    ["before Part 3 is merged", []],
+  ])("第四季 Part.2 goes from S1 E1–12 to S4 E13–24 %s", async (_, later) => {
+    const db = await freshDb();
+    await addParent(db, DR_STONE, [S4_START, misplaced, ...later]);
+    expect(await sweep(db, S4_PART2)).toMatchObject({
+      status: "completed",
+      result: { outcome: "moved", placed: { season: 4, rule: "named_season_part" } },
+    });
+    expect(await segmentsOf(db, "37005375")).toEqual(["douban/S4:13-24@1"]);
+    const revision = await db
+      .selectFrom("association_revisions")
+      .select("reason")
+      .executeTakeFirstOrThrow();
+    expect(revision.reason).toContain("premiered 2025-07-10, TMDB S4 E13 aired 2025-07-10");
+    expect(await segmentsOf(db, "36700351")).toEqual(["douban/S4:1-12@1"]);
+  });
+
+  test("it stays, to be checked again, while the season's start isn't mapped", async () => {
+    const db = await freshDb();
+    const parentId = await addParent(db, DR_STONE, [misplaced]);
+    const job = await sweep(db, S4_PART2);
+    expect(job.status).toBe("failed");
+    expect(job.error_message).toContain("part_season_start_missing");
+    expect(await segmentsOf(db, "37005375")).toEqual(["douban/S1:1-12@1 NR"]);
+    await addAssociation(db, parentId, "douban", S4_START);
+    expect(await sweep(db, S4_PART2, new Date("2026-12-31T00:11:00Z"))).toMatchObject({
+      status: "completed",
+    });
+    expect(await segmentsOf(db, "37005375")).toEqual(["douban/S4:13-24@1"]);
+  });
+
+  test("one already on the season it names is left alone", async () => {
+    const db = await freshDb();
+    await addParent(db, DR_STONE, [S4_START, mappedPart(S4_PART2, [4, 13, 24])]);
+    expect(await sweep(db, S4_PART2)).toMatchObject({
+      status: "completed",
+      result: { outcome: "kept", reason: "part_on_named_season" },
+    });
+  });
+
+  test("护镖人 第七季 goes to S7 over the premiere on S8 (#551)", async () => {
+    const db = await freshDb();
+    const parentId = await addParent(db, ESCORT, []);
+    await addAssociation(db, parentId, "douban", {
+      id: ESCORT_S7.id,
+      title: null,
+      episodes: 84,
+      segment: [1, 1, 84],
+    });
+    expect(await sweep(db, ESCORT_S7, undefined, ESCORT)).toMatchObject({
+      status: "completed",
+      result: { outcome: "moved", placed: { season: 7, rule: "same_year_and_count" } },
+    });
+    expect(await segmentsOf(db, ESCORT_S7.id)).toEqual(["tmdb/S7:1-84@1"]);
+  });
+});

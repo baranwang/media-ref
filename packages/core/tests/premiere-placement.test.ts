@@ -180,6 +180,69 @@ describe("placing by the premiere", () => {
     ).toMatchObject({ placement: { season: 2 } });
   });
 
+  test("the title's season wins over the premiere's only at its exact count, both of the year (#551)", () => {
+    // tv:327703, S1–S11 all of 2026: Douban dates 第七季 2026-09-15, the day S8 began.
+    const counts = [94, 88, 63, 41, 64, 65, 84, 72, 141, 146, 149];
+    const seasons = (change: Partial<Record<number, Partial<Season>>> = {}): Season[] =>
+      counts.map((episodeCount, i) => ({
+        season: i + 1,
+        episodeCount,
+        airYear: 2026,
+        ...change[i + 1],
+      }));
+    const title = "护镖人之无敌镖人，开局护送灭世帝女第七季";
+    const s7 = entry(title, 84, 2026);
+    const onS8 = premiere(8, 1, "2026-09-15");
+    // No `premiere` on the placement: a date that didn't match is evidence of nothing.
+    expect(placeCatalogEntryByPremiere(s7, seasons(), onS8)).toEqual({
+      placement: { season: 7, rule: "same_year_and_count" },
+    });
+    expect(
+      placeCatalogEntryByPremiere(s7, seasons(), { ...onS8, imdbConflict: "38931507" }),
+    ).toMatchObject({ placement: { season: 7 } });
+
+    const refusedWith = { refused: { reason: "premiere_title_season_conflict" } };
+    const names = (list: Record<number, string>) => ({ names: list, seriesTitles: ["护镖人"] });
+    for (const [side, tmdb, date, tmdbNames] of [
+      // Counts: near, unknown, too small, or the premiere's season at the entry's too.
+      [entry(title, 83, 2026), seasons(), onS8],
+      [entry(title, 0, 2026), seasons(), onS8],
+      [entry(title, 3, 2026), seasons({ 7: { episodeCount: 3 } }), onS8],
+      [s7, seasons({ 8: { episodeCount: 84 } }), onS8],
+      [s7, seasons({ 8: { episodeCount: 86 } }), { ...onS8, seasonEpisodes: 84 }],
+      // Years: S7 of another, undated, or the premiere's season of another.
+      [s7, seasons({ 7: { airYear: 2025 } }), onS8],
+      [s7, seasons({ 7: { airYear: null } }), onS8],
+      [s7, seasons({ 8: { airYear: 2025 } }), onS8],
+      // A season TMDB doesn't list, two titles at odds, or a part of the season.
+      [entry("护镖人 第十二季", 84, 2026), seasons(), onS8],
+      [{ ...s7, originalTitle: "Escort Season 6" }, seasons(), onS8],
+      [entry(`${title} Part 2`, 84, 2026), seasons(), onS8],
+      [entry(`${title}（下）`, 84, 2026), seasons(), onS8],
+      [{ ...s7, originalTitle: "Escort Part 2" }, seasons(), onS8],
+      // The show took this name at S2: its 第七季 may be TMDB's S8.
+      [
+        entry("护镖人 第六季", 65, 2026),
+        seasons(),
+        onS8,
+        names({ 1: "镖行天下", 2: "护镖人之初", 8: "护镖人之终" }),
+      ],
+    ] as [typeof s7, Season[], ReturnType<typeof premiere>, ReturnType<typeof names>?][])
+      expect(placeCatalogEntryByPremiere(side, tmdb, date, tmdbNames ?? null)).toMatchObject(
+        refusedWith,
+      );
+  });
+
+  test("a later part never starts on episode 1 of the season it names (#548)", () => {
+    expect(
+      placeCatalogEntryByPremiere(
+        entry("石纪元 第三季 Part 2", 11, 2023),
+        [{ season: 3, episodeCount: 22, airYear: 2023 }],
+        premiere(3, 1, "2023-04-06"),
+      ),
+    ).toMatchObject({ refused: { reason: "premiere_title_part_conflict", details: { part: 2 } } });
+  });
+
   test("a start past episode 1 is left to the other rules, its title notwithstanding", () => {
     // 「华灯初上 第二季」 is TMDB S1 from E9: the gap rule (#318) places it.
     expect(

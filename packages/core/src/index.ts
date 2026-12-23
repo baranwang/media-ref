@@ -429,6 +429,7 @@ export {
   heldEntryPremiere,
   placeCatalogEntryByPremiere,
   placeCatalogEntryInEpisodeGap,
+  placeNamedSeasonPart,
   placeCatalogEntrySeason,
   placeCatalogEntrySeasonWithTmdb,
   placeOwnCatalogEntryOnTmdbSeries,

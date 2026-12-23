@@ -3747,7 +3747,7 @@ async function runTmdbAgentFallback(
           return {
             ok: false,
             error: "SEASON_NOT_PLACEABLE",
-            message: `The target's premiere date places it on TMDB season ${String(byPremiere.refused.details.season)}, but ${byPremiere.refused.reason === "premiere_imdb_conflict" ? "Douban files that season's first episode under another subject" : "its title names another season"}. If no season fits, call \`mark_not_found\`.`,
+            message: `The target's premiere date places it on TMDB season ${String(byPremiere.refused.details.season)}, but ${byPremiere.refused.reason === "premiere_imdb_conflict" ? "Douban files that season's first episode under another subject" : byPremiere.refused.reason === "premiere_title_part_conflict" ? "its title names a later part of that season" : "its title names another season"}. If no season fits, call \`mark_not_found\`.`,
             reason: byPremiere.refused.reason,
           };
         }

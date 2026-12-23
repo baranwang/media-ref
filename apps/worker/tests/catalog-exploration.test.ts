@@ -3271,6 +3271,57 @@ describe("catalog-group exploration", () => {
     });
   });
 
+  // #551: 「护镖人 第七季」 (38931506, 84 集) is tv:327703's S7 (84), all seasons of 2026; Douban
+  // dates it 2026-09-15, S8's (72) first day. Its count, not that date, is evidence of the series.
+  const ESCORT_S7: PremiereGateCase = {
+    doubanId: "38931506",
+    title: "护镖人之无敌镖人，开局护送灭世帝女第七季",
+    year: 2026,
+    episodes: 84,
+    pubdate: ["2026-09-15(中国大陆)"],
+    cast: ["某演员"],
+    tvId: 327703,
+    seriesName: "护镖人",
+    seriesOriginalName: "护镖人之无敌镖人，开局护送灭世帝女！",
+    seasons: (
+      [
+        [1, 94, "2026-05-24"],
+        [7, 84, "2026-08-25"],
+        [8, 72, "2026-09-15"],
+      ] as const
+    ).map(([season, count, date]) => ({
+      season,
+      name: `第 ${season} 季`,
+      episodes: Array.from({ length: count }, (_, i): [string, string] => [`第 ${i + 1} 集`, date]),
+    })),
+    submitSeason: 7,
+  };
+  test("the season its title names at its exact count wins over the premiere's (#551)", async () => {
+    const { testDb, mediaId, runJobs, toolReplies, parentId } = await setupPremiereGate(ESCORT_S7, {
+      parent: true,
+    });
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies).toEqual([]);
+    const row = await testDb.readDb
+      .selectFrom("media")
+      .select("merged_into_media_id")
+      .where("id", "=", mediaId)
+      .executeTakeFirstOrThrow();
+    expect(row.merged_into_media_id).toBe(parentId);
+    const segments = await testDb.readDb
+      .selectFrom("segments")
+      .innerJoin("associations", "associations.id", "segments.association_id")
+      .select(["segments.season", "segments.episode_start", "segments.baseline"])
+      .where("associations.native_id", "=", ESCORT_S7.doubanId)
+      .execute();
+    expect(segments).toEqual([{ season: 7, episode_start: 1, baseline: "tmdb" }]);
+
+    // Submitted as the premiere's own season, it is no placement.
+    const other = await setupPremiereGate({ ...ESCORT_S7, submitSeason: 8 }, { parent: true });
+    expect(await other.runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(other.toolReplies[0]).toMatchObject({ ok: false, error: "SEASON_NOT_PLACEABLE" });
+  });
+
   // #435: TMDB names two same-year, same-count seasons 「第 5 季 夏篇」 and 「第 5 季 秋冬篇」
   // (tv:202396 「晚酌的流派」); Douban writes the second 「晚酌的流派5：秋・冬篇」. Only the season
   // number and subtitle together tell the two apart.
