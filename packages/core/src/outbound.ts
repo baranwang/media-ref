@@ -612,6 +612,25 @@ function contentlessSseEventFilter(): TransformStream<Uint8Array, Uint8Array> {
 /** The openai SDK's error when an SSE event's `data` is not JSON, as pi passes it on. */
 const MALFORMED_SSE_ERROR = "malformed server-sent event JSON";
 
+/** pi's error for an HTTP status that refuses the caller: bad key, no credit, key limit reached. */
+const ACCESS_REFUSED_ERROR = / API error \((401|402|403)\)/;
+
+/**
+ * Logs a call refused because of the account behind it. Its callers treat every model failure as a
+ * passing outage and try again later, so without this line a used-up key stops all agents while
+ * every job looks fine (#546). Only the status and model are logged: the upstream text names the
+ * key. OpenRouter's moderation also answers 403, but that is about one prompt.
+ */
+function logAccessRefused(error: unknown, modelId: string): void {
+  const message = error instanceof Error ? error.message : "";
+  const status = ACCESS_REFUSED_ERROR.exec(message)?.[1];
+  if (status && !message.includes("flagged_input")) {
+    console.error(
+      JSON.stringify({ event: "model_access_refused", status: Number(status), model: modelId }),
+    );
+  }
+}
+
 /**
  * One Responses API call to magpie; the model id is a magpie model or group. A stream the SDK
  * could not parse is retried once: a cut-off or garbled stream looks like a passing upstream fault.
@@ -631,7 +650,10 @@ async function invokeViaMagpie(
       "magpie",
       signal,
       "magpie",
-    );
+    ).catch((error: unknown) => {
+      logAccessRefused(error, modelId);
+      throw error;
+    });
   try {
     return await attempt();
   } catch (error) {

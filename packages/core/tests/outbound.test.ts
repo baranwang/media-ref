@@ -419,6 +419,46 @@ describe("OutboundClient live HTTP routing", () => {
     ).rejects.toThrow(/magpie \(group\/auto\) error/);
   });
 
+  test("a refused model account is logged as an error, without the upstream text (#546)", async () => {
+    const logged = async (status: number, error: Record<string, unknown>) => {
+      const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const outbound = createLiveOutboundClient({
+          magpie: {
+            fetcher: { fetch: async () => Response.json({ error }, { status }) },
+            apiKey: "magpie-key",
+          },
+        });
+        await expect(
+          outbound.invokeModel({ messages: [{ role: "user", content: "hi" }] }),
+        ).rejects.toThrow(`API error (${status})`);
+        return spy.mock.calls.map(([line]) => JSON.parse(String(line)));
+      } finally {
+        spy.mockRestore();
+      }
+    };
+
+    const keyLimit = {
+      message: "OpenRouter: Key limit exceeded (total limit). Manage it using https://key.example",
+      code: 403,
+      metadata: { limit_source: "openrouter_key_limit" },
+    };
+    for (const status of [401, 402, 403]) {
+      expect(await logged(status, keyLimit)).toEqual([
+        { event: "model_access_refused", status, model: "group/auto" },
+      ]);
+    }
+    // A passing refusal, a bad request, and a prompt that moderation flagged.
+    expect(await logged(429, { message: "rate limited" })).toEqual([]);
+    expect(await logged(400, { message: "bad request" })).toEqual([]);
+    expect(
+      await logged(403, {
+        message: "Your input was flagged",
+        metadata: { reasons: ["violence"], flagged_input: "hi" },
+      }),
+    ).toEqual([]);
+  });
+
   describe("magpie Responses streams with non-JSON SSE events", () => {
     const replyEvents = (text: string) => {
       const item = {
