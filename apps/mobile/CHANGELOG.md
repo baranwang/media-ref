@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0](https://github.com/baranwang/media-ref/compare/mobile-v1.1.1...mobile-v1.2.0) (2026-12-23)
+
+
+### Features
+
+* **mobile,website:** open mediaref.org links in the iOS app ([#459](https://github.com/baranwang/media-ref/issues/459)) ([f913c08](https://github.com/baranwang/media-ref/commit/f913c0843c4340325550ec0de6a8826c9d1addcf))
+
 ## [1.1.1](https://github.com/baranwang/media-ref/compare/mobile-v1.1.0...mobile-v1.1.1) (2026-12-12)
 
 
