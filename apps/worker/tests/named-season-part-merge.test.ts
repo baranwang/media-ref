@@ -207,6 +207,8 @@ interface Mapped {
   episodes: number;
   segment: Segment;
   needsReview?: boolean;
+  /** The association flagged, its segments not: its content no longer matches. */
+  contentFlagged?: boolean;
   status?: "confirmed" | "seed_unconfirmed";
 }
 const S3_START: Mapped = {
@@ -267,6 +269,7 @@ function place(
         namespace: "douban" as const,
         status: m.status ?? "confirmed",
         title: m.title,
+        needsReview: m.contentFlagged ?? false,
         episodeCount: m.episodes,
         segments: [
           {
@@ -431,6 +434,11 @@ describe("a later part of the season its title names (#548)", () => {
       "a season start flagged for review",
       "unknown_catalog_entry_positions",
       place(S3_PART2, [{ ...S3_START, needsReview: true }], P32),
+    ],
+    [
+      "a season start whose content no longer matches",
+      "part_season_needs_review",
+      place(S3_PART2, [{ ...S3_START, contentFlagged: true }], P32),
     ],
     [
       "a season start reaching into it",

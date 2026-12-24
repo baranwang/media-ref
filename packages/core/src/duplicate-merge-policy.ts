@@ -2591,7 +2591,7 @@ export function placeCatalogEntryInEpisodeGap(
       MergeCandidateAssociation,
       "id" | "namespace" | "segments" | "episodeCount"
     > &
-      Partial<Pick<MergeCandidateAssociation, "title" | "status">>)[];
+      Partial<Pick<MergeCandidateAssociation, "title" | "status" | "needsReview">>)[];
   },
   episodes: SeasonEpisodeAirDates | null = null,
 ): CatalogEntryEpisodeGapResult | null {
@@ -2853,8 +2853,8 @@ function namesSeasonStart(
  * - the source was matched by an ID of the TMDB series the target holds, confirmed
  *   (`matchedSeriesId`), and the target lists the season its title names as TMDB does; titles
  *   naming two seasons or two parts place nothing;
- * - every entry of its namespace on that season is confirmed, at known positions, and the season
- *   itself (「石纪元 第三季」, or its Part 1) is one of them, from episode 1;
+ * - every entry of its namespace on that season is confirmed, unflagged, at known positions, and
+ *   the season itself (「石纪元 第三季」, or its Part 1) is one of them, from episode 1;
  * - part N has at most N - 1 entries before it. With all of them mapped they reach right up to its
  *   first episode; with fewer, they leave episodes open for the missing ones. Entries whose titles
  *   name a part of the season lie in order around it;
@@ -2901,6 +2901,9 @@ export function placeNamedSeasonPart(
   const entries = new Map(target.associations.map((a) => [a.id, a]));
   const unconfirmed = runs.find((r) => entries.get(r.id)?.status === "seed_unconfirmed");
   if (unconfirmed) return refuse("part_season_unconfirmed", { associationId: unconfirmed.id });
+  // Flagged as a whole when its content no longer matches (`invalidation.ts`), its segments not.
+  const flagged = runs.find((r) => entries.get(r.id)?.needsReview === true);
+  if (flagged) return refuse("part_season_needs_review", { associationId: flagged.id });
 
   // The episodes from the season's first on that entries cover without a break.
   let covered = 0;
