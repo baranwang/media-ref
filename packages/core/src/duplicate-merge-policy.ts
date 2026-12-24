@@ -1714,7 +1714,8 @@ function namesHeldSeason(
 /**
  * The one entry of `namespace` mapped on season `season` of media holding a TMDB series, when its
  * position is certain (#551): confirmed, unflagged, one linear segment over the whole season in
- * the media's baseline, on a season the media lists as TMDB does. Null when another entry is
+ * the media's baseline (an open one by the entry's own count), on a season the media lists as TMDB
+ * does. Null when another entry is
  * mapped on that season too.
  */
 export function seasonHolderOf(
@@ -1739,7 +1740,7 @@ export function seasonHolderOf(
     !segment.nonLinear &&
     segment.episodeStart === 1 &&
     segment.targetEpisodeStart === 1 &&
-    (segment.episodeEnd === null || segment.episodeEnd === listed.episodeCount)
+    (segment.episodeEnd ?? holder!.episodeCount) === listed.episodeCount
     ? holder
     : null;
 }

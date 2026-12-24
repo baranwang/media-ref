@@ -924,6 +924,7 @@ describe("持械入宋's seasons of one count go by their titles beside the entr
     ["unconfirmed", { status: "seed_unconfirmed" }, {}],
     ["flagged for review", { needsReview: true }, {}],
     ["on a part of the season", { segment: [3, 1, 50] }, {}],
+    ["open-ended with half the season's count", { segment: [3, 1, null], episodes: 50 }, {}],
     ["titled as another season", {}, { title: "持械入宋：第二季" }],
   ])("第四季 stays apart when the entry on S3 is %s", async (_, mapping, listed) => {
     const db = await freshDb();
@@ -931,6 +932,14 @@ describe("持械入宋's seasons of one count go by their titles beside the entr
     const orphanId = await addOrphan(db, armed(4));
     await converge(db, ARMED, armed(4), orphanId, parentId, CONFLICT, [{ ...armed(3), ...listed }]);
     expect(await mergedInto(db, orphanId)).toBeNull();
+  });
+
+  test("第四季 merges beside an open-ended 第三季 of the season's count", async () => {
+    const db = await freshDb();
+    const parentId = await addParent(db, ARMED, [{ ...armedMapped(3)[0]!, segment: [3, 1, null] }]);
+    const orphanId = await addOrphan(db, armed(4));
+    await converge(db, ARMED, armed(4), orphanId, parentId, CONFLICT, ARMED_ENTRIES);
+    expect(await mergedInto(db, orphanId)).toBe(parentId);
   });
 
   // The date may be right and the show's numbers one off TMDB's: each entry is then dated on the
