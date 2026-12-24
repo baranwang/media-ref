@@ -58,7 +58,9 @@ import { sql } from "kysely";
  *   holds confirmed, displaces an unconfirmed seed there though no season placement is needed
  *   (`outweighsSeedUnplaced`, #549); a later season's entry no longer keeps its own `season 1`
  *   segment on the target, over the real first season (`replacesWholeEntrySegment`, and
- *   `CATALOG_SEASON_RULES_VERSION` 5 for the ones already written, #550).
+ *   `CATALOG_SEASON_RULES_VERSION` 5 for the ones already written, #550). An entry that premiered
+ *   with S1 E1 of its series' only season and is exactly its first air batch is that season's
+ *   E1–E(N) (`isFirstBatchOfOnlySeason`, #549).
  */
 export const CATALOG_MERGE_RULES_VERSION = 10;
 

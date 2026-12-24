@@ -1,5 +1,6 @@
 import {
   approveChangeRequestInTransaction,
+  locateCatalogEntryPremiere,
   CATALOG_SEASON_RECHECK_JOB_TYPE,
   CATALOG_SEASON_STALE_SEGMENT_REASON,
   convergeDuplicateMedia,
@@ -8,6 +9,7 @@ import {
   enqueueCatalogSeasonRechecks,
   staleOwnSeasonSegment,
   verifyAndAutoMergeDuplicateMedia,
+  type CatalogEntryPremiere,
   type ResolveCatalogTargetResult,
   type TmdbGateway,
 } from "@media-ref/core";
@@ -20,12 +22,16 @@ type Baseline = "tmdb" | "douban";
 /** season, first episode, last episode, position of the first episode, baseline, flags (NL, ?). */
 type Seg = [number, number, number | null, number, Baseline, string?];
 interface Assoc {
-  namespace: "douban" | "bilibili" | "iqiyi" | "tencent";
+  namespace: "douban" | "bilibili" | "iqiyi" | "tencent" | "youku";
   nativeId: string;
   segments: Seg[];
   status?: "confirmed" | "seed_unconfirmed";
   locked?: boolean;
   needsReview?: boolean;
+  /** The collection's variant, shared by a platform's seasons; its own by default. */
+  variant?: string;
+  /** Its current revision's reason, when not the one a catalog entry's first record has. */
+  reason?: string;
 }
 interface Media {
   type?: "tv" | "movie";
@@ -82,20 +88,24 @@ async function create(db: Db, media: Media) {
         source: "sync",
       })
       .execute();
+  const variants = new Map<string, { id: string }>();
   for (const a of media.associations) {
+    const variantKey = `${a.namespace}:${a.variant ?? a.nativeId}`;
     const variant =
       a.namespace === "douban"
         ? null
-        : await db
+        : (variants.get(variantKey) ??
+          (await db
             .insertInto("variants")
             .values({
               media_id: mediaId,
               platform: a.namespace,
-              description: a.nativeId,
+              description: a.variant ?? a.nativeId,
               is_default: true,
             })
             .returning("id")
-            .executeTakeFirstOrThrow();
+            .executeTakeFirstOrThrow()));
+    if (variant) variants.set(variantKey, variant);
     const association = await db
       .insertInto("associations")
       .values({
@@ -118,7 +128,7 @@ async function create(db: Db, media: Media) {
         status: a.status ?? "confirmed",
         variant_id: variant?.id ?? null,
         segments: JSON.stringify(segments),
-        reason: "initial_catalog_target",
+        reason: a.reason ?? "initial_catalog_target",
       })
       .returning("id")
       .executeTakeFirstOrThrow();
@@ -207,6 +217,8 @@ const merge = (
   options: {
     matched?: { namespace: string; nativeId: string } | null;
     tmdbSeasons?: Media["seasons"];
+    /** Where the orphan's entry premiered on the series. */
+    premiere?: CatalogEntryPremiere | null;
   } = {},
 ) =>
   verifyAndAutoMergeDuplicateMedia(db, {
@@ -218,6 +230,7 @@ const merge = (
     targetTmdbSeasons: {
       nativeId: target.ids!.tmdb!,
       seasons: seasonsOf(options.tmdbSeasons ?? target.seasons),
+      ...(options.premiere ? { entryPremieres: { [orphan]: options.premiere } } : {}),
     },
     matchedExternalId:
       options.matched === undefined
@@ -661,84 +674,124 @@ describe("an approval replaces a catalog entry's own season 1 (#550)", () => {
   });
 });
 
-describe("the season re-check drops a stale own season 1 already written (#550)", () => {
-  /** One sweep of the job over the media's candidates, with Douban's answer for the entry. */
-  async function recheck(db: Db, nativeId: string, title: string, year: number, count: number) {
-    await enqueueCatalogSeasonRechecks(db, { now: NOW });
-    const association = await db
-      .selectFrom("associations")
-      .select("id")
-      .where("native_id", "=", nativeId)
-      .executeTakeFirstOrThrow();
-    const jobs = await db
-      .selectFrom("background_jobs")
-      .select(["id", "payload"])
-      .where("job_type", "=", CATALOG_SEASON_RECHECK_JOB_TYPE)
-      .execute();
-    const job = jobs.find(
-      (j) => (j.payload as { associationId: string }).associationId === association.id,
-    );
-    if (!job) return null;
-    const handler = createCatalogSeasonRecheckJobHandler({
-      resolveCatalogEntry: async (key) =>
-        ({
-          status: "found",
-          target: {
-            canonicalKey: key,
+/** One sweep of the job over the media's candidates, with Douban's answer for the entry. */
+async function recheck(
+  db: Db,
+  nativeId: string,
+  title: string,
+  year: number,
+  count: number,
+  more: {
+    originalTitle?: string;
+    premiereDates?: string[];
+    /** The series TMDB lists: its ID, its seasons and the air dates of their episodes. */
+    tmdb?: {
+      id: string;
+      seasons: Media["seasons"];
+      episodes?: Record<number, string[]>;
+    };
+  } = {},
+) {
+  await enqueueCatalogSeasonRechecks(db, { now: NOW });
+  const association = await db
+    .selectFrom("associations")
+    .select("id")
+    .where("native_id", "=", nativeId)
+    .executeTakeFirstOrThrow();
+  const jobs = await db
+    .selectFrom("background_jobs")
+    .select(["id", "payload"])
+    .where("job_type", "=", CATALOG_SEASON_RECHECK_JOB_TYPE)
+    .execute();
+  const job = jobs.find(
+    (j) => (j.payload as { associationId: string }).associationId === association.id,
+  );
+  if (!job) return null;
+  const { tmdb } = more;
+  const handler = createCatalogSeasonRecheckJobHandler({
+    ...(tmdb && {
+      tmdbGateway: {
+        fetchMediaSnapshotAndExternalIds: async () => ({
+          type: "tv",
+          snapshot: {
             type: "tv",
-            snapshot: {
-              title,
-              originalTitle: null,
-              year,
-              seasons: [{ season: 1, episodeCount: count, airYear: year }],
-            },
-            externalIds: {},
+            title,
+            originalTitle: null,
+            year,
+            seasons: seasonsOf(tmdb.seasons),
           },
-        }) as unknown as ResolveCatalogTargetResult,
-    });
-    return handler({ db, job, now: NOW, outbound: {} } as unknown as Parameters<typeof handler>[0]);
-  }
-
-  async function orphanDemand(db: Db, mediaId: string, parentId: string) {
-    const later = new Date(NOW.getTime() + 20 * 86_400_000);
-    const { id } = await db
-      .insertInto("demands")
-      .values({
-        media_id: mediaId,
-        namespace_group: "catalog",
-        status: "not_found",
-        not_found_count: 5,
-        last_explored_at: NOW,
-        next_eligible_at: later,
-      })
-      .returning("id")
-      .executeTakeFirstOrThrow();
-    await db
-      .insertInto("review_alerts")
-      .values({
-        alert_type: "agent_external_id_conflict",
-        media_id: mediaId,
-        status: "resolved" as const,
-        details: JSON.stringify({
-          namespace: "imdb",
-          nativeId: "tt4680444",
-          otherMediaId: parentId,
-          claimantMediaId: mediaId,
-          autoMergeBlockedReason: "season_episode_count_mismatch",
-          lastAutoMergeBlockedReason: "conflicting_catalog_association:douban",
+          externalIds: { tmdb: tmdb.id, imdb: null, tvdb: null, trakt: null },
         }),
-      })
-      .execute();
-    return async () =>
-      (
-        await db
-          .selectFrom("demands")
-          .select("next_eligible_at")
-          .where("id", "=", id)
-          .executeTakeFirstOrThrow()
-      ).next_eligible_at;
-  }
+        fetchSeasonEpisodes: async (_: string, season: number) =>
+          (tmdb.episodes?.[season] ?? []).map((airDate, i) => ({
+            episode: i + 1,
+            title: `${i + 1}`,
+            airDate,
+          })),
+        fetchEpisodeImdbId: async () => null,
+      } as unknown as TmdbGateway,
+    }),
+    resolveCatalogEntry: async (key) =>
+      ({
+        status: "found",
+        target: {
+          canonicalKey: key,
+          type: "tv",
+          snapshot: {
+            title,
+            originalTitle: more.originalTitle ?? null,
+            year,
+            seasons: [{ season: 1, episodeCount: count, airYear: year }],
+          },
+          externalIds: {},
+          premiereDates: more.premiereDates ?? [],
+        },
+      }) as unknown as ResolveCatalogTargetResult,
+  });
+  return handler({ db, job, now: NOW, outbound: {} } as unknown as Parameters<typeof handler>[0]);
+}
 
+async function orphanDemand(db: Db, mediaId: string, parentId: string) {
+  const later = new Date(NOW.getTime() + 20 * 86_400_000);
+  const { id } = await db
+    .insertInto("demands")
+    .values({
+      media_id: mediaId,
+      namespace_group: "catalog",
+      status: "not_found",
+      not_found_count: 5,
+      last_explored_at: NOW,
+      next_eligible_at: later,
+    })
+    .returning("id")
+    .executeTakeFirstOrThrow();
+  await db
+    .insertInto("review_alerts")
+    .values({
+      alert_type: "agent_external_id_conflict",
+      media_id: mediaId,
+      status: "resolved" as const,
+      details: JSON.stringify({
+        namespace: "imdb",
+        nativeId: "tt4680444",
+        otherMediaId: parentId,
+        claimantMediaId: mediaId,
+        autoMergeBlockedReason: "season_episode_count_mismatch",
+        lastAutoMergeBlockedReason: "conflicting_catalog_association:douban",
+      }),
+    })
+    .execute();
+  return async () =>
+    (
+      await db
+        .selectFrom("demands")
+        .select("next_eligible_at")
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow()
+    ).next_eligible_at;
+}
+
+describe("the season re-check drops a stale own season 1 already written (#550)", () => {
   test("锻刀大赛 第六季 keeps S6; the first season, due again, merges onto S1", async () => {
     const db = await setupDb();
     const parentMedia = forged(STALE_SIXTH);
@@ -874,5 +927,496 @@ describe("the season re-check drops a stale own season 1 already written (#550)"
     expect(segs([1, 1, 26, 1, "tmdb"], [6, 1, null, 1, "tmdb", "NL"])).toBeNull();
     expect(segs([1, 1, 26, 1, "tmdb", "?"], [6, 1, 20, 1, "tmdb", "NL"])).toBeNull();
     expect(segs([1, 1, 26, 1, "tmdb", "?"], [6, 1, null, 1, "douban", "NL"])).toBeNull();
+  });
+});
+
+const ROAD_SEASONS: Media["seasons"] = [
+  [0, 2, 2023],
+  [1, 10, 2023],
+  [2, 10, 2025],
+  [3, 8, 2026],
+];
+// Every collection of a platform is in its one variant.
+const road = (
+  namespace: Assoc["namespace"],
+  nativeId: string,
+  segments: Seg[],
+  more: Partial<Assoc> = {},
+): Assoc => ({
+  namespace,
+  nativeId,
+  segments,
+  variant: "原声",
+  reason: "evidence_gate_passed",
+  ...more,
+});
+/** 「一路前行」 030fd667 on 2026-12-24, tv:239261. */
+const ROAD: Media = {
+  title: "一路前行",
+  originalTitle: "一路前行",
+  baseline: "douban",
+  year: 2023,
+  seasons: ROAD_SEASONS,
+  ids: { tmdb: "tv:239261" },
+  associations: [
+    road("bilibili", "ss341586", [[3, 1, null, 1, "tmdb", "?"]]),
+    road("bilibili", "ss341636", [[2, 1, 10, 1, "douban"]]),
+    { namespace: "douban", nativeId: "37021621", segments: [[2, 1, 10, 1, "douban"]] },
+    road("douban", "37459364", [
+      [1, 1, 8, 1, "douban", "?"],
+      [3, 1, null, 1, "douban", "NL?"],
+    ]),
+    road("iqiyi", "5026070389621101", [[1, 1, 5, 1, "douban", "?"]]),
+    road("iqiyi", "7880176475725301", [[2, 1, 10, 1, "douban"]]),
+    road("tencent", "mzc002003j23q4z", [[3, 1, null, 1, "douban", "?"]]),
+    road("tencent", "mzc00200cppzmz1", [[2, 1, 10, 1, "douban"]]),
+    road("youku", "aace039f6d3d46998052", [[2, 1, 10, 1, "douban"]]),
+    road("youku", "fecffe95fda24518b7aa", [[3, 1, null, 1, "tmdb", "?"]]),
+  ],
+};
+/** e64a799c, its first season. */
+const ROAD_FIRST: Media = {
+  title: "一路前行",
+  baseline: "douban",
+  year: 2023,
+  seasons: [[1, 10, 2023]],
+  associations: [
+    { namespace: "douban", nativeId: "36193769", segments: [[1, 1, 10, 1, "douban"]] },
+    road("bilibili", "ss46591", [[1, 1, 10, 1, "douban"]]),
+    road("iqiyi", "8955078711642601", [[1, 1, 10, 1, "douban"]]),
+    road("tencent", "mzc00200lzo36xc", [[1, 1, 10, 1, "douban"]]),
+  ],
+};
+
+test("一路前行: with 第三季 off S1, the first season merges in with its platforms (#550)", async () => {
+  const db = await setupDb();
+  const [parent, orphan] = [await create(db, ROAD), await create(db, ROAD_FIRST)];
+  const matched = { matched: { namespace: "tmdb", nativeId: "tv:239261" } };
+  expect(await merge(db, orphan, parent, ROAD, matched)).toMatchObject({
+    merged: false,
+    blockReason: "conflicting_catalog_association:douban",
+  });
+  expect(await recheck(db, "37459364", "一路前行 第三季", 2026, 8)).toMatchObject({
+    result: { outcome: "dropped_stale_own_season", season: 3 },
+  });
+  expect(await merge(db, orphan, parent, ROAD, matched)).toMatchObject({ merged: true });
+  // iQIYI's 「第三季」 is still flagged on S1 E1–5: the first season's collection keeps a variant of
+  // its own beside it.
+  expect(await entries(db, parent)).toMatchObject({
+    "36193769": "confirmed S1 E1-10 @1 douban",
+    "37021621": "confirmed S2 E1-10 @1 douban",
+    "37459364": "confirmed S3 E1- @1 douban NL ?",
+    ss46591: "confirmed S1 E1-10 @1 douban",
+    "8955078711642601": "confirmed S1 E1-10 @1 douban",
+    mzc00200lzo36xc: "confirmed S1 E1-10 @1 douban",
+  });
+});
+
+const UNFORTUNATE_SEASONS: Media["seasons"] = [
+  [1, 8, 2017],
+  [2, 10, 2018],
+  [3, 7, 2019],
+];
+const days = (date: string, count: number) => Array.from({ length: count }, () => date);
+const UNFORTUNATE_TMDB = {
+  id: "tv:65294",
+  seasons: UNFORTUNATE_SEASONS,
+  episodes: {
+    1: days("2017-01-13", 8),
+    2: days("2018-03-30", 10),
+    3: days("2019-01-01", 7),
+  },
+};
+/** 「雷蒙·斯尼奇的不幸历险」 4b9f1619. */
+const unfortunate = (...more: Assoc[]): Media => ({
+  title: "雷蒙·斯尼奇的不幸历险",
+  originalTitle: "A Series of Unfortunate Events",
+  baseline: "douban",
+  year: 2017,
+  seasons: UNFORTUNATE_SEASONS,
+  ids: { tmdb: "tv:65294", imdb: "tt4834206" },
+  associations: [
+    { namespace: "douban", nativeId: "26995598", segments: [[1, 1, 8, 1, "douban", "?"]] },
+    { namespace: "douban", nativeId: "27011468", segments: [[3, 1, 7, 1, "douban"]] },
+    ...more,
+  ],
+});
+
+describe("a later season its title and premiere name leaves S1 at a near count (#550)", () => {
+  const SECOND = {
+    originalTitle: "A Series of Unfortunate Events Season 2",
+    premiereDates: ["2018-03-30"],
+    tmdb: UNFORTUNATE_TMDB,
+  };
+
+  test("雷蒙·斯尼奇的不幸历险 第二季 covers S2, flagged; the first season merges onto S1", async () => {
+    const db = await setupDb();
+    const parentMedia = unfortunate();
+    const parent = await create(db, parentMedia);
+    const orphan = await create(db, {
+      title: "雷蒙·斯尼奇的不幸历险 第一季",
+      originalTitle: "A Series of Unfortunate Events Season 1",
+      baseline: "douban",
+      year: 2017,
+      seasons: [[1, 8, 2017]],
+      associations: [
+        { namespace: "douban", nativeId: "26253566", segments: [[1, 1, 8, 1, "douban"]] },
+      ],
+    });
+    const nextEligible = await orphanDemand(db, orphan, parent);
+    expect(await merge(db, orphan, parent, parentMedia)).toMatchObject({
+      blockReason: "conflicting_catalog_association:douban",
+    });
+    expect(
+      await recheck(db, "26995598", "雷蒙·斯尼奇的不幸历险 第二季", 2018, 8, SECOND),
+    ).toMatchObject({
+      result: {
+        outcome: "moved",
+        placed: { season: 2, rule: "split_episodes" },
+        requeuedDemands: 1,
+      },
+    });
+    expect((await entries(db, parent))["26995598"]).toBe("confirmed S2 E1-10 @1 douban NL ?");
+    expect(await lastReason(db, "26995598")).toContain(
+      "premiered 2018-03-30, TMDB S2 E1 aired 2018-03-30",
+    );
+    expect(await nextEligible()).toEqual(NOW);
+    expect(await merge(db, orphan, parent, parentMedia)).toMatchObject({ merged: true });
+    expect(await entries(db, parent)).toEqual({
+      "26253566": "confirmed S1 E1-8 @1 douban",
+      "26995598": "confirmed S2 E1-10 @1 douban NL ?",
+      "27011468": "confirmed S3 E1-7 @1 douban",
+    });
+  });
+
+  type More = NonNullable<Parameters<typeof recheck>[5]>;
+  const cases: Array<[string, Media, [string, number, number], More]> = [
+    [
+      "a premiere on another day",
+      unfortunate(),
+      ["雷蒙·斯尼奇的不幸历险 第二季", 2018, 8],
+      { ...SECOND, premiereDates: ["2018-05-30"] },
+    ],
+    [
+      "no premiere date",
+      unfortunate(),
+      ["雷蒙·斯尼奇的不幸历险 第二季", 2018, 8],
+      { ...SECOND, premiereDates: [] },
+    ],
+    [
+      "a premiere on another season than the title's",
+      unfortunate(),
+      ["雷蒙·斯尼奇的不幸历险 第二季", 2018, 8],
+      { ...SECOND, premiereDates: ["2019-01-01"] },
+    ],
+    [
+      "an original title naming another season",
+      unfortunate(),
+      ["雷蒙·斯尼奇的不幸历险 第二季", 2018, 8],
+      { ...SECOND, originalTitle: "A Series of Unfortunate Events Season 3" },
+    ],
+    [
+      "a part of a season",
+      unfortunate(),
+      ["雷蒙·斯尼奇的不幸历险 第二季 Part.2", 2018, 8],
+      { ...SECOND, originalTitle: undefined },
+    ],
+    [
+      "only a bare number",
+      unfortunate(),
+      ["雷蒙·斯尼奇的不幸历险2", 2018, 8],
+      { ...SECOND, originalTitle: undefined },
+    ],
+    ["another year", unfortunate(), ["雷蒙·斯尼奇的不幸历险 第二季", 2017, 8], SECOND],
+    ["half as many again", unfortunate(), ["雷蒙·斯尼奇的不幸历险 第二季", 2018, 6], SECOND],
+    [
+      "seasons that are not TMDB's",
+      unfortunate(),
+      ["雷蒙·斯尼奇的不幸历险 第二季", 2018, 8],
+      {
+        ...SECOND,
+        tmdb: {
+          ...UNFORTUNATE_TMDB,
+          seasons: [[1, 9, 2017], ...UNFORTUNATE_SEASONS.slice(1)],
+        },
+      },
+    ],
+    [
+      "media without the series' TMDB ID",
+      { ...unfortunate(), ids: {} },
+      ["雷蒙·斯尼奇的不幸历险 第二季", 2018, 8],
+      SECOND,
+    ],
+  ];
+  test.each(cases)("%s leaves it", async (_, media, [title, year, count], more) => {
+    const db = await setupDb();
+    const id = await create(db, media);
+    expect(await recheck(db, "26995598", title, year, count, more)).toMatchObject({
+      status: "completed",
+      result: { outcome: "kept", reason: "no_single_season" },
+    });
+    expect((await entries(db, id))["26995598"]).toBe("confirmed S1 E1-8 @1 douban ?");
+  });
+
+  test("another entry on S2 keeps it out", async () => {
+    const db = await setupDb();
+    const id = await create(
+      db,
+      unfortunate({
+        namespace: "douban",
+        nativeId: "99999999",
+        segments: [[2, 1, 10, 1, "douban"]],
+      }),
+    );
+    expect(
+      await recheck(db, "26995598", "雷蒙·斯尼奇的不幸历险 第二季", 2018, 8, SECOND),
+    ).toMatchObject({
+      status: "failed",
+      errorMessage: expect.stringContaining("catalog_season_recheck_blocked"),
+    });
+    expect((await entries(db, id))["26995598"]).toBe("confirmed S1 E1-8 @1 douban ?");
+  });
+});
+
+const CHALLENGE_SEASONS: Media["seasons"] = [
+  [1, 10, 2023],
+  [2, 9, 2025],
+];
+/** 「鱿鱼游戏：真人挑战赛」 c84646f2, first built from its unreleased 第三季. */
+const challenge = (third: Partial<Assoc> = {}, more: Partial<Media> = {}): Media => ({
+  title: "鱿鱼游戏：真人挑战赛",
+  originalTitle: "Squid Game: The Challenge",
+  baseline: "douban",
+  year: 2023,
+  seasons: CHALLENGE_SEASONS,
+  ids: { tmdb: "tv:204082", imdb: "tt28104766" },
+  associations: [
+    { namespace: "douban", nativeId: "36678284", segments: [[2, 1, 9, 1, "douban"]] },
+    {
+      namespace: "douban",
+      nativeId: "37430809",
+      segments: [[1, 1, null, 1, "douban", "?"]],
+      ...third,
+    },
+  ],
+  ...more,
+});
+
+describe("an unreleased season TMDB doesn't list yet leaves S1 (#550)", () => {
+  const THIRD = {
+    originalTitle: "Squid Game: The Challenge Season 3",
+    tmdb: { id: "tv:204082", seasons: CHALLENGE_SEASONS },
+  };
+  const TITLE = "鱿鱼游戏：真人挑战赛 第三季";
+
+  test.each([2026, 2027])(
+    "鱿鱼游戏：真人挑战赛 第三季 (%i, 0 集) is S3, flagged; the first season merges onto S1",
+    async (year) => {
+      const db = await setupDb();
+      const parentMedia = challenge();
+      const parent = await create(db, parentMedia);
+      const orphan = await create(db, {
+        title: "鱿鱼游戏：真人挑战赛 第一季",
+        originalTitle: "Squid Game: The Challenge Season 1",
+        baseline: "douban",
+        year: 2023,
+        seasons: [[1, 10, 2023]],
+        associations: [
+          { namespace: "douban", nativeId: "35930261", segments: [[1, 1, 10, 1, "douban"]] },
+        ],
+      });
+      const nextEligible = await orphanDemand(db, orphan, parent);
+      expect(await merge(db, orphan, parent, parentMedia)).toMatchObject({
+        blockReason: "conflicting_catalog_association:douban",
+      });
+      expect(await recheck(db, "37430809", TITLE, year, 0, THIRD)).toMatchObject({
+        result: { outcome: "moved", placed: { season: 3 }, requeuedDemands: 1 },
+      });
+      expect(await lastReason(db, "37430809")).toContain("is season 3");
+      expect(await nextEligible()).toEqual(NOW);
+      expect(await merge(db, orphan, parent, parentMedia)).toMatchObject({ merged: true });
+      expect(await entries(db, parent)).toEqual({
+        "35930261": "confirmed S1 E1-10 @1 douban",
+        "36678284": "confirmed S2 E1-9 @1 douban",
+        "37430809": "confirmed S3 E1- @1 douban ?",
+      });
+    },
+  );
+
+  type More = NonNullable<Parameters<typeof recheck>[5]>;
+  const cases: Array<[string, Media, [string, number, number], More?]> = [
+    ["an entry with episodes", challenge(), [TITLE, 2026, 9]],
+    ["a year already past", challenge({}, { seasons: CHALLENGE_SEASONS }), [TITLE, 2025, 0]],
+    ["a season after a gap", challenge(), ["鱿鱼游戏：真人挑战赛 第四季", 2027, 0]],
+    [
+      "a bare number",
+      challenge(),
+      ["鱿鱼游戏：真人挑战赛3", 2027, 0],
+      { originalTitle: undefined },
+    ],
+    ["a premiere already past", challenge(), [TITLE, 2026, 0], { premiereDates: ["2026-12-01"] }],
+    ["an approved segment", challenge({ reason: "evidence_gate_passed" }), [TITLE, 2027, 0]],
+    ["a bounded segment", challenge({ segments: [[1, 1, 9, 1, "douban", "?"]] }), [TITLE, 2027, 0]],
+    [
+      "seasons that are not TMDB's",
+      challenge(),
+      [TITLE, 2027, 0],
+      {
+        tmdb: {
+          id: "tv:204082",
+          seasons: [
+            [1, 10, 2023],
+            [2, 10, 2025],
+          ],
+        },
+      },
+    ],
+    [
+      "a third season TMDB already lists",
+      challenge(),
+      [TITLE, 2027, 0],
+      { tmdb: { id: "tv:204082", seasons: [...CHALLENGE_SEASONS, [3, 10, 2027]] } },
+    ],
+    ["media without the series' TMDB ID", challenge({}, { ids: {} }), [TITLE, 2027, 0]],
+  ];
+  test.each(cases)("%s leaves it", async (_, media, [title, year, count], more) => {
+    const db = await setupDb();
+    const id = await create(db, media);
+    const before = await entries(db, id);
+    expect(await recheck(db, "37430809", title, year, count, { ...THIRD, ...more })).toMatchObject({
+      status: "completed",
+      result: { outcome: "kept" },
+    });
+    expect(await entries(db, id)).toEqual(before);
+  });
+
+  test("once TMDB lists the season, it stays there", async () => {
+    const db = await setupDb();
+    const seasons: Media["seasons"] = [...CHALLENGE_SEASONS, [3, 9, 2027]];
+    const id = await create(
+      db,
+      challenge({ segments: [[3, 1, null, 1, "douban", "?"]] }, { seasons }),
+    );
+    await recheck(db, "37430809", TITLE, 2027, 9, {
+      ...THIRD,
+      tmdb: { id: "tv:204082", seasons },
+    });
+    expect((await entries(db, id))["37430809"]).toBe("confirmed S3 E1- @1 douban ?");
+  });
+});
+
+describe("an entry that is exactly its series' first air batch displaces the seed (#549)", () => {
+  // tv:203737's S1 as TMDB dates it: three seasons numbered on in one.
+  const OSHI_DATES = [
+    ...["04-12", "04-19", "04-26", "05-03", "05-10", "05-17", "05-24"].map((d) => `2023-${d}`),
+    ...["06-07", "06-14", "06-21", "06-28"].map((d) => `2023-${d}`),
+    ...["07-03", "07-10", "07-17", "07-24", "07-31", "08-07", "08-14"].map((d) => `2024-${d}`),
+    ...["08-21", "08-28", "09-11", "09-18", "09-25", "10-06"].map((d) => `2024-${d}`),
+    ...["01-14", "01-21", "01-28", "02-04", "02-11", "02-18"].map((d) => `2026-${d}`),
+    ...["02-25", "03-04", "03-11", "03-18", "03-25"].map((d) => `2026-${d}`),
+  ];
+  const premiereOn = (dates: (string | null)[], date = "2023-04-12") =>
+    locateCatalogEntryPremiere(
+      [date],
+      new Map([[1, dates.map((airDate, i) => ({ episode: i + 1, airDate, title: `${i + 1}` }))]]),
+      NOW.getTime(),
+    );
+  const OSHI: Media = {
+    title: "【我推的孩子】",
+    originalTitle: "【推しの子】",
+    baseline: "tmdb",
+    year: 2023,
+    seasons: [
+      [0, 2, 2023],
+      [1, 35, 2023],
+    ],
+    ids: { tmdb: "tv:203737", imdb: "tt21030032" },
+    // 「【我推的孩子】 第三季」 (2026), really E25–35.
+    associations: [seeded("37066636", { segments: [[1, 1, null, 1, "tmdb"]] })],
+  };
+  const oshiOrphan = (more: Partial<Media> = {}, count = 11): Media => ({
+    title: "【我推的孩子】",
+    originalTitle: "【推しの子】",
+    baseline: "douban",
+    year: 2023,
+    seasons: [[1, count, 2023]],
+    associations: [
+      { namespace: "douban", nativeId: "35936775", segments: [[1, 1, count, 1, "douban"]] },
+    ],
+    ...more,
+  });
+
+  test("【我推的孩子】 (11 集) is S1 E1–11 of 35", async () => {
+    expect(OSHI_DATES).toHaveLength(35);
+    const premiere = premiereOn(OSHI_DATES);
+    expect(premiere).toMatchObject({ season: 1, firstEpisode: 1, firstBatchEpisodes: 11 });
+    const db = await setupDb();
+    const [orphan, parent] = [await create(db, oshiOrphan()), await create(db, OSHI)];
+    expect(await merge(db, orphan, parent, OSHI, { premiere })).toMatchObject({ merged: true });
+    expect(await entries(db, parent)).toEqual({
+      "35936775": "confirmed S1 E1-11 @1 tmdb",
+      "37066636": "delisted",
+    });
+  });
+
+  const withConfirmed: Media = {
+    ...OSHI,
+    associations: [{ ...OSHI.associations[0]!, status: "confirmed" }],
+  };
+  const cases: Array<[string, Media, Media, CatalogEntryPremiere | null, Media["seasons"]?]> = [
+    ["no premiere", oshiOrphan(), OSHI, null],
+    ["a premiere on a later batch", oshiOrphan(), OSHI, premiereOn(OSHI_DATES, "2024-07-03")],
+    ["a break after another count", oshiOrphan({}, 9), OSHI, premiereOn(OSHI_DATES)],
+    [
+      "no break between the seasons",
+      oshiOrphan(),
+      OSHI,
+      premiereOn(
+        OSHI_DATES.map((_, i) =>
+          new Date(Date.UTC(2023, 3, 12 + 7 * i)).toISOString().slice(0, 10),
+        ),
+      ),
+    ],
+    [
+      "an undated episode in the batch",
+      oshiOrphan(),
+      OSHI,
+      premiereOn(OSHI_DATES.map((d, i) => (i === 5 ? null : d))),
+    ],
+    [
+      "a title naming a second part",
+      oshiOrphan({ title: "【我推的孩子】（下）" }),
+      OSHI,
+      premiereOn(OSHI_DATES),
+    ],
+    [
+      "a title ending in a number",
+      oshiOrphan({ title: "【我推的孩子】2" }),
+      OSHI,
+      premiereOn(OSHI_DATES),
+    ],
+    ["a confirmed entry on the parent", oshiOrphan(), withConfirmed, premiereOn(OSHI_DATES)],
+    [
+      "a second season on TMDB",
+      oshiOrphan(),
+      OSHI,
+      premiereOn(OSHI_DATES),
+      [...OSHI.seasons, [2, 12, 2027]],
+    ],
+  ];
+  test.each(cases)("%s blocks it as before", async (_, orphan, parent, premiere, tmdbSeasons) => {
+    const db = await setupDb();
+    const [orphanId, parentId] = [await create(db, orphan), await create(db, parent)];
+    const before = await entries(db, parentId);
+    expect(
+      await merge(db, orphanId, parentId, parent, {
+        premiere,
+        ...(tmdbSeasons ? { tmdbSeasons } : {}),
+      }),
+    ).toMatchObject({
+      merged: false,
+      blockReason: "conflicting_catalog_association:douban",
+    });
+    expect(await entries(db, parentId)).toEqual(before);
   });
 });

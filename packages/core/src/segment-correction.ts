@@ -63,6 +63,11 @@ export interface MoveAssociationSegmentsInput {
   fromSeason: number;
   /** A season of the media's own season structure (its baseline's numbering). */
   toSeason: number;
+  /**
+   * For a background job that proved `toSeason` is a season the catalog doesn't list yet (#550):
+   * it need not be in the media's season structure. The moved segments stay flagged.
+   */
+  unlistedSeason?: boolean;
   /** null: no account, a background job's correction (#309). */
   actorUserId: string | null;
   /** Why the coordinates were wrong and which rule fix goes with it; stored on the revision. */
@@ -553,7 +558,7 @@ export async function moveAssociationSegmentsInTx(
   const { association, media, baseline } = await lockForCorrectionInTx(trx, associationId, input);
   const seasons = parseMediaSeasonsJson(media.seasons);
   const target = seasons.find((s) => s.season === input.toSeason);
-  if (!target) {
+  if (!target && !input.unlistedSeason) {
     const known = seasons.map((s) => s.season).join(", ") || "none";
     throw new SegmentCorrectionError(
       "SEASON_NOT_IN_MEDIA",
@@ -579,7 +584,7 @@ export async function moveAssociationSegmentsInTx(
     );
   }
 
-  const knownCount = target.episodeCount > 0 ? target.episodeCount : null;
+  const knownCount = target && target.episodeCount > 0 ? target.episodeCount : null;
   const moved = toMove.map((current): NormalizedSegment => {
     const seg: NormalizedSegment = range
       ? {
