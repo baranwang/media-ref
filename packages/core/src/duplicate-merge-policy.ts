@@ -228,6 +228,8 @@ export interface VerifyAutoMergeEligibilityInput {
    * The external ID the caller matched the two media by: the explored media's own ID (from its
    * TMDB series) that the other media holds (#511). An IMDb or TVDB ID the target holds confirmed
    * lets a season its title names place where TMDB counts it in segments (`namedSeasonInSegments`).
+   * One the target holds confirmed also lets a film's entry, or a one-season series', outweigh an
+   * unconfirmed seed there (`outweighsSeedUnplaced`, #549).
    */
   matchedExternalId?: { namespace: string; nativeId: string } | null;
   /** The approved change request the merge serves, when it is one (#540). */
@@ -330,7 +332,7 @@ export type AutoMergeEligibilityResult =
       /** The target season the source's own season 1 lands on, or null when it doesn't move. */
       placedSeason: number | null;
       /**
-       * The target's unconfirmed seed catalog entries the placed source entry contradicts (#317),
+       * The target's unconfirmed seed catalog entries the source entry contradicts (#317, #549),
        * for `mergeMediaInTx` to delist: pass them on as `displacedSeedAssociationIds`.
        */
       displacedSeedAssociationIds: string[];
@@ -477,7 +479,8 @@ export function titleSeasonSuffix(title: string | null | undefined): TitleSeason
  * same-year season whose count is the entry's split into parts (#225), the same-year season its
  * title names with one episode more than the entry (#291), or with one episode fewer for a later
  * season's entry placed on its own series (#386, `placeOwnCatalogEntryOnTmdbSeries`), the start of
- * the only season of a show its 「年番1」 title names (#317), the season its title names in its air
+ * the only season of a show its 「年番1」 title names (#317) or its premiere and count prove (#549),
+ * the season its title names in its air
  * year while its episode count is still unknown, on a series other evidence confirms (#394), the
  * season its title names with its episode count while TMDB doesn't date that season yet, on a
  * series other evidence confirms (#436), the season TMDB names as the entry is, with its count, a
@@ -1020,18 +1023,78 @@ function namedSeasonNearCount(
   if (source.matchedSeriesId !== true) return null;
   const only = catalogEntryOwnSeason(source, { baseline: "tmdb", seasons: tmdbSeasons });
   if (!only || only.airYear == null || only.episodeCount < MIN_SPLIT_ENTRY_EPISODES) return null;
-  const named = entryExplicitSeason(source);
-  if (named === null || named < 2) return null;
-  const endsInSeason = [source.title, source.originalTitle].every(
-    (t) => titleSeasonNumber(t) === null || titleSeasonSuffix(t)?.explicit === true,
-  );
-  if (!endsInSeason) return null;
+  const named = entryNamedLaterSeason(source);
+  if (named === null) return null;
   const sameYear = tmdbSeasons.filter((s) => s.season > 0 && s.airYear === only.airYear);
   const season = sameYear.find((s) => s.season === named);
   if (!season || sameYear.some((s) => s.episodeCount === only.episodeCount)) return null;
   const extra = season.episodeCount - only.episodeCount;
   return extra > 0 && extra <= MAX_NEAR_COUNT_EXTRA && 2 * extra < only.episodeCount
     ? { season: named, rule: "split_episodes", entryEpisodes: only.episodeCount }
+    : null;
+}
+
+/** The season N ≥ 2 the titles end in explicitly, naming no other: not 「第三季 Part.2」. */
+function entryNamedLaterSeason(source: SeasonPlacementSide): number | null {
+  const named = entryExplicitSeason(source);
+  if (named === null || named < 2) return null;
+  const endsInSeason = [source.title, source.originalTitle].every(
+    (t) => titleSeasonNumber(t) === null || titleSeasonSuffix(t)?.explicit === true,
+  );
+  return endsInSeason ? named : null;
+}
+
+/**
+ * Where a recorded entry goes on Douban/Bangumi-baseline media holding `tmdbSeasons`' series,
+ * confirmed, when its title and its premiere name one season and only the counts disagree (#550).
+ * 「雷蒙·斯尼奇的不幸历险 第二季」 (2018, 8 集 on Douban) premiered 2018-03-30, the day tv:65294's S2
+ * (2018, 10) E1 aired. The counts are bound as `namedSeasonNearCount` binds them, and place alike:
+ * the whole season, non-linear. Every regular season the media lists must be TMDB's, of the same
+ * count and year, and season N one of them: its season numbers are then TMDB's. A preview (#475)
+ * or a season Douban files under another subject proves nothing.
+ */
+export function placeRecordedEntryByNamedPremiere(
+  entry: SeasonPlacementSide,
+  mediaSeasons: readonly SeasonSnapshot[],
+  tmdbSeasons: readonly SeasonSnapshot[],
+  premiere: CatalogEntryPremiere,
+): CatalogEntrySeasonPlacement | null {
+  if (premiere.firstEpisode !== 1 || premiere.leadInDays !== undefined || premiere.imdbConflict)
+    return null;
+  const regular = mediaSeasons.filter((s) => s.season > 0);
+  if (!tmdbSeasonsExtend(regular, tmdbSeasons)) return null;
+  const placement = namedSeasonNearCount({ ...entry, matchedSeriesId: true }, tmdbSeasons);
+  if (placement?.season !== premiere.season || !regular.some((s) => s.season === premiere.season))
+    return null;
+  return { ...placement, premiere: { date: premiere.premiereDate, airDate: premiere.airDate } };
+}
+
+/**
+ * The season an unreleased entry is that TMDB doesn't list yet (#550), on media holding
+ * `tmdbSeasons`' series, confirmed; null when that is not certain. 「鱿鱼游戏：真人挑战赛 第三季」 (0 集,
+ * 2027) on media listing tv:204082's S1–S2 is S3, not the S1 it calls itself. Only when its titles
+ * end in season N, the media's regular seasons are exactly TMDB's 1 to N - 1, so the title counts
+ * as TMDB does, and the entry has no episodes and is of a year after season N - 1's and not past.
+ */
+export function unlistedNextSeason(
+  entry: SeasonPlacementSide,
+  mediaSeasons: readonly SeasonSnapshot[],
+  tmdbSeasons: readonly SeasonSnapshot[],
+  now: Date,
+): number | null {
+  const only = catalogEntryOwnSeason(entry, { baseline: "tmdb", seasons: tmdbSeasons });
+  if (!only || only.episodeCount !== 0 || only.airYear == null) return null;
+  const named = entryNamedLaterSeason(entry);
+  if (named === null) return null;
+  const regular = mediaSeasons.filter((s) => s.season > 0);
+  const tmdb = tmdbSeasons.filter((s) => s.season > 0);
+  if (regular.length !== tmdb.length || !tmdbSeasonsExtend(regular, tmdb)) return null;
+  const last = tmdb.find((s) => s.season === named - 1);
+  if (tmdb.length !== named - 1 || tmdb.some((s) => s.season >= named)) return null;
+  return last?.airYear != null &&
+    only.airYear > last.airYear &&
+    only.airYear >= now.getUTCFullYear()
+    ? named
     : null;
 }
 
@@ -1530,8 +1593,10 @@ export type PremierePlacementResult =
  * the entry's positions line up on that season: one to one
  * (`premiere_date`) when they agree, the entry's count is unknown, or TMDB lists fewer (still
  * airing); as `trailing_extra_episode` when TMDB counts one more, `split_episodes` when TMDB counts
- * its episodes in parts, `one_episode_fewer` when TMDB counts exactly one fewer. Any other count
- * places nothing here. A count off only by placeholders TMDB lists after a finished season's finale
+ * its episodes in parts, `one_episode_fewer` when TMDB counts exactly one fewer. When none of these
+ * fits and TMDB numbers several seasons on in the series' only one, `first_annual_part` when the
+ * entry is exactly its first air batch (`isFirstBatchOfOnlySeason`, #549). Any other count places
+ * nothing here. A count off only by placeholders TMDB lists after a finished season's finale
  * is compared without them (`CatalogEntryPremiere.seasonEpisodes`, #464).
  *
  * Refused, so that nothing places and no other rule is tried, when a season the entry's title or
@@ -1594,6 +1659,9 @@ export function placeCatalogEntryByPremiere(
     withoutPlaceholders > 0 &&
     withoutPlaceholders < season.episodeCount
       ? countRule(only.episodeCount, withoutPlaceholders)
+      : null) ??
+    (isFirstBatchOfOnlySeason(entry, only.episodeCount, tmdbSeasons, premiere)
+      ? { rule: "first_annual_part" as const, entryEpisodes: only.episodeCount }
       : null);
   if (!counted) return null;
   return {
@@ -1607,6 +1675,32 @@ export function placeCatalogEntryByPremiere(
       },
     },
   };
+}
+
+/**
+ * Whether an entry that premiered on the day S1 E1 aired is E1–E(N) of the series' only regular
+ * season (#549): TMDB numbers the later seasons on in it, and its first air batch, up to a break of
+ * `BATCH_BREAK_DAYS`, counts exactly the entry's episodes. 「【我推的孩子】」 (2023-04-12, 11 集) is
+ * tv:203737's S1 E1–11 of 35: E12 aired a year after E11. The break proves where the entry ends, as
+ * a 「年番1」 title does (#317). Not for a title naming a later season or part in whatever form, nor
+ * an entry too short for its count to say anything.
+ */
+function isFirstBatchOfOnlySeason(
+  entry: SeasonPlacementSide,
+  entryCount: number,
+  tmdbSeasons: readonly SeasonSnapshot[],
+  premiere: CatalogEntryPremiere,
+): boolean {
+  const regular = tmdbSeasons.filter((s) => s.season > 0);
+  return (
+    premiere.leadInDays === undefined &&
+    entryCount >= MIN_SPLIT_ENTRY_EPISODES &&
+    premiere.firstBatchEpisodes === entryCount &&
+    regular.length === 1 &&
+    regular[0]!.season === 1 &&
+    regular[0]!.episodeCount > entryCount &&
+    !namesLaterPart(entry)
+  );
 }
 
 /**
@@ -2624,7 +2718,7 @@ export interface TmdbSeasonEpisodes extends SeasonEpisodeAirDates {
  * at once, or a broadcast cour after a break (「华灯初上」 E8 2021-11-27, E9 2021-12-30). Weekly
  * episodes of one batch are 7 days apart, with a skipped week or two at most.
  */
-const BATCH_BREAK_DAYS = 28;
+export const BATCH_BREAK_DAYS = 28;
 
 interface GapStartAirDates {
   /** The last episode before the gap. */
@@ -3441,6 +3535,77 @@ async function approvedSegmentsLeaveUnmappedInTx(
   return request ? { changeRequestId: request.id } : null;
 }
 
+/** Whether the external ID the caller matched the pair by is one the target holds confirmed. */
+function holdsMatchedExternalId(
+  matched: { namespace: string; nativeId: string } | null | undefined,
+  target: Pick<MergeCandidateMediaSnapshot, "externalIds">,
+): boolean {
+  return (
+    !!matched &&
+    ["tmdb", "imdb", "tvdb"].includes(matched.namespace) &&
+    target.externalIds.some(
+      (e) =>
+        e.namespace === matched.namespace &&
+        e.nativeId === matched.nativeId &&
+        e.status === "confirmed",
+    )
+  );
+}
+
+/**
+ * Whether a source entry no rule placed on a season may still outweigh the target's unconfirmed
+ * seed (#549), given that the pair matched by an external ID the target holds confirmed: there is
+ * only one place it can go.
+ *
+ * - A film has no seasons: 「疯狂的麦克斯：狂暴女神」 34996127 against the seed 26635029, another film
+ *   of the series.
+ * - A series listing one regular season, on the target and on TMDB (`tmdbSeasons`), is that season
+ *   to media of one entry on its own season 1: 「法医秦明之玩偶」 (30 集), which TMDB lists as an
+ *   undated S1 of one episode. The season must not say otherwise. Dated another year, the entry
+ *   may be a season TMDB doesn't list yet; longer than the entry, it may number several entries on
+ *   (「【我推的孩子】」, 11 集 of TMDB's 35), the seed one of them; only its premiere places that one
+ *   (`isFirstBatchOfOnlySeason`). So may a title naming a later
+ *   season, in whatever form (「第二季」, 「Part 2」, 「年番2」), or a second part (「（下）」).
+ */
+function outweighsSeedUnplaced(
+  source: MergeCandidateMediaSnapshot,
+  target: MergeCandidateMediaSnapshot,
+  tmdbSeasons: readonly SeasonSnapshot[] | null,
+): boolean {
+  if (source.type !== target.type) return false;
+  if (source.type === "movie") return true;
+  const own = catalogEntryOwnSeason(source, target);
+  const entries = source.associations.filter((a) => a.namespace === source.baseline);
+  if (
+    !own ||
+    entries.length !== 1 ||
+    entries[0]!.segments.length === 0 ||
+    entries[0]!.segments.some((s) => s.season !== 1)
+  )
+    return false;
+  if (namesLaterPart(source)) return false;
+  const fits = (seasons: readonly SeasonSnapshot[]) => {
+    const regular = seasons.filter((s) => s.season > 0);
+    const only = regular.length === 1 ? regular[0]! : null;
+    if (only?.season !== 1 || only.episodeCount > own.episodeCount) return false;
+    const year = only.airYear ?? target.year;
+    return year === null || year === own.airYear;
+  };
+  return tmdbSeasons !== null && fits(target.seasons) && fits(tmdbSeasons);
+}
+
+/**
+ * Whether a title names a later season in whatever form (「第二季」, 「Part 2」, 「年番2」, 「X2」), or a
+ * second part (「（下）」).
+ */
+function namesLaterPart(side: Pick<SeasonPlacementSide, "title" | "originalTitle">): boolean {
+  return [side.title, side.originalTitle].some(
+    (title) =>
+      (titleSeasonNumber(title) ?? titleSeasonSuffix(title)?.season ?? 1) !== 1 ||
+      titleSeasonPart(title)?.part === 2,
+  );
+}
+
 /**
  * Verifies identity-chain, snapshot compatibility, lock safety, and exclusive catalog bounds
  * before automatically merging duplicate media inside a transaction.
@@ -3918,6 +4083,11 @@ export async function verifyAutoMergeEligibilityInTx(
   );
 
   const displacedSeedAssociationIds: string[] = [];
+  const outweighsUnplaced =
+    placement === null &&
+    unplaced === null &&
+    holdsMatchedExternalId(input.matchedExternalId, target) &&
+    outweighsSeedUnplaced(source, target, heldSeasonsOfTarget);
   for (const catalogNs of catalogNamespaces) {
     const tgtAssocs = target.associations.filter((a) => a.namespace === catalogNs);
     const srcAssocs = source.associations.filter((a) => a.namespace === catalogNs);
@@ -3950,9 +4120,12 @@ export async function verifyAutoMergeEligibilityInTx(
     // not hold the merge back (#317): the seed import put 「大主宰」 (2019, 2D) on the 2023 3D
     // series as S1 E1–open, over every 年番 TMDB numbers on there. Unconfirmed, it is evidence
     // the placed entry outweighs, and the merge delists it. A confirmed entry still blocks, and so
-    // does a seed when the entry is left in its own coordinates, which say nothing of positions.
-    if (!validation.valid && placement !== null) {
-      const incoming = entries.filter((e) => !e.fromTarget && e.status === "confirmed");
+    // does a seed when the entry is left in its own coordinates, which say nothing of positions,
+    // unless an external ID matched the pair and it has only one place to go (#549).
+    if (!validation.valid && (placement !== null || outweighsUnplaced)) {
+      const incoming = entries.filter(
+        (e) => !e.fromTarget && e.status === "confirmed" && (placement !== null || !e.needsReview),
+      );
       const sourceKeys = new Set(srcAssocs.map((a) => a.nativeId));
       const seeds = entries.filter(
         (e) =>
