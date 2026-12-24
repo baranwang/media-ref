@@ -10,7 +10,11 @@ import {
   numberedPart,
   type EpisodeInstallment,
 } from "./adapters/variety.ts";
-import { parseSmallNumeral, titleSeasonNumber } from "./duplicate-merge-policy.ts";
+import {
+  parseSmallNumeral,
+  titleSeasonNumber,
+  titleSeasonSuffix,
+} from "./duplicate-merge-policy.ts";
 import type { CatalogEvidence, EvidenceGateConflict } from "./evidence-gate.ts";
 import type { TmdbGateway } from "./tmdb.ts";
 
@@ -2076,6 +2080,120 @@ function withoutTrailingPlaceholders(
   return finishedLongAgo || nextSeasonAired ? sorted.slice(0, end) : null;
 }
 
+/** Fewest broadcasts that show a season went on after the one episode its catalog lists. */
+const STUB_MIN_BROADCASTS = 6;
+
+/** Shortest entry, in seconds, that is a broadcast of such a season and no clip. */
+const STUB_MIN_BROADCAST_SECONDS = 20 * 60;
+
+/** Least share of the catalog episode's runtime an entry runs: a special cut into parts runs less. */
+const STUB_MIN_RUNTIME_SHARE = 0.5;
+
+/** The widest usual gap between two broadcasts, in days: a weekly show, give or take a day. */
+const STUB_MAX_USUAL_GAP_DAYS = 8;
+
+/** A collection title naming a part of a season (上半季, 下部, 第二部分, Part 2). */
+const SEASON_PART_TITLE_PATTERN =
+  /[上下前后]半|[上中下][季部篇辑]|第\s*[\d一二三四五六七八九十]+\s*(?:部|篇|辑|章)|[（(]\s*[上中下]\s*[)）]|\b(?:part|vol(?:ume)?)\b/iu;
+
+/**
+ * Whether the catalog lists only the first broadcast of a season that long finished, and the
+ * collection carries on from it (#555): TMDB holds 音浪合伙人 S1 as 「第一期 2019-9-14」 alone, Youku
+ * its 11 weekly broadcasts of 2019-09-14 … 2019-11-30. Such a list neither proves nor denies where
+ * the season ends, and nothing here does: this only says the count of 1 is no evidence against the
+ * collection. Whether its last entry is the finale is the review agent's to verify elsewhere
+ * (`finaleReviewedSeasons`). Everything must hold:
+ * - the only segment maps the whole regular season non-linearly from episode 1, open-ended, in the
+ *   catalog's own numbering;
+ * - the catalog counts and lists exactly one episode, a dated regular one that aired at least
+ *   FINISHED_SEASON_DAYS before the check;
+ * - the season cannot be confused with another: it is the catalog's only regular one or the
+ *   collection's title names it, and the title names no other season, part of one or extra cut;
+ * - the collection was read whole, holds at least STUB_MIN_BROADCASTS entries, none an extra, a
+ *   trailer, a clip or another version's cut, each running at least STUB_MIN_BROADCAST_SECONDS and
+ *   STUB_MIN_RUNTIME_SHARE of the catalog episode's runtime where listed; an entry labelled with
+ *   its number (第N期, 第N集) sits at that position;
+ * - the first aired within DATED_BROADCAST_DAYS of the catalog's episode, each later one on a later
+ *   day, at a steady pace (daily to weekly) but for one skipped broadcast (音浪合伙人 on National
+ *   Day), and the last at least FINISHED_SEASON_DAYS before the check.
+ */
+function continuesStubSeason(
+  info: CollectionInfo,
+  segments: readonly SegmentInput[],
+  catalog: CatalogEvidence,
+): boolean {
+  const [segment] = segments;
+  if (
+    !segment ||
+    segments.length !== 1 ||
+    segment.season <= 0 ||
+    !segment.nonLinear ||
+    (segment.episodeStart ?? 1) !== 1 ||
+    (segment.targetEpisodeStart ?? 1) !== 1 ||
+    segment.episodeEnd != null ||
+    segment.baseline !== catalog.namespace
+  )
+    return false;
+  const { season } = segment;
+  const regularSeasons = catalog.seasons.filter((s) => s.season > 0);
+  const listed = catalog.seasonEpisodes?.[season] ?? [];
+  const [only] = listed;
+  if (
+    regularSeasons.find((s) => s.season === season)?.episodeCount !== 1 ||
+    listed.length !== 1 ||
+    only?.episode !== 1 ||
+    !only.airDate ||
+    (only.title && hasVarietyExtraMarker(only.title)) ||
+    !finishedLongAgo(only, catalog)
+  )
+    return false;
+  // A bare trailing number (「音浪合伙人2」) may name a season too: here that is enough to refuse.
+  const named = titleSeasonNumber(info.title) ?? titleSeasonSuffix(info.title)?.season ?? null;
+  if (
+    (named !== null ? named !== season : regularSeasons.length !== 1) ||
+    isVarietyExtraCollection(info.title) ||
+    TRAILER_OR_CLIP_PATTERN.test(info.title) ||
+    SEASON_PART_TITLE_PATTERN.test(info.title)
+  )
+    return false;
+  const entries = wholeListing(info);
+  if (
+    !entries ||
+    entries.length < STUB_MIN_BROADCASTS ||
+    info.featureEpisodeCount !== entries.length ||
+    entries.some((ep) => {
+      if (otherVersionCut(ep, info.title)) return true;
+      const seconds = ep.durationSeconds ?? 0;
+      return (
+        seconds < STUB_MIN_BROADCAST_SECONDS ||
+        seconds < (only.runtimeMinutes ?? 0) * 60 * STUB_MIN_RUNTIME_SHARE ||
+        [ep.title, ep.longTitle].some((label) => {
+          if (!label) return false;
+          const name = withoutCollectionTitle(label, info.title);
+          const number = name.match(/^第\s*(\d+)\s*[集期]/u)?.[1];
+          return PREVIEW_CLIP_PATTERN.test(name) || (!!number && Number(number) !== ep.index);
+        })
+      );
+    })
+  )
+    return false;
+  const dayMs = 86_400_000;
+  const days = entries.map((ep) =>
+    ep.airDate ? Date.parse(ep.airDate.slice(0, 10)) / dayMs : Number.NaN,
+  );
+  if (days.some(Number.isNaN)) return false;
+  const gaps = days.slice(1).map((day, i) => day - days[i]!);
+  const usual = median(gaps)!;
+  const skipped = gaps.filter((gap) => gap > usual + 1);
+  return (
+    Math.abs(days[0]! - Date.parse(only.airDate.slice(0, 10)) / dayMs) <= DATED_BROADCAST_DAYS &&
+    usual <= STUB_MAX_USUAL_GAP_DAYS &&
+    gaps.every((gap) => gap >= 1 && gap <= 2 * usual + 1) &&
+    skipped.length <= 1 &&
+    days.at(-1)! <= Date.parse(catalog.checkedAt!) / dayMs - FINISHED_SEASON_DAYS
+  );
+}
+
 /** Whether the collection's broadcast installments in scope are exactly 第1期..第`count`期. */
 function installmentsRunTo(info: CollectionInfo, scope: CoverageScope, count: number): boolean {
   const numbers = new Set(
@@ -2097,6 +2215,13 @@ export function seasonCoverageConflict(
   for (let scope of seasonCoverageScopes(catalog, info.namespace, segments)) {
     // A season the catalog counts and lists no episode in has no finale to reach (#495).
     if (scope.count <= 0 && catalog.seasonsListingNoEpisodes?.includes(scope.season)) continue;
+    // Its first broadcast alone does not say where the season ends either; the review agent, which
+    // read elsewhere that the collection's last entry closes it, does (#555).
+    if (
+      catalog.finaleReviewedSeasons?.includes(scope.season) &&
+      continuesStubSeason(info, segments, catalog)
+    )
+      continue;
     const sameBaseline = segments.every(
       (s) => s.season !== scope.season || s.baseline === catalog.namespace,
     );

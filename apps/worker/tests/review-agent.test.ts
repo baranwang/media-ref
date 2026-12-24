@@ -479,9 +479,14 @@ async function setup(
   adapterRegistry: AdapterRegistry = createDefaultAdapterRegistry(),
   workerConfig: Partial<BackgroundWorkerConfig> = {},
   fetchExternal: (request: ExternalHttpRequest) => ExternalHttpResponse = httpStub,
+  callWebTool?: (name: string, args: Record<string, unknown>) => string,
 ) {
   const testDb = await createTestDb();
-  const outbound = createFakeOutboundClient({ fetchExternal, invokeModel });
+  const outbound = createFakeOutboundClient({
+    fetchExternal,
+    invokeModel,
+    ...(callWebTool ? { callWebTool } : {}),
+  });
   const emitted: JobQueueMessage[] = [];
   const worker = createBackgroundWorker({
     db: testDb.writeDb,
@@ -2542,6 +2547,179 @@ describe("review agent: reject with correction (#76)", () => {
     expect((cr.evidence as { reviewAgent: { fallback: string } }).reviewAgent.fallback).toMatch(
       /derivative/,
     );
+  });
+
+  // 音浪合伙人 badcase (#555): TMDB tv:106675 S1 lists 「第一期 2019-9-14」 alone; Youku
+  // 422d2eefbfbdefbfbd69 holds the 11 broadcasts through 2019-11-30. The model read the finale's
+  // report (新快报 2019-12-04) and approved; the count of 1 overturned it four times.
+  const yinlangDates = [
+    "2019-09-14",
+    "2019-09-21",
+    "2019-09-28",
+    "2019-10-12",
+    "2019-10-19",
+    "2019-10-26",
+    "2019-11-02",
+    "2019-11-09",
+    "2019-11-16",
+    "2019-11-23",
+    "2019-11-30",
+  ];
+  const yinlangStub =
+    (count = 1): typeof httpStub =>
+    (request) => {
+      if (/\/tv\/70001\/season\/1/.test(request.url)) {
+        return jsonResponse(request.url, {
+          episodes: yinlangDates.slice(0, count).map((air_date, i) => ({
+            episode_number: i + 1,
+            name: i === 0 ? "第一期 2019-9-14" : `第 ${i + 1} 集`,
+            air_date,
+          })),
+        });
+      }
+      if (/\/tv\/70001(\?|$)/.test(request.url)) {
+        return jsonResponse(request.url, {
+          id: 70001,
+          name: "音浪合伙人",
+          original_name: "音浪合伙人",
+          first_air_date: "2019-09-14",
+          seasons: [{ season_number: 1, episode_count: count, air_date: "2019-09-14" }],
+          external_ids: { imdb_id: null, tvdb_id: null },
+        });
+      }
+      return httpStub(request);
+    };
+  const yinlangCollection = createAdapterRegistry([
+    {
+      ...bilibiliAdapter,
+      async fetchCollection(id, outbound) {
+        const result = await bilibiliAdapter.fetchCollection(id, outbound);
+        if (result.status !== "found") return result;
+        const featureEpisodes = yinlangDates.map((airDate, i) => ({
+          index: i + 1,
+          title: i === 10 ? "李宇春携《新物种》劲爆开场，袁娅维温柔献唱《故乡的云》" : "合伙人开唱",
+          airDate,
+          durationSeconds: 4000,
+        }));
+        return {
+          ...result,
+          info: {
+            ...result.info,
+            title: "音浪合伙人",
+            year: 2019,
+            featureEpisodes,
+            featureEpisodeCount: featureEpisodes.length,
+          },
+        };
+      },
+    },
+  ]);
+  const yinlangSegments: SegmentInput[] = [{ ...baijiaSegments[0]!, season: 1 }];
+  const finaleReport = "新快报 2019-12-04：收官盛典李宇春《新物种》、袁娅维《故乡的云》";
+  /** Fetches both sides (and a page, when told to), then concludes. */
+  const concludesYinlang =
+    (readsPage: boolean, conclusion: "approve" | "reject_with_correction"): ScriptedModel =>
+    (request) => {
+      const turn = turnOf(request);
+      if (turn === 0) {
+        const calls: Parameters<typeof reply>[1] = [
+          ["get_collection", { namespace: "bilibili", id: "ss77777" }],
+          ["get_catalog_season", { season: 1 }],
+        ];
+        if (readsPage) calls.push(["fetch_web_page", { url: "https://ep.ycwb.com/epaper/xkb" }]);
+        return reply(turn, calls);
+      }
+      const reasons = [
+        ...reasonsFor(request).filter((r) => r.code !== "season_finale_unverified"),
+        { code: "season_finale_unverified", reason: finaleReport },
+      ];
+      return reply(turn, [
+        conclusion === "approve"
+          ? ["approve", { reasons }]
+          : [
+              "reject_with_correction",
+              {
+                season: 1,
+                segments: [
+                  {
+                    season: 1,
+                    episodeStart: 1,
+                    episodeEnd: null,
+                    targetEpisodeStart: 1,
+                    nonLinear: true,
+                  },
+                ],
+                opinion: "应为整季非线性",
+                reasons,
+              },
+            ],
+      ]);
+    };
+  const reviewYinlang = async (
+    model: ScriptedModel,
+    { page = finaleReport, count = 1, segments = yinlangSegments } = {},
+  ) => {
+    const ctx = track(
+      await setup(model, {}, yinlangCollection, {}, yinlangStub(count), () => {
+        if (!page) throw new Error("fetch failed");
+        return page;
+      }),
+    );
+    const id = await submitAsHuman(ctx, 1, segments);
+    await ctx.drain();
+    return ctx.changeRequest(id);
+  };
+
+  test("音浪合伙人: a finale verified on a web page approves the 1-episode catalog season (#555)", async () => {
+    const cr = await reviewYinlang(concludesYinlang(true, "approve"));
+    expect(cr.evidence).toMatchObject({
+      gate: { conflicts: [{ code: "season_finale_unverified" }] },
+      reviewAgent: { verdict: "approve", fallback: null },
+    });
+    expect(cr.status).toBe("approved");
+  });
+
+  test("音浪合伙人: an approval that read no page, or whose page failed, is still refused (#555)", async () => {
+    for (const cr of [
+      await reviewYinlang(concludesYinlang(false, "approve")),
+      await reviewYinlang(concludesYinlang(true, "approve"), { page: "" }),
+    ]) {
+      expect(cr).toMatchObject({
+        status: "rejected",
+        evidence: { reviewAgent: { concluded: "approve", fallback: "season_finale_unverified" } },
+      });
+    }
+  });
+
+  test("音浪合伙人: a catalog season of two episodes still holds the approval back (#555)", async () => {
+    const cr = await reviewYinlang(concludesYinlang(true, "approve"), { count: 2 });
+    expect(cr).toMatchObject({
+      status: "rejected",
+      evidence: { reviewAgent: { concluded: "approve", fallback: "season_finale_unverified" } },
+    });
+  });
+
+  test("音浪合伙人: a linear submission is corrected to the whole season, on the same evidence (#555)", async () => {
+    const segments = [{ ...yinlangSegments[0]!, nonLinear: false }];
+    const corrected = await reviewYinlang(concludesYinlang(true, "reject_with_correction"), {
+      segments,
+    });
+    expect(corrected).toMatchObject({
+      status: "rejected",
+      evidence: { reviewAgent: { verdict: "reject_with_correction", fallback: null } },
+    });
+    const unread = await reviewYinlang(concludesYinlang(false, "reject_with_correction"), {
+      segments,
+    });
+    expect(unread).toMatchObject({
+      status: "rejected",
+      evidence: {
+        reviewAgent: {
+          verdict: "reject",
+          fallback: "correction_failed_step2: season_finale_unverified",
+        },
+      },
+    });
   });
 
   // 海底小纵队 badcase (#509): TMDB tv:37472 names season 11 but counts and lists no episode in it

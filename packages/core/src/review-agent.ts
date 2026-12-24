@@ -642,6 +642,7 @@ function buildSystemPrompt(
     "   Example: 银魂 on Bilibili opens 01-02, 03, 04 … and ends at 201. For TMDB season 1 (49 episodes) the right segments are episodes 1–1 at position 1 and 3–49 at positions 2–48.",
     "   Platform publication dates and intermediate installments do not verify a whole season. Check the final broadcast installment or its distinctive subtitle; use a finite range for a partial collection.",
     "   For variety shows or collections covering a complete season whose episode count diverges from TMDB because broadcast parts (第N期上/下) and extras/prologues are grouped differently (e.g. 20 broadcast parts covering the whole run while TMDB lists 47 with extras), do NOT truncate episodeEnd to a shorter linear prefix like 1..20; approve or correct with { season, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1, nonLinear: true }.",
+    "   A catalog season that finished more than a year ago but lists only its first episode is a stub: it does not say where the season ends. When the collection starts on that episode's date and holds the rest of the run, map the whole season with that same non-linear open end, and verify the finale outside the catalog: open a page with fetch_web_page (a report of the final broadcast, an episode guide) that shows the collection's last entry is the season's last broadcast, and give a reason for season_finale_unverified naming the source and what matches, in a correction too. Without such a page, reject.",
     "   A season still airing (get_catalog_season reports stillAiring) is mapped open-ended: episodeEnd: null covers the episodes aired so far and grows with the season. A collection that reaches stillAiring.lastAiredEpisode covers that season: do not reject it for holding fewer positions than episodeCount, and do not cut episodeEnd to the aired count.",
     "   stillAiring.lastAiredEpisode 0 means the season has not premiered. A collection whose title, year and type match, with no episodes yet, covers it with that open end: approve it when the identity holds. A missing or short episode count is then expected, not a conflict that makes the mapping wrong.",
     "   undatedListing (from get_catalog_season) means the catalog has not dated a single episode of this season yet: a new entry whose placeholder list (often one episode) lags the platform. It does not bound the season. A collection of this work (title and type match; the cast, directors or synopsis get_collection shows match get_catalog_entry's credits, or the web confirms it) covers it open-ended from episode 1 (episodeEnd: null), even with more positions than episodeCount: approve such a mapping when the identity holds, and explain the missing year and the short episode count as that lag. Do not reject it only because the catalog cannot yet confirm positions beyond its placeholders.",
@@ -1417,6 +1418,8 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
       placeholderListing?: true;
     }> = [];
     const queries: Array<{ tool: string; arguments: Record<string, unknown> }> = [];
+    /** Turns in which fetch_web_page answered with a page's text (#555). */
+    const webPageSteps: number[] = [];
     /** Aliases get_catalog_entry showed for the request's own catalog entry, by turn (#471). */
     const catalogEntryAliases: Array<{ step: number; aliases: string[] }> = [];
 
@@ -1454,6 +1457,7 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
         seasonEpisodes,
         lastAired,
         checkedAt: ctx.now.toISOString(),
+        webPageRead: webPageSteps.some((step) => step < conclusionStep),
         catalogAliases: catalogEntryAliases
           .filter((entry) => entry.step < conclusionStep)
           .flatMap((entry) => entry.aliases),
@@ -1615,6 +1619,14 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
         },
         onQueryReplied: (call, result, step) => {
           const args = call.arguments ?? {};
+          if (call.name === "fetch_web_page") {
+            const text =
+              typeof result === "object" && result !== null && "text" in result
+                ? result.text
+                : null;
+            if (typeof text === "string" && text.trim()) webPageSteps.push(step);
+            return;
+          }
           // The request's own catalog entry: its aliases name the work as the gate's did (#471).
           if (
             call.name === "get_catalog_entry" &&
@@ -2200,6 +2212,8 @@ interface SessionFetches {
   lastAired: Record<number, number>;
   /** When the session ran, dating the seasons it fetched (CatalogEvidence.checkedAt). */
   checkedAt: string;
+  /** Whether the session read a web page: a finale the catalog does not list is verified there. */
+  webPageRead?: boolean;
   /**
    * Aliases of the request's own catalog entry, as get_catalog_entry showed them: a change request
    * stored before its catalog evidence kept aliases still matches a collection by them (#471).
@@ -2224,9 +2238,17 @@ function fetchBlocker(
 /**
  * The catalog with the seasons this session fetched: their episodes, which of them the baseline
  * catalog lists no episodes for, and that the model saw them, so the collection's installments may
- * verify their finale against the season's count.
+ * verify their finale against the season's count. `reasons` are the conclusion's: one for
+ * `season_finale_unverified`, in a session that read a web page, says the model verified the finale
+ * (#555).
  */
-function withSessionSeasons(catalog: CatalogEvidence, fetched: SessionFetches): CatalogEvidence {
+function withSessionSeasons(
+  catalog: CatalogEvidence,
+  fetched: SessionFetches,
+  reasons: readonly ReviewReason[] = [],
+): CatalogEvidence {
+  const finaleReviewed =
+    fetched.webPageRead && reasons.some((r) => r.code === "season_finale_unverified");
   return {
     ...withSessionAliases(catalog, fetched),
     seasonEpisodes: fetched.seasonEpisodes,
@@ -2239,6 +2261,7 @@ function withSessionSeasons(catalog: CatalogEvidence, fetched: SessionFetches): 
         (fetched.seasonEpisodes[season] ?? []).length === 0 &&
         (catalog.seasons.find((s) => s.season === season)?.episodeCount ?? 0) <= 0,
     ),
+    ...(finaleReviewed ? { finaleReviewedSeasons: [...fetched.seasons] } : {}),
     checkedAt: fetched.checkedAt,
   };
 }
@@ -2289,7 +2312,7 @@ function approvalBlocker(
   if (derivative) {
     return derivative;
   }
-  const live = catalog && withSessionSeasons(catalog, fetched);
+  const live = catalog && withSessionSeasons(catalog, fetched, reasons);
   if (live) {
     const blocker = splitInstallmentConflicts(live, collection, cr.segments).find(
       ({ code }) =>
@@ -2531,7 +2554,11 @@ async function correctionBlocker(
   }
   const evidence = cr.evidence ?? {};
   const baseline = cr.segments[0]?.baseline ?? "tmdb";
-  const catalog = withSessionSeasons(evidence.catalog as unknown as CatalogEvidence, fetched);
+  const catalog = withSessionSeasons(
+    evidence.catalog as unknown as CatalogEvidence,
+    fetched,
+    explained.reasons,
+  );
   const collection = fetched.fetchedCollections.get(`${cr.namespace}:${cr.nativeId}`)!;
   const derivative = derivativeWorkBlocker(catalog, collection, correction.segments, fetched);
   if (derivative) {
