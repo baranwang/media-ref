@@ -1120,6 +1120,32 @@ describe("the season re-check moves an entry to the season its title names (#548
     expect(await segmentsOf(db, ESCORT_S7.id)).toEqual(["tmdb/S7:1-84@1"]);
   });
 
+  test.each([
+    ["moves to S4 beside 第三季 on S3", [2, 3], ["tmdb/S4:1-100@1"]],
+    ["stays while nothing holds S3", [2], ["douban/S1:1-100@1 NR"]],
+  ])(
+    "持械入宋：第四季, dated on S3 and left on its own S1, %s (#551)",
+    async (_, held, segments) => {
+      const db = await freshDb();
+      const parentId = await addParent(db, ARMED, armedMapped(...held));
+      await addAssociation(db, parentId, "douban", {
+        id: armed(4).id,
+        title: null,
+        episodes: 100,
+        segment: [1, 1, 100],
+        needsReview: true,
+      });
+      const job = await sweep(db, armed(4), undefined, ARMED);
+      expect(await segmentsOf(db, armed(4).id)).toEqual(segments);
+      if (held.includes(3))
+        expect(job).toMatchObject({
+          status: "completed",
+          result: { outcome: "moved", placed: { season: 4, rule: "same_year_and_count" } },
+        });
+      else expect(job.error_message).toContain(CONFLICT);
+    },
+  );
+
   test("持械入宋：第十季 goes from its own S1 to the undated S10, and blocked orphans are due (#551)", async () => {
     const db = await freshDb();
     const parentId = await addParent(db, ARMED, armedMapped(2, 3, 6, 8, 11));

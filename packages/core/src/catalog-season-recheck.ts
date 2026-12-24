@@ -59,6 +59,7 @@ import {
   placeCatalogEntrySeason,
   placeNamedSeasonPart,
   placeOwnCatalogEntryOnTmdbSeries,
+  seasonHolderOf,
   titleSeasonNumber,
   tmdbSeasonStructure,
   type CatalogEntrySeasonPlacement,
@@ -95,7 +96,8 @@ export const CATALOG_SEASON_RECHECK_JOB_TYPE = "catalog_season_recheck";
  *   Douban-baseline media of one entry that took its series' TMDB ID as candidates too.
  * - 5: a later part of the season its title names (「第四季 Part.2」), left on another season, moved
  *   to its episodes of that season (`placeNamedSeasonPart`, #548); a season its title names, of its
- *   year at exactly its count, over a premiere on another season (`exactNamedSeason`, #551); the
+ *   year at exactly its count, over a premiere on another season, at the same count beside that
+ *   season's own entry (`exactNamedSeason`, #551); the
  *   season its title names that TMDB lists undated at its count, other undated ones before it
  *   included, on TMDB-baseline media (`named_season_undated_count`, #551); and a rename that TMDB's
  *   numbered season names show (`renamedSeasonNumber`, #554). A move makes due the demands of media
@@ -546,9 +548,13 @@ export function createCatalogSeasonRecheckJobHandler(
           seriesEpisodes = episodes;
           if (episodes)
             premiere = await findCatalogEntryPremiere(
-              { doubanId: row.native_id, dates: premiereDates },
-              { tvId, episodes },
-              { tmdb: gateway, outbound: ctx.outbound },
+              {
+                doubanId: row.native_id,
+                dates: premiereDates,
+                titles: [entry.title, snapshot.originalTitle],
+              },
+              { tvId, episodes, seasons: fetched.snapshot.seasons },
+              { tmdb: gateway, outbound: ctx.outbound, db: ctx.db },
             );
         }
       } catch (error) {
@@ -811,6 +817,14 @@ export function createCatalogSeasonRecheckJobHandler(
               .executeTakeFirst();
             if (current?.check_key !== row.check_key || current.media_tmdb_id !== tmdbId)
               return false;
+            // Placed over its premiere by the entry on the premiere's season (#551): still there.
+            if (byPremiere && !placement.premiere && premiere?.seasonHolder) {
+              const media = await loadMediaMergeCandidateSnapshotInTx(trx, row.media_id);
+              const holder =
+                media &&
+                seasonHolderOf(media, namespace, premiere.season, series!.snapshot.seasons);
+              if (holder?.nativeId !== premiere.seasonHolder.doubanId) return false;
+            }
             if (!partRange) return true;
             const again = await placePart(trx);
             return again?.ok === true && again.firstEpisode === partRange.episodeStart;
