@@ -21,6 +21,7 @@ import type {
   ExternalIdNamespaceRow,
 } from "@media-ref/db";
 import { sql, type Selectable, type Transaction } from "kysely";
+import { requeueBlockedOrphansInTx } from "./catalog-orphan-requeue.ts";
 import {
   fulfillCoveredCatalogDemandsInTx,
   isMediaDemandCoveredInTx,
@@ -3052,7 +3053,14 @@ export async function mergeMediaInTx(
       targetSide,
       tmdbSeasons,
       heldTmdbSeasonNames(tmdbIds, input.targetTmdbSeasons),
-      heldEntryPremiere(tmdbIds, input.targetTmdbSeasons, source.id),
+      heldEntryPremiere(
+        tmdbIds,
+        input.targetTmdbSeasons,
+        source.id,
+        input.targetTmdbSeasons?.entryPremieres?.[source.id]?.seasonHolder
+          ? await loadMediaMergeCandidateSnapshotInTx(trx, canonicalTarget.id)
+          : null,
+      ),
     );
     // A refused premiere places nothing (ADR 0009); the eligibility check stops such a merge first.
     placement = placed.placement;
@@ -3791,6 +3799,15 @@ export async function mergeMediaInTx(
     mediaId: canonicalTarget.id,
     now,
   });
+
+  // The season this entry took may tell which season a neighbour with a wrong premiere is (#551):
+  // 「第五季」 waits on 「第四季」 (`CatalogEntryPremiere.seasonHolder`).
+  if (placement)
+    await requeueBlockedOrphansInTx(trx, {
+      mediaId: canonicalTarget.id,
+      reasons: ["premiere_title_season_conflict"],
+      now,
+    });
 
   return {
     sourceMediaId: source.id,

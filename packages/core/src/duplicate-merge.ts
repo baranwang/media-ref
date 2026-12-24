@@ -611,7 +611,7 @@ async function recheckConflict(
       await Promise.all([c.mediaId, c.other].map((id) => premiereEntryOf(db, id)))
     ).filter((e) => e !== null);
     seriesSeasons =
-      (await withCatalogEntryPremieres(seriesSeasons, entries, { tmdb: gateway, outbound })) ??
+      (await withCatalogEntryPremieres(seriesSeasons, entries, { tmdb: gateway, outbound, db })) ??
       seriesSeasons;
   }
   /**
