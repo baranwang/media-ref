@@ -2170,7 +2170,8 @@ function continuesStubSeason(
         [ep.title, ep.longTitle].some((label) => {
           if (!label) return false;
           const name = withoutCollectionTitle(label, info.title);
-          const number = name.match(/^第\s*(\d+)\s*[集期]/u)?.[1];
+          // 第20190914期 is dated, not numbered (`broadcastInstallment`).
+          const number = name.match(/^第\s*(?!(?:19|20)\d{6}\s*期)(\d+)\s*[集期]/u)?.[1];
           return PREVIEW_CLIP_PATTERN.test(name) || (!!number && Number(number) !== ep.index);
         })
       );

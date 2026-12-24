@@ -180,6 +180,11 @@ describe("a catalog season listing only its first broadcast (#555)", () => {
       changed((ep, i) => ({ title: `第${numbers(i)}集：${ep.title}` }));
     expect(check(numbered((i) => i + 1))).toBeNull();
     expect(check(numbered((i) => (i < 5 ? i + 1 : i + 2)))).toBe(UNVERIFIED);
+    // Dated labels (第20190914期) number nothing.
+    const dated = changed((ep) => ({
+      title: `第${ep.airDate.replaceAll("-", "")}期：${ep.title}`,
+    }));
+    expect(check(dated)).toBeNull();
     // A list read only in part.
     expect(check(collectionOf(yinlang, { featureEpisodeCount: null }))).toBe(UNVERIFIED);
   });
