@@ -1539,7 +1539,11 @@ export async function fetchApprovalTargetTmdbSeasons(
         ? await premiereEntryOf(db, heldElsewhere.media_id)
         : null;
     return entry?.doubanId === cr.nativeId
-      ? await withCatalogEntryPremieres(structure, [entry], { tmdb: gateway, outbound: outbound! })
+      ? await withCatalogEntryPremieres(structure, [entry], {
+          tmdb: gateway,
+          outbound: outbound!,
+          db,
+        })
       : structure;
   } catch {
     return null;

@@ -23,7 +23,7 @@ DOUBAN_API.retryDelayMs = 0;
 
 // #548, #551: production state on 2026-12-23. Media 0a307404 「石纪元」 is in the Douban baseline and
 // lists tv:86031's seasons; e92f2b2a 「护镖人」 is in the TMDB baseline.
-type Season = { season: number; episodeCount: number; airYear: number };
+type Season = { season: number; episodeCount: number; airYear: number | null };
 interface Series {
   tmdb: string;
   imdb: string;
@@ -89,6 +89,31 @@ const ESCORT: Series = {
   ),
 };
 
+// tv:336651 on 2026-12-24: ten seasons of 100 episodes, S9 and S10 undated.
+const ARMED: Series = {
+  tmdb: "tv:336651",
+  imdb: "tt33665100",
+  title: "持械入宋",
+  originalTitle: "持械入宋",
+  baseline: "tmdb",
+  seasons: Array.from({ length: 11 }, (_, i) => ({
+    season: i + 1,
+    episodeCount: i === 10 ? 113 : 100,
+    airYear: i === 8 || i === 9 ? null : 2026,
+  })),
+  runs: {
+    1: [[1, "2026-07-29", 0]],
+    2: [[1, "2026-08-22", 0]],
+    3: [[1, "2026-09-10", 0]],
+    4: [[1, "2026-09-16", 0]],
+    5: [[1, "2026-09-20", 0]],
+    6: [[1, "2026-09-23", 0]],
+    7: [[1, "2026-10-04", 0]],
+    8: [[1, "2026-10-11", 0]],
+    11: [[1, "2026-11-15", 0]],
+  },
+};
+
 function episodesOf(series: Series, season: number): SeasonEpisodeAirDates {
   const count = series.seasons.find((s) => s.season === season)!.episodeCount;
   const runs = series.runs[season] ?? [];
@@ -149,6 +174,31 @@ const ESCORT_S7: Entry = {
   // S8's first day: Douban's date is wrong.
   premiere: "2026-09-15",
 };
+
+/** Douban's entries of 「持械入宋」, with its own dates. */
+const ARMED_ENTRIES = (
+  [
+    [1, "一", "38903411", "2026-08-21"],
+    [2, "二", "38903412", "2026-08-26"],
+    [3, "三", "38650437", "2026-09-01"],
+    [4, "四", "38903414", "2026-09-10"],
+    [5, "五", "38903413", "2026-09-16"],
+    [6, "六", "38993211", "2026-09-25"],
+    [7, "七", "39003999", "2026-10-06"],
+    [8, "八", "39004002", "2026-10-15"],
+    [9, "九", "39004001", "2026-10-17"],
+    [10, "十", "39009888", "2026-10-23"],
+    [11, "十一", "39047346", "2026-11-14"],
+  ] as const
+).map(([n, numeral, id, premiere]) => ({
+  id,
+  title: `持械入宋：第${numeral}季`,
+  originalTitle: "",
+  episodes: n === 11 ? 113 : 100,
+  year: 2026,
+  premiere,
+}));
+const armed = (n: number): Entry => ARMED_ENTRIES[n - 1]!;
 
 type Segment = [season: number, start: number, end: number | null, target?: number];
 interface Mapped {
@@ -517,7 +567,7 @@ async function addAssociation(
 }
 
 async function addParent(db: Db, series: Series, mapped: readonly Mapped[]) {
-  const id = await addMedia(db, { ...series, year: series.seasons[0]!.airYear });
+  const id = await addMedia(db, { ...series, year: series.seasons[0]!.airYear! });
   for (const [namespace, nativeId] of [
     ["tmdb", series.tmdb],
     ["imdb", series.imdb],
@@ -613,7 +663,7 @@ function httpStub(series: Series, entries: readonly Entry[]) {
           seasons: series.seasons.map((s) => ({
             season_number: s.season,
             episode_count: s.episodeCount,
-            air_date: `${s.airYear}-01-01`,
+            air_date: s.airYear === null ? null : `${s.airYear}-01-01`,
             name: `第 ${s.season} 季`,
           })),
           external_ids: { imdb_id: series.imdb },
@@ -640,6 +690,7 @@ async function converge(
   orphanId: string,
   parentId: string,
   reason: string,
+  others: readonly Entry[] = [],
 ) {
   await db
     .insertInto("review_alerts")
@@ -660,7 +711,7 @@ async function converge(
     .execute();
   return convergeDuplicateMedia(db, {
     now: new Date("2026-12-24T02:05:00Z"),
-    outbound: createFakeOutboundClient({ fetchExternal: httpStub(series, [entry]) }),
+    outbound: createFakeOutboundClient({ fetchExternal: httpStub(series, [entry, ...others]) }),
   });
 }
 
@@ -793,6 +844,153 @@ describe("护镖人 第七季 goes by its title over Douban's wrong date (#551)"
   });
 });
 
+/** The parent's entries on 2026-12-24, none with a stored title. */
+const armedMapped = (...seasons: number[]): Mapped[] =>
+  seasons.map((n) => ({
+    id: armed(n).id,
+    title: null,
+    episodes: armed(n).episodes,
+    segment: [n, 1, armed(n).episodes],
+  }));
+/** 「第十季」, left on its own season 1 in the Douban baseline, flagged. */
+const addStrayTenth = (db: Db, parentId: string) =>
+  addAssociation(db, parentId, "douban", {
+    id: armed(10).id,
+    title: null,
+    episodes: 100,
+    segment: [1, 1, 100],
+    needsReview: true,
+  });
+async function addBackedOffDemand(db: Db, mediaId: string) {
+  await db
+    .insertInto("demands")
+    .values({
+      media_id: mediaId,
+      namespace_group: "catalog",
+      status: "not_found",
+      not_found_count: 3,
+      next_eligible_at: new Date("2027-01-20T00:00:00Z"),
+      last_explored_at: new Date("2026-12-23T00:00:00Z"),
+    })
+    .execute();
+  return async () => {
+    const row = await db
+      .selectFrom("demands")
+      .select("next_eligible_at")
+      .where("media_id", "=", mediaId)
+      .executeTakeFirstOrThrow();
+    return new Date(row.next_eligible_at!).toISOString();
+  };
+}
+const CONFLICT = "premiere_title_season_conflict";
+
+describe("持械入宋's seasons of one count go by their titles beside the entry the date is of (#551)", () => {
+  test("each merges once its neighbour is mapped, 第五季 made due by 第四季", async () => {
+    const db = await freshDb();
+    const parentId = await addParent(db, ARMED, armedMapped(2, 3, 6, 8, 11));
+    await addStrayTenth(db, parentId);
+    const orphans = new Map<number, string>();
+    for (const n of [1, 4, 5, 7, 9]) orphans.set(n, await addOrphan(db, armed(n)));
+    const merge = (n: number, reason = CONFLICT) =>
+      converge(db, ARMED, armed(n), orphans.get(n)!, parentId, reason, ARMED_ENTRIES);
+
+    // Its date is S4's, which nothing holds yet.
+    const demandOf5 = await addBackedOffDemand(db, orphans.get(5)!);
+    await merge(5);
+    expect(await mergedInto(db, orphans.get(5)!)).toBeNull();
+    expect(await demandOf5()).toBe("2027-01-20T00:00:00.000Z");
+    await merge(4);
+    expect(await mergedInto(db, orphans.get(4)!)).toBe(parentId);
+    expect(await demandOf5()).not.toBe("2027-01-20T00:00:00.000Z");
+    await merge(5);
+    await merge(7);
+    await merge(1);
+    await merge(9, "conflicting_catalog_association:douban");
+    for (const n of [1, 4, 5, 7, 9]) {
+      expect(await mergedInto(db, orphans.get(n)!), armed(n).title).toBe(parentId);
+      expect(await segmentsOf(db, armed(n).id)).toEqual([`tmdb/S${n}:1-100@1`]);
+    }
+  });
+
+  test.each<[string, Partial<Mapped>, Partial<Entry>]>([
+    ["unconfirmed", { status: "seed_unconfirmed" }, {}],
+    ["flagged for review", { needsReview: true }, {}],
+    ["on a part of the season", { segment: [3, 1, 50] }, {}],
+    ["titled as another season", {}, { title: "持械入宋：第二季" }],
+  ])("第四季 stays apart when the entry on S3 is %s", async (_, mapping, listed) => {
+    const db = await freshDb();
+    const parentId = await addParent(db, ARMED, [{ ...armedMapped(3)[0]!, ...mapping }]);
+    const orphanId = await addOrphan(db, armed(4));
+    await converge(db, ARMED, armed(4), orphanId, parentId, CONFLICT, [{ ...armed(3), ...listed }]);
+    expect(await mergedInto(db, orphanId)).toBeNull();
+  });
+
+  // The date may be right and the show's numbers one off TMDB's: each entry is then dated on the
+  // same side of the season it is mapped on.
+  test.each<[string, number, number[], Record<number, string | null>, boolean]>([
+    [
+      "第三季 is dated on S2, 第二季 on S1",
+      4,
+      [1, 2, 3],
+      { 3: "2026-08-22", 2: "2026-07-29" },
+      false,
+    ],
+    ["第三季 is dated on S2, held by nothing", 4, [3], { 3: "2026-08-22" }, false],
+    ["第三季 is dated on S2, 第二季 is not on S1", 4, [2, 3], { 3: "2026-08-22" }, true],
+    ["第三季 has no full date", 4, [3], { 3: null }, false],
+    ["第一季 is dated on its own S1", 2, [1], { 1: "2026-07-29", 2: "2026-07-29" }, true],
+    ["第一季 is dated on none", 2, [1], { 1: "2026-08-10", 2: "2026-07-29" }, false],
+    ["第二季 is dated on S3, 第三季 on S4", 1, [2, 3], { 2: "2026-09-10", 3: "2026-09-16" }, false],
+  ])("when %s: 第%s季", async (_, n, mapped, dates, merges) => {
+    const db = await freshDb();
+    const parentId = await addParent(db, ARMED, armedMapped(...mapped));
+    const entry = { ...armed(n), premiere: dates[n] ?? armed(n).premiere };
+    const orphanId = await addOrphan(db, entry);
+    const listed = ARMED_ENTRIES.map((e, i) =>
+      i + 1 in dates ? { ...e, premiere: dates[i + 1]! } : e,
+    );
+    await converge(db, ARMED, entry, orphanId, parentId, CONFLICT, listed);
+    expect(await mergedInto(db, orphanId)).toBe(merges ? parentId : null);
+  });
+
+  test("a season already held keeps another entry of its number out", async () => {
+    const db = await freshDb();
+    const parentId = await addParent(db, ARMED, [
+      ...armedMapped(3),
+      { id: "1", title: null, episodes: 100, segment: [4, 1, 100] },
+    ]);
+    const orphanId = await addOrphan(db, armed(4));
+    await converge(db, ARMED, armed(4), orphanId, parentId, CONFLICT, ARMED_ENTRIES);
+    expect(await mergedInto(db, orphanId)).toBeNull();
+  });
+
+  test("the holder read before the transaction must still hold the season in it", async () => {
+    const db = await freshDb();
+    const parentId = await addParent(db, ARMED, armedMapped(6));
+    const orphanId = await addOrphan(db, armed(4));
+    const attempt = await verifyAndAutoMergeDuplicateMedia(db, {
+      mediaIdA: orphanId,
+      mediaIdB: parentId,
+      actorUserId: null,
+      reason: "test_551",
+      targetTmdbSeasons: {
+        nativeId: ARMED.tmdb,
+        seasons: ARMED.seasons,
+        entryPremieres: {
+          [orphanId]: {
+            season: 3,
+            firstEpisode: 1,
+            premiereDate: "2026-09-10",
+            airDate: "2026-09-10",
+            seasonHolder: { doubanId: armed(3).id, title: armed(3).title, originalTitle: null },
+          },
+        },
+      },
+    });
+    expect(attempt).toMatchObject({ merged: false, blockReason: CONFLICT });
+  });
+});
+
 describe("the season re-check moves an entry to the season its title names (#548, #551)", () => {
   async function sweep(
     db: Db,
@@ -806,6 +1004,7 @@ describe("the season re-check moves an entry to the season its title names (#548
       outbound: createFakeOutboundClient({
         fetchExternal: httpStub(series, [
           entry,
+          ...ARMED_ENTRIES,
           { ...S4_PART2, id: S4_START.id, title: S4_START.title!, premiere: "2025-01-09" },
           S4_PART3,
         ]),
@@ -911,5 +1110,69 @@ describe("the season re-check moves an entry to the season its title names (#548
       result: { outcome: "moved", placed: { season: 7, rule: "same_year_and_count" } },
     });
     expect(await segmentsOf(db, ESCORT_S7.id)).toEqual(["tmdb/S7:1-84@1"]);
+  });
+
+  test("持械入宋：第十季 goes from its own S1 to the undated S10, and blocked orphans are due (#551)", async () => {
+    const db = await freshDb();
+    const parentId = await addParent(db, ARMED, armedMapped(2, 3, 6, 8, 11));
+    await addStrayTenth(db, parentId);
+    const demands: (() => Promise<string>)[] = [];
+    for (const [n, reason, other] of [
+      [9, "conflicting_catalog_association:douban", parentId],
+      [4, CONFLICT, parentId],
+      [7, "title_mismatch", parentId],
+      [1, CONFLICT, crypto.randomUUID()],
+    ] as const) {
+      const orphanId = await addOrphan(db, armed(n));
+      demands.push(await addBackedOffDemand(db, orphanId));
+      await db
+        .insertInto("review_alerts")
+        .values({
+          alert_type: "agent_external_id_conflict",
+          media_id: orphanId,
+          status: "resolved",
+          details: JSON.stringify({
+            namespace: "tmdb",
+            nativeId: ARMED.tmdb,
+            otherMediaId: other,
+            autoMergeBlockedReason: reason,
+          }),
+        })
+        .execute();
+    }
+    expect(await sweep(db, armed(10), undefined, ARMED)).toMatchObject({
+      status: "completed",
+      result: {
+        outcome: "moved",
+        placed: { season: 10, rule: "named_season_undated_count" },
+        requeuedDemands: 2,
+      },
+    });
+    expect(await segmentsOf(db, armed(10).id)).toEqual(["tmdb/S10:1-100@1"]);
+    // Blocked for another reason, or by other media: left backing off.
+    expect(await Promise.all(demands.map((due) => due()))).toEqual([
+      "2026-12-23T00:11:00.000Z",
+      "2026-12-23T00:11:00.000Z",
+      "2027-01-20T00:00:00.000Z",
+      "2027-01-20T00:00:00.000Z",
+    ]);
+  });
+
+  test("it stays when another entry holds S10, or its count is another (#551)", async () => {
+    const db = await freshDb();
+    const parentId = await addParent(db, ARMED, [
+      { id: "1", title: null, episodes: 100, segment: [10, 1, 100] },
+    ]);
+    await addStrayTenth(db, parentId);
+    expect((await sweep(db, armed(10), undefined, ARMED)).status).toBe("failed");
+    expect(await segmentsOf(db, armed(10).id)).toEqual(["douban/S1:1-100@1 NR"]);
+
+    const other = await freshDb();
+    const otherParent = await addParent(other, ARMED, []);
+    await addStrayTenth(other, otherParent);
+    expect(await sweep(other, { ...armed(10), episodes: 98 }, undefined, ARMED)).toMatchObject({
+      status: "completed",
+      result: { outcome: "kept", reason: "no_single_season" },
+    });
   });
 });

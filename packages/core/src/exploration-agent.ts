@@ -2616,7 +2616,7 @@ async function writeTmdbExternalIdsInTx(
       (await withCatalogEntryPremieres(
         seriesSeasons,
         [{ mediaId: ctx.media.id, doubanId: doubanSources[0]!.id }],
-        { tmdb: ctx.tmdbGateway, outbound: ctx.outbound, signal: budget?.signal },
+        { tmdb: ctx.tmdbGateway, outbound: ctx.outbound, signal: budget?.signal, db: ctx.db },
       )) ?? seriesSeasons;
   const submitted = {
     namespace,
@@ -3024,9 +3024,13 @@ function createTmdbLookup(
           );
           return episodes
             ? findCatalogEntryPremiere(
-                { doubanId: doubanSources[0]!.id, dates },
-                { tvId: parsed.id, episodes },
-                { tmdb: gateway, outbound: ctx.outbound, signal },
+                {
+                  doubanId: doubanSources[0]!.id,
+                  dates,
+                  titles: [ctx.media.snapshot.title, ctx.media.snapshot.originalTitle],
+                },
+                { tvId: parsed.id, episodes, seasons: candidate.snapshot.seasons },
+                { tmdb: gateway, outbound: ctx.outbound, signal, db: ctx.db },
               )
             : null;
         });

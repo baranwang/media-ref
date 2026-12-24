@@ -58,7 +58,11 @@ import { sql } from "kysely";
  *   episodes, at the one its premiere aired as or right after all the earlier parts, and nowhere
  *   else (`placeNamedSeasonPart`, #548); a season its title names, of its year at exactly its count,
  *   over a premiere on another season of that year with another count, not
- *   `premiere_title_season_conflict` (`exactNamedSeason`, #551).
+ *   `premiere_title_season_conflict` (`exactNamedSeason`, #551), or at the same count when the
+ *   target's own entry on the premiere's season, next to it, is 「第k季」 of that number
+ *   (`CatalogEntryPremiere.seasonHolder`); a season TMDB lists undated between seasons of the
+ *   entry's year, beside others of its year and count (`namedSeasonUndatedCount`, #551); and a
+ *   show renamed to the start of its old name (「奔跑吧兄弟」 → 「奔跑吧」, `renamedSeasonNumber`, #554).
  */
 export const CATALOG_MERGE_RULES_VERSION = 9;
 

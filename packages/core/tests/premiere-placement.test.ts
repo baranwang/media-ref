@@ -8,6 +8,7 @@ import {
 } from "../src/catalog-entry-premiere.ts";
 import {
   placeCatalogEntryByPremiere,
+  placeCatalogEntrySeason,
   placeCatalogEntrySeasonWithTmdb,
   rebaseCatalogEntrySegments,
   type TmdbSeasonStructure,
@@ -670,6 +671,184 @@ describe("a show renamed at a later season numbers its seasons anew (#464)", () 
     expect(refused(entry("说唱新世代 第一季", 13, 2018), RAP_NAMES)).toMatchObject({
       refused: { reason: "premiere_title_season_conflict" },
     });
+  });
+});
+
+describe("a show renamed to the start of its old name (#554)", () => {
+  // tv:98031: S1–S4 「奔跑吧兄弟 第N季」, S5 on 「奔跑吧 第1季」….
+  const SEASONS_98031: Season[] = [
+    [15, 2014],
+    [12, 2015],
+    [12, 2015],
+    [12, 2016],
+    [12, 2017],
+    [12, 2018],
+    [12, 2019],
+  ].map(([episodeCount, airYear], i) => ({
+    season: i + 1,
+    episodeCount: episodeCount!,
+    airYear: airYear!,
+  }));
+  const named = (change: Record<number, string> = {}) => ({
+    names: {
+      1: "奔跑吧兄弟 第1季",
+      2: "奔跑吧兄弟 第2季",
+      3: "奔跑吧兄弟 第3季",
+      4: "奔跑吧兄弟 第4季",
+      5: "奔跑吧 第1季",
+      6: "奔跑吧 第2季",
+      7: "奔跑吧 第3季",
+      ...change,
+    },
+    seriesTitles: ["奔跑吧", "奔跑吧"],
+  });
+  const place = (title: string, names: ReturnType<typeof named> | null, season = 6) =>
+    placeCatalogEntryByPremiere(
+      entry(title, 13, 2018),
+      SEASONS_98031,
+      premiere(season, 1, "2018-04-13"),
+      names,
+    );
+  const refused = { refused: { reason: "premiere_title_season_conflict" } };
+
+  test("奔跑吧 第二季 is S6, counted from S5 「奔跑吧 第1季」", () => {
+    expect(place("奔跑吧 第二季", named())).toMatchObject({
+      placement: { season: 6, rule: "one_episode_fewer", premiere: { date: "2018-04-13" } },
+    });
+    // By its old name it is S6 as TMDB counts, by its new one only 第二季.
+    expect(place("奔跑吧兄弟 第六季", named())).toMatchObject({ placement: { season: 6 } });
+    for (const title of ["奔跑吧 第一季", "奔跑吧 第三季", "奔跑吧兄弟 第二季"])
+      expect(place(title, named())).toMatchObject(refused);
+  });
+
+  test("names that don't show the rename, or number the season otherwise, are refused", () => {
+    const changes: Record<number, string>[] = [
+      // The new name on S1 already, bare or before a subtitle: no rename.
+      { 1: "奔跑吧 第1季" },
+      { 1: "奔跑吧：兄弟 第1季" },
+      { 1: "奔跑吧2014 第1季" },
+      // An unnumbered name may be this show's too.
+      { 1: "奔跑吧兄弟" },
+      { 2: "第 2 季" },
+      // Counted from S5, S6 is its second; TMDB says third.
+      { 6: "奔跑吧 第3季" },
+    ];
+    for (const change of changes)
+      expect(place("奔跑吧 第二季", named(change)), JSON.stringify(change)).toMatchObject(refused);
+    expect(place("奔跑吧 第二季", null)).toMatchObject(refused);
+  });
+});
+
+describe("a premiere on the season the show's own entry of that number holds (#551)", () => {
+  // tv:336651 「持械入宋」: S1–S10 of 100 episodes, S9 and S10 undated, each season out in one day.
+  const starts: (string | null)[] = [
+    "2026-07-29",
+    "2026-08-22",
+    "2026-09-10",
+    "2026-09-16",
+    "2026-09-20",
+    "2026-09-23",
+    "2026-10-04",
+    "2026-10-11",
+    null,
+    null,
+    "2026-11-15",
+  ];
+  const seasons: Season[] = starts.map((date, i) => ({
+    season: i + 1,
+    episodeCount: i === 10 ? 113 : 100,
+    airYear: date ? 2026 : null,
+  }));
+  const episodes = airDates(
+    Object.fromEntries(
+      starts.map((date, i) => [
+        i + 1,
+        Array.from({ length: 100 }, (_, e): [number, string | null] => [e + 1, date]),
+      ]),
+    ),
+  );
+  const holderOf = (title: string, originalTitle: string | null = null) => ({
+    doubanId: "38650437",
+    title,
+    originalTitle,
+  });
+  const at = (date: string) => locateCatalogEntryPremiere([date], episodes)!;
+
+  test("Douban's dates land on the season beside the one the title names", () => {
+    expect(at("2026-08-21")).toMatchObject({ season: 2, firstEpisode: 1 });
+    expect(at("2026-09-10")).toMatchObject({ season: 3, firstEpisode: 1 });
+    expect(at("2026-09-16")).toMatchObject({ season: 4, firstEpisode: 1 });
+    // Two days after S7 is on none of its episodes, but five before S8: its preview (#475).
+    expect(at("2026-10-06")).toMatchObject({ season: 8, firstEpisode: 1, leadInDays: 5 });
+    expect(locateCatalogEntryPremiere(["2026-10-23"], episodes)).toBeNull();
+  });
+
+  test.each([
+    ["第一季", "2026-08-21", "第二季", 1],
+    ["第四季", "2026-09-10", "第三季", 4],
+    ["第五季", "2026-09-16", "第四季", 5],
+    ["第七季", "2026-10-06", "第八季", 7],
+  ])("持械入宋：%s (%s) goes by its title beside 「%s」", (own, date, held, season) => {
+    const side = entry(`持械入宋：${own}`, 100, 2026);
+    expect(
+      placeCatalogEntryByPremiere(side, seasons, {
+        ...at(date),
+        seasonHolder: holderOf(`持械入宋：${held}`),
+      }),
+    ).toEqual({ placement: { season, rule: "same_year_and_count" } });
+    expect(placeCatalogEntryByPremiere(side, seasons, at(date))).toMatchObject({
+      refused: { reason: "premiere_title_season_conflict" },
+    });
+  });
+
+  test("anything short of that is still refused", () => {
+    const s4 = entry("持械入宋：第四季", 100, 2026);
+    const onS3 = at("2026-09-10");
+    const held = holderOf("持械入宋：第三季");
+    const cases: [typeof s4, Season[], ReturnType<typeof holderOf>][] = [
+      // The entry there: another number, none, another show, or titles at odds.
+      [s4, seasons, holderOf("持械入宋：第二季")],
+      [s4, seasons, holderOf("持械入宋")],
+      [s4, seasons, holderOf("持械入宋3")],
+      [s4, seasons, holderOf("持械入宋：宣和铁骑 第三季")],
+      [s4, seasons, holderOf("持械入宋：第三季", "Armed Song Season 2")],
+      // The named season two away, of another count or year, or a part of it.
+      [entry("持械入宋：第五季", 100, 2026), seasons, held],
+      [entry("持械入宋：第四季", 99, 2026), seasons, held],
+      [s4, seasons.map((s) => (s.season === 4 ? { ...s, airYear: 2025 } : s)), held],
+      [entry("持械入宋：第四季 Part 2", 100, 2026), seasons, held],
+    ];
+    for (const [side, tmdb, seasonHolder] of cases)
+      expect(
+        placeCatalogEntryByPremiere(side, tmdb, { ...onS3, seasonHolder }),
+        `${side.title} beside ${seasonHolder.title}`,
+      ).toMatchObject({ refused: { reason: "premiere_title_season_conflict" } });
+  });
+
+  test("a season TMDB doesn't date places by its title between dated ones of the entry's year", () => {
+    const target = { baseline: "tmdb" as const, seasons, title: "持械入宋", confirmedSeries: true };
+    const place = (n: string, change: Partial<Record<number, Partial<Season>>> = {}, count = 100) =>
+      placeCatalogEntrySeason(entry(`持械入宋：${n}`, count, 2026), {
+        ...target,
+        seasons: seasons.map((s) => ({ ...s, ...change[s.season] })),
+      });
+    for (const [n, season] of [
+      ["第九季", 9],
+      ["第十季", 10],
+    ] as const)
+      expect(place(n)).toEqual({ season, rule: "named_season_undated_count" });
+    // Another count; a season TMDB doesn't list; or the years beside S10 leave it open.
+    expect(place("第十季", {}, 99)).toBeNull();
+    expect(place("第十二季")).toBeNull();
+    expect(place("第十季", { 11: { airYear: 2027 } })).toBeNull();
+    expect(place("第十季", { 11: { airYear: null } })).toBeNull();
+    expect(place("第十季", { 8: { airYear: 2025 } })).toBeNull();
+    expect(
+      placeCatalogEntrySeason(entry("持械入宋：第十季", 100, 2026), {
+        ...target,
+        confirmedSeries: false,
+      }),
+    ).toBeNull();
   });
 });
 

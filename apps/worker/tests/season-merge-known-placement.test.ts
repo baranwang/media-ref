@@ -3,6 +3,7 @@ import {
   convergeDuplicateMedia,
   createChangeRequest,
   verifyAndAutoMergeDuplicateMedia,
+  type CatalogEntryPremiere,
   type TmdbGateway,
   type TmdbSeasonStructure,
 } from "@media-ref/core";
@@ -297,6 +298,9 @@ describe("segments the review agent approved place the entry in the merge (#540)
     tmdbSeasons?: Media["seasons"];
     /** What another writer confirmed after the request was submitted. */
     later?: { parentEntry?: Assoc; orphanTmdb?: string; segments?: Seg[] };
+    /** TMDB's season names, and where the entry premiered on the series (ADR 0009). */
+    seasonNames?: Record<number, string>;
+    premiere?: CatalogEntryPremiere;
   }
   const NO9_REQUEST: Request = {
     parent: NO9,
@@ -419,12 +423,84 @@ describe("segments the review agent approved place the entry in the merge (#540)
             nativeId: request.parent.ids!.tmdb!,
             seasons: seasonsOf(request.tmdbSeasons ?? request.parent.seasons),
             titles: [request.parent.title, request.parent.originalTitle],
+            ...(request.seasonNames ? { seasonNames: request.seasonNames } : {}),
+            ...(request.premiere ? { entryPremieres: { [orphan]: request.premiere } } : {}),
           },
           now: NOW,
         }),
       );
     return { db, parent, orphan, before, run };
   }
+
+  // #554: production state on 2026-12-24. tv:98031's S1–S4 are 「奔跑吧兄弟 第N季」, S5 on 「奔跑吧
+  // 第N季」 from 1 again, so 「奔跑吧 第二季」 is S6, on whose first day (2018-04-13) it premiered.
+  const RUNNING: Request = {
+    parent: {
+      title: "奔跑吧",
+      originalTitle: "奔跑吧",
+      baseline: "douban",
+      year: 2014,
+      seasons: [
+        [0, 117, 2015],
+        [1, 15, 2014],
+        [2, 12, 2015],
+        [3, 12, 2015],
+        [4, 12, 2016],
+        [5, 12, 2017],
+        [6, 12, 2018],
+        [7, 12, 2019],
+        [14, 12, 2026],
+      ],
+      ids: { tmdb: "tv:98031", imdb: "tt4325992" },
+      associations: [
+        { namespace: "douban", nativeId: "26279203", segments: [[2, 1, 12, 1, "douban"]] },
+        { namespace: "douban", nativeId: "26438888", segments: [[3, 1, 12, 1, "douban"]] },
+        { namespace: "douban", nativeId: "26710402", segments: [[4, 1, 12, 1, "douban"]] },
+        { namespace: "bilibili", nativeId: "ss33795", segments: [[4, 1, 12, 1, "douban"]] },
+      ],
+    },
+    orphan: withAssociations(
+      single("奔跑吧 第二季", "30156227", 2018, 13),
+      {
+        namespace: "bilibili",
+        nativeId: "ss34038",
+        segments: [
+          [1, 1, 8, 1, "douban"],
+          [1, 10, 12, 9, "douban"],
+        ],
+      },
+      { namespace: "youku", nativeId: "efbfbd62efbfbd32d5a9", segments: [[1, 1, 13, 1, "douban"]] },
+    ),
+    segments: [[6, 1, 12, 1, "douban"]],
+    reasons: ["segment_episode_count_mismatch"],
+    seasonNames: {
+      ...Object.fromEntries([1, 2, 3, 4].map((n) => [n, `奔跑吧兄弟 第${n}季`])),
+      ...Object.fromEntries([5, 6, 7, 14].map((n) => [n, `奔跑吧 第${n - 4}季`])),
+    },
+    premiere: { season: 6, firstEpisode: 1, premiereDate: "2018-04-13", airDate: "2018-04-13" },
+  };
+
+  test("奔跑吧 第二季 merges onto S6 E1–12 of the series renamed at S5 (#554)", async () => {
+    const { db, parent, orphan, run } = await approve(RUNNING);
+    await run();
+    expect((await mediaRow(db, orphan)).merged_into_media_id).toBe(parent);
+    expect((await mediaRow(db, parent)).baseline).toBe("douban");
+    expect(await segments(db, parent)).toMatchObject({
+      "30156227": ["S6 E1-12 @1 douban"],
+      ss34038: ["S6 E1-8 @1 douban", "S6 E10-12 @9 douban"],
+      efbfbd62efbfbd32d5a9: ["S6 E1-12 @1 douban"],
+      ss33795: ["S4 E1-12 @1 douban"],
+    });
+  });
+
+  test("奔跑吧 第三季 dated on S6's first day still contradicts its title (#554)", async () => {
+    const { db, parent, orphan, before, run } = await approve({
+      ...RUNNING,
+      orphan: single("奔跑吧 第三季", "30156227", 2018, 13),
+    });
+    await expect(run()).rejects.toThrow("premiere_title_season_conflict");
+    await expectApart(db, orphan, parent, before);
+  });
 
   test("9号秘事 第三季 merges onto S3 E1–5, its special at position 1 left out", async () => {
     const { db, parent, orphan, run } = await approve(NO9_REQUEST);
