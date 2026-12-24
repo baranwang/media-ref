@@ -1116,12 +1116,6 @@ describe("a later season its title and premiere name leaves S1 at a near count (
       { ...SECOND, originalTitle: "A Series of Unfortunate Events Season 3" },
     ],
     [
-      "a part of a season",
-      unfortunate(),
-      ["雷蒙·斯尼奇的不幸历险 第二季 Part.2", 2018, 8],
-      { ...SECOND, originalTitle: undefined },
-    ],
-    [
       "only a bare number",
       unfortunate(),
       ["雷蒙·斯尼奇的不幸历险2", 2018, 8],
@@ -1154,6 +1148,21 @@ describe("a later season its title and premiere name leaves S1 at a near count (
     expect(await recheck(db, "26995598", title, year, count, more)).toMatchObject({
       status: "completed",
       result: { outcome: "kept", reason: "no_single_season" },
+    });
+    expect((await entries(db, id))["26995598"]).toBe("confirmed S1 E1-8 @1 douban ?");
+  });
+
+  test("a part of a season goes by the parts rule alone, which leaves it (#548)", async () => {
+    const db = await setupDb();
+    const id = await create(db, unfortunate());
+    expect(
+      await recheck(db, "26995598", "雷蒙·斯尼奇的不幸历险 第二季 Part.2", 2018, 8, {
+        ...SECOND,
+        originalTitle: undefined,
+      }),
+    ).toMatchObject({
+      status: "failed",
+      errorMessage: expect.stringContaining("part_premiere_mismatch"),
     });
     expect((await entries(db, id))["26995598"]).toBe("confirmed S1 E1-8 @1 douban ?");
   });

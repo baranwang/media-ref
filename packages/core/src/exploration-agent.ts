@@ -2616,7 +2616,7 @@ async function writeTmdbExternalIdsInTx(
       (await withCatalogEntryPremieres(
         seriesSeasons,
         [{ mediaId: ctx.media.id, doubanId: doubanSources[0]!.id }],
-        { tmdb: ctx.tmdbGateway, outbound: ctx.outbound, signal: budget?.signal },
+        { tmdb: ctx.tmdbGateway, outbound: ctx.outbound, signal: budget?.signal, db: ctx.db },
       )) ?? seriesSeasons;
   const submitted = {
     namespace,
@@ -3024,9 +3024,13 @@ function createTmdbLookup(
           );
           return episodes
             ? findCatalogEntryPremiere(
-                { doubanId: doubanSources[0]!.id, dates },
-                { tvId: parsed.id, episodes },
-                { tmdb: gateway, outbound: ctx.outbound, signal },
+                {
+                  doubanId: doubanSources[0]!.id,
+                  dates,
+                  titles: [ctx.media.snapshot.title, ctx.media.snapshot.originalTitle],
+                },
+                { tvId: parsed.id, episodes, seasons: candidate.snapshot.seasons },
+                { tmdb: gateway, outbound: ctx.outbound, signal, db: ctx.db },
               )
             : null;
         });
@@ -3747,7 +3751,7 @@ async function runTmdbAgentFallback(
           return {
             ok: false,
             error: "SEASON_NOT_PLACEABLE",
-            message: `The target's premiere date places it on TMDB season ${String(byPremiere.refused.details.season)}, but ${byPremiere.refused.reason === "premiere_imdb_conflict" ? "Douban files that season's first episode under another subject" : "its title names another season"}. If no season fits, call \`mark_not_found\`.`,
+            message: `The target's premiere date places it on TMDB season ${String(byPremiere.refused.details.season)}, but ${byPremiere.refused.reason === "premiere_imdb_conflict" ? "Douban files that season's first episode under another subject" : byPremiere.refused.reason === "premiere_title_part_conflict" ? "its title names a later part of that season" : "its title names another season"}. If no season fits, call \`mark_not_found\`.`,
             reason: byPremiere.refused.reason,
           };
         }

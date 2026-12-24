@@ -36,6 +36,10 @@
  * above, name the later season, and makes due the catalog demands of the media it had kept from
  * merging in.
  *
+ * An entry whose title names a later part of a season (「石纪元 第四季 Part.2」) goes by its premiere
+ * and the entries beside it alone (`placeNamedSeasonPart`, #548), on media in any baseline whose
+ * season is TMDB's.
+ *
  * Two more later-season entries keep a real first season out of Douban-baseline media holding its
  * series' TMDB ID (#550), both only when the media's seasons are proven to be TMDB's. One whose
  * title and premiere name the same season while TMDB counts a few episodes more covers that whole
@@ -47,6 +51,7 @@ import type { BaselineSource, SeasonSnapshot } from "@media-ref/client";
 import type { Database, Db } from "@media-ref/db";
 import { sql, type Transaction } from "kysely";
 import { jsonArrayFrom } from "kysely/helpers/postgres";
+import { requeueBlockedOrphansInTx } from "./catalog-orphan-requeue.ts";
 import {
   resolveCatalogTargetSnapshot,
   type CatalogGatewayConfig,
@@ -56,14 +61,19 @@ import {
   fetchSeriesEpisodeAirDates,
   findCatalogEntryPremiere,
   type CatalogEntryPremiere,
+  type SeriesEpisodeAirDates,
 } from "./catalog-entry-premiere.ts";
 import {
   coversWholeCatalogEntrySeason,
+  entryNamedSeasonPart,
+  loadMediaMergeCandidateSnapshotInTx,
   parseMediaSeasonsJson,
   placeCatalogEntryByPremiere,
   placeCatalogEntrySeason,
+  placeNamedSeasonPart,
   placeOwnCatalogEntryOnTmdbSeries,
   placeRecordedEntryByNamedPremiere,
+  seasonHolderOf,
   titleSeasonNumber,
   tmdbSeasonStructure,
   unlistedNextSeason,
@@ -78,10 +88,7 @@ import {
   type TmdbGatewayConfig,
   type TmdbMediaFetchResult,
 } from "./tmdb.ts";
-import {
-  placeLaterSeasonCatalogEntryOnOwnTmdbSeriesInTx,
-  REVIEW_ALERT_TYPES,
-} from "./tmdb-sync.ts";
+import { placeLaterSeasonCatalogEntryOnOwnTmdbSeriesInTx } from "./tmdb-sync.ts";
 import {
   dropAssociationSeasonInTx,
   moveAssociationSegmentsInTx,
@@ -103,12 +110,20 @@ export const CATALOG_SEASON_RECHECK_JOB_TYPE = "catalog_season_recheck";
  *   are dated a year off the entry's at its count (#433).
  * - 4: on media holding its series' TMDB ID, a Douban entry's premiere date first (ADR 0009), and
  *   Douban-baseline media of one entry that took its series' TMDB ID as candidates too.
- * - 5: an entry's own flagged `season 1` segment left beside the later season an approval put the
+ * - 5: a later part of the season its title names (「第四季 Part.2」), left on another season, moved
+ *   to its episodes of that season (`placeNamedSeasonPart`, #548); a season its title names, of its
+ *   year at exactly its count, over a premiere on another season, at the same count beside that
+ *   season's own entry (`exactNamedSeason`, #551); the
+ *   season its title names that TMDB lists undated at its count, other undated ones before it
+ *   included, on TMDB-baseline media (`named_season_undated_count`, #551); and a rename that TMDB's
+ *   numbered season names show (`renamedSeasonNumber`, #554). A move makes due the demands of media
+ *   whose merge it may unblock (`requeueBlockedOrphansInTx`).
+ * - 6: an entry's own flagged `season 1` segment left beside the later season an approval put the
  *   same episodes on is dropped (#550). So does an entry on Douban-baseline media move off S1 to the
  *   season its title and premiere name at a near count, or, unreleased, to the season its title
  *   names right after TMDB's last (#550).
  */
-export const CATALOG_SEASON_RULES_VERSION = 5;
+export const CATALOG_SEASON_RULES_VERSION = 6;
 
 /** Entries queued per sweep. */
 export const CATALOG_SEASON_RECHECK_BATCH_SIZE = 25;
@@ -256,6 +271,7 @@ export async function enqueueCatalogSeasonRechecks(
 export interface RecordedCatalogEntry {
   namespace: EntryNamespace;
   title: string | null;
+  originalTitle?: string | null;
   season: SeasonSnapshot;
 }
 
@@ -276,7 +292,10 @@ export interface RecordedEntryMediaTmdb {
  *   TMDB S9's 25), as `placeOwnCatalogEntryOnTmdbSeries` decides; with its episode count still
  *   unknown (0), on media holding its series' TMDB ID, that season of its air year (#435). Nothing
  *   else is tried: a named
- *   season that doesn't fit means another show or other numbering, not a different season.
+ *   season that doesn't fit means another show or other numbering, not a different season. On
+ *   TMDB-baseline media holding its series' TMDB ID (`confirmedSeries`), that season may be one
+ *   TMDB lists undated, at exactly its count (`named_season_undated_count`, #436): 「持械入宋：
+ *   第十季」 (100 集) left tv:336651's S1 for S10 (#551).
  * - An entry naming no season (「大江大河2」) whose segments are in another baseline, which say
  *   nothing in the media's numbering, goes on the media's only regular season of its air year with
  *   its episode count, or that count in parts (`placeCatalogEntrySeason`).
@@ -294,6 +313,8 @@ export function placeRecordedCatalogEntry(
     baseline: BaselineSource;
     seasons: readonly SeasonSnapshot[];
     tmdb?: RecordedEntryMediaTmdb | null;
+    /** Whether the media holds its series' TMDB ID, confirmed, whatever the entry's baseline. */
+    confirmedSeries?: boolean;
   },
   current: { season: number; baseline: BaselineSource },
 ): CatalogEntrySeasonPlacement | null {
@@ -306,6 +327,14 @@ export function placeRecordedCatalogEntry(
     // An entry of unknown count (0) places by its title's season only on the TMDB series the
     // media holds, confirmed (#435).
     placement = placeOwnCatalogEntryOnTmdbSeries(side, media.seasons, null, media.tmdb != null);
+    // The season it names may be one TMDB doesn't date yet (#551).
+    if (!placement && media.baseline === "tmdb" && media.confirmedSeries) {
+      const undated = placeCatalogEntrySeason(
+        { ...side, originalTitle: entry.originalTitle },
+        { baseline: media.baseline, seasons: media.seasons, confirmedSeries: true },
+      );
+      if (undated?.rule === "named_season_undated_count") placement = undated;
+    }
   } else if (!sameBaseline) {
     placement = placeCatalogEntrySeason(side, { baseline: media.baseline, seasons: media.seasons });
     if (placement?.rule !== "same_year_and_count" && placement?.rule !== "split_episodes")
@@ -351,40 +380,6 @@ export function staleOwnSeasonSegment(
   const reach = (s: RecordedSegment) =>
     s.episodeEnd === null ? Infinity : s.episodeEnd - s.episodeStart + 1;
   return reach(later) >= reach(own) ? { season: later.season } : null;
-}
-
-/**
- * Makes due the backed-off catalog demands of media whose merge into `mediaId` an open or closed
- * conflict alert records as blocked by its catalog entries: with a stale segment gone, exploration
- * may merge them (#550). The merge-rules requeue moves each demand once per version and may have
- * explored them before this job got here.
- */
-async function requeueBlockedOrphansInTx(
-  trx: Transaction<Database>,
-  input: { mediaId: string; namespace: EntryNamespace; now: Date },
-): Promise<number> {
-  const moved = await trx
-    .updateTable("demands")
-    .set({ next_eligible_at: input.now, updated_at: input.now })
-    .where("namespace_group", "=", "catalog")
-    .where("status", "=", "not_found")
-    .where("next_eligible_at", ">", input.now)
-    .where("media_id", "in", (eb) =>
-      eb
-        .selectFrom("review_alerts as r")
-        .innerJoin("media as m", "m.id", "r.media_id")
-        .select("m.id")
-        .where("r.alert_type", "=", REVIEW_ALERT_TYPES.AGENT_EXTERNAL_ID_CONFLICT)
-        .where("m.merged_into_media_id", "is", null)
-        .where(
-          sql<boolean>`coalesce(r.details ->> 'otherMediaId', r.details ->> 'conflictingMediaId') = ${input.mediaId}
-          and coalesce(r.details ->> 'lastAutoMergeBlockedReason', r.details ->> 'autoMergeBlockedReason')
-            = ${`conflicting_catalog_association:${input.namespace}`}`,
-        ),
-    )
-    .returning("id")
-    .execute();
-  return moved.length;
 }
 
 type MovePlan =
@@ -569,6 +564,7 @@ export function createCatalogSeasonRecheckJobHandler(
     const entry: RecordedCatalogEntry = {
       namespace,
       title: snapshot.title,
+      originalTitle: snapshot.originalTitle,
       season: entrySeason,
     };
     const mediaSeasons = parseMediaSeasonsJson(row.seasons);
@@ -609,7 +605,7 @@ export function createCatalogSeasonRecheckJobHandler(
           });
           const requeuedDemands = await requeueBlockedOrphansInTx(trx, {
             mediaId: row.media_id,
-            namespace,
+            reasons: [`conflicting_catalog_association:${namespace}`],
             now: ctx.now,
           });
           return { ...result, requeuedDemands };
@@ -659,6 +655,16 @@ export function createCatalogSeasonRecheckJobHandler(
       tmdbId && current.baseline === mediaBaseline ? { names: null } : null;
     let series: TmdbMediaFetchResult | null = null;
     let premiere: CatalogEntryPremiere | null = null;
+    let seriesEpisodes: SeriesEpisodeAirDates | null = null;
+    // A later part of a season (「第四季 Part.2」) on another one goes by its premiere and TMDB's
+    // episodes, whatever the media's baseline (#548). On the season it names, it stays.
+    const part =
+      ownEntry || stale
+        ? null
+        : entryNamedSeasonPart({ title: entry.title, originalTitle: snapshot.originalTitle });
+    if (part && current.baseline === mediaBaseline && current.season === part.season)
+      return done({ outcome: "kept", reason: "part_on_named_season" });
+    if (part && !tmdbId) return done({ outcome: "kept", reason: "part_series_unconfirmed" });
     const wantsNames = tmdb !== null && titleSeasonNumber(entry.title) === null;
     // Still on the S1 it calls itself, though its title names a later season (#550): the premiere
     // decides when that season's count is off by a few, TMDB's list when the entry has none yet.
@@ -668,21 +674,25 @@ export function createCatalogSeasonRecheckJobHandler(
       title: entry.title,
       originalTitle: snapshot.originalTitle,
     };
+    const recordedMedia = {
+      baseline: mediaBaseline,
+      seasons: mediaSeasons,
+      tmdb,
+      confirmedSeries: tmdbId !== null,
+    };
     const namedLater =
+      !part &&
       !stale &&
       !ownEntry &&
       mediaBaseline === namespace &&
       current.baseline === mediaBaseline &&
       current.season === 1 &&
       (titleSeasonNumber(entry.title) ?? titleSeasonNumber(snapshot.originalTitle) ?? 1) > 1 &&
-      placeRecordedCatalogEntry(
-        entry,
-        { baseline: mediaBaseline, seasons: mediaSeasons, tmdb },
-        current,
-      ) === null;
+      placeRecordedCatalogEntry(entry, recordedMedia, current) === null;
     const premiereApplies =
-      premiereDates.length > 0 &&
-      (ownEntry || mediaBaseline === "tmdb" || (namedLater && entrySeason.episodeCount > 0));
+      part !== null ||
+      (premiereDates.length > 0 &&
+        (ownEntry || mediaBaseline === "tmdb" || (namedLater && entrySeason.episodeCount > 0)));
     if (tmdbId && (wantsNames || premiereApplies || ownEntry || namedLater)) {
       try {
         const gateway = options.tmdbGateway ?? createTmdbGateway(ctx.outbound, options.tmdbConfig);
@@ -704,11 +714,16 @@ export function createCatalogSeasonRecheckJobHandler(
                 fetched.snapshot.seasons.map((s) => s.season),
               )
             : null;
+          seriesEpisodes = episodes;
           if (episodes)
             premiere = await findCatalogEntryPremiere(
-              { doubanId: row.native_id, dates: premiereDates },
-              { tvId, episodes },
-              { tmdb: gateway, outbound: ctx.outbound },
+              {
+                doubanId: row.native_id,
+                dates: premiereDates,
+                titles: [entry.title, snapshot.originalTitle],
+              },
+              { tvId, episodes, seasons: fetched.snapshot.seasons },
+              { tmdb: gateway, outbound: ctx.outbound, db: ctx.db },
             );
         }
       } catch (error) {
@@ -803,9 +818,57 @@ export function createCatalogSeasonRecheckJobHandler(
       });
     }
 
+    // Read again in the move's transaction: the entries beside it are not in the check key.
+    const placePart = async (trx: Transaction<Database>) => {
+      const media = await loadMediaMergeCandidateSnapshotInTx(trx, row.media_id);
+      const dated = part ? seriesEpisodes?.get(part.season) : undefined;
+      return media
+        ? placeNamedSeasonPart(
+            {
+              baseline: namespace,
+              seasons: [entrySeason],
+              title: entry.title,
+              originalTitle: snapshot.originalTitle,
+              // The entry is already on the media that holds the series' ID.
+              matchedSeriesId: true,
+            },
+            { ...media, associations: media.associations.filter((a) => a.id !== row.id) },
+            series?.snapshot.seasons ?? null,
+            premiere,
+            part && dated ? { season: part.season, episodes: dated } : null,
+          )
+        : null;
+    };
+    let partRange: (SegmentEpisodeRangeInput & { season: number }) | null = null;
+    if (part) {
+      const found = await ctx.db.transaction().execute(placePart);
+      const only = segments.length === 1 ? segments[0]! : null;
+      const whole =
+        only?.target_episode_start === 1 &&
+        (only.episode_end === null ||
+          only.episode_end - only.episode_start + 1 === entrySeason.episodeCount);
+      // What it waits on (the entries beside it, their titles, TMDB's episodes) isn't in the check
+      // key: fail it, so the sweep checks it again in a week.
+      if (!found?.ok || !whole)
+        return {
+          status: "failed",
+          errorMessage:
+            "catalog_season_recheck_part_unplaced: " +
+            (found && !found.ok
+              ? `${found.reason} ${JSON.stringify(found.details)}`
+              : "part_entry_partly_mapped"),
+        };
+      partRange = {
+        season: found.season,
+        episodeStart: found.firstEpisode,
+        episodeEnd: found.firstEpisode + entrySeason.episodeCount - 1,
+        targetEpisodeStart: 1,
+      };
+    }
+
     // On TMDB's own seasons, the entry's premiere decides first, a refusal included (ADR 0009).
     const byPremiere =
-      premiere && mediaBaseline === "tmdb"
+      premiere && !partRange && mediaBaseline === "tmdb"
         ? placeCatalogEntryByPremiere(side, mediaSeasons, premiere, seriesNames)
         : null;
     if (byPremiere && "refused" in byPremiere) return refusedPremiere(byPremiere.refused);
@@ -815,14 +878,18 @@ export function createCatalogSeasonRecheckJobHandler(
       current.baseline === mediaBaseline &&
       byPremiere.placement.season === current.season
     )
-      return done({ outcome: "kept", reason: "premiere_on_current_season", ...evidence });
-    let placement =
-      byPremiere?.placement ??
-      placeRecordedCatalogEntry(
-        entry,
-        { baseline: mediaBaseline, seasons: mediaSeasons, tmdb },
-        current,
-      );
+      return done({
+        outcome: "kept",
+        // Without its premiere, the season its title names over it (#551).
+        reason: byPremiere.placement.premiere
+          ? "premiere_on_current_season"
+          : "named_season_is_current",
+        ...evidence,
+      });
+    let placement: CatalogEntrySeasonPlacement | null = partRange
+      ? { season: partRange.season, rule: "requested", episodeOffset: partRange.episodeStart - 1 }
+      : (byPremiere?.placement ??
+        placeRecordedCatalogEntry(entry, { ...recordedMedia, tmdb }, current));
     // Which of the season's episodes the entry has, or whether it has any, stays unknown (#550).
     let unverified = placement?.rule === "one_episode_fewer";
     let unlistedSeason: number | null = null;
@@ -856,27 +923,44 @@ export function createCatalogSeasonRecheckJobHandler(
       episodeCount: 0,
       airYear: null,
     };
-    const plan = planCatalogSeasonMove(
-      segments.map((s) => ({
-        episodeStart: s.episode_start,
-        episodeEnd: s.episode_end,
-        targetEpisodeStart: s.target_episode_start,
-      })),
-      placement,
-      entrySeason.episodeCount,
-      target.episodeCount,
-    );
-    const placed = { season: placement.season, rule: placement.rule };
+    const plan: MovePlan = partRange
+      ? {
+          ok: true,
+          episodeRange: {
+            episodeStart: partRange.episodeStart,
+            episodeEnd: partRange.episodeEnd,
+            targetEpisodeStart: 1,
+          },
+        }
+      : planCatalogSeasonMove(
+          segments.map((s) => ({
+            episodeStart: s.episode_start,
+            episodeEnd: s.episode_end,
+            targetEpisodeStart: s.target_episode_start,
+          })),
+          placement,
+          entrySeason.episodeCount,
+          target.episodeCount,
+        );
+    const placed = {
+      season: placement.season,
+      rule: partRange ? "named_season_part" : placement.rule,
+    };
     if (!plan.ok) return done({ outcome: "kept", reason: plan.reason, placed, ...evidence });
 
     const reason =
-      `${CATALOG_SEASON_RECHECK_REASON}: ${placement.rule}: ` +
+      `${CATALOG_SEASON_RECHECK_REASON}: ${placed.rule}: ` +
       (placement.premiere
         ? `premiered ${placement.premiere.date}, TMDB S${placement.season} E1 aired ` +
           `${placement.premiere.airDate}: `
         : "") +
+      (partRange && premiere
+        ? `premiered ${premiere.premiereDate}, TMDB S${premiere.season} E${premiere.firstEpisode} ` +
+          `aired ${premiere.airDate}: `
+        : "") +
       `「${entry.title ?? key}」 (${entrySeason.airYear ?? "?"}, ${entrySeason.episodeCount} episodes) ` +
-      `is season ${placement.season} of the media's ${mediaBaseline} seasons ` +
+      `is ${partRange ? `E${partRange.episodeStart}–${partRange.episodeEnd} of ` : ""}` +
+      `season ${placement.season} of the media's ${mediaBaseline} seasons ` +
       (unlistedSeason === null
         ? `(${target.airYear ?? "?"}, ${target.episodeCount} episodes), `
         : "(not on TMDB yet), ") +
@@ -896,18 +980,35 @@ export function createCatalogSeasonRecheckJobHandler(
           // One episode fewer on the season (#386): which of the entry's episodes it lacks is
           // unknown, so no moved segment is verified, as exploration's placement flags them.
           keepNeedsReview: unverified,
-          expectedMedia,
+          expectedMedia: {
+            ...expectedMedia,
+            async verifyPlacement(tx) {
+              if (!(await expectedMedia.verifyPlacement(tx))) return false;
+              // Placed over its premiere by the entry on the premiere's season (#551): still there.
+              if (byPremiere && !placement.premiere && premiere?.seasonHolder) {
+                const media = await loadMediaMergeCandidateSnapshotInTx(tx, row.media_id);
+                const holder =
+                  media &&
+                  seasonHolderOf(media, namespace, premiere.season, series!.snapshot.seasons);
+                if (holder?.nativeId !== premiere.seasonHolder.doubanId) return false;
+              }
+              if (!partRange) return true;
+              const again = await placePart(tx);
+              return again?.ok === true && again.firstEpisode === partRange.episodeStart;
+            },
+          },
           now: ctx.now,
         });
-        // The real first season may merge in now, as after a dropped stale segment (#550).
-        const requeuedDemands =
-          current.season === 1 && current.baseline === mediaBaseline
-            ? await requeueBlockedOrphansInTx(trx, {
-                mediaId: row.media_id,
-                namespace,
-                now: ctx.now,
-              })
-            : 0;
+        // The season it left is free, so the real first season may merge in now (#550), and the one
+        // it took may say which season a neighbour is (#551).
+        const requeuedDemands = await requeueBlockedOrphansInTx(trx, {
+          mediaId: row.media_id,
+          reasons: [
+            `conflicting_catalog_association:${namespace}`,
+            "premiere_title_season_conflict",
+          ],
+          now: ctx.now,
+        });
         return { ...result, requeuedDemands };
       });
       return done({
