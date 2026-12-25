@@ -221,15 +221,32 @@ export function medianDurationSeconds(
   return known.length % 2 === 1 ? known[mid]! : (known[mid - 1]! + known[mid]!) / 2;
 }
 
-/** Median runtime in seconds of catalog episodes that list one (TMDB `runtime`, minutes). */
+/** Below this share of the episodes listing a runtime, runtimes that disagree are not evidence. */
+const SPARSE_RUNTIME_SHARE = 0.5;
+/** Runtimes disagree when the longest is at least this many times the shortest. */
+const RUNTIME_SPREAD_RATIO = 2;
+
+/**
+ * Median runtime in seconds of catalog episodes that list one (TMDB `runtime`, minutes); null when
+ * too few do to trust. TMDB lists 4 runtimes for 超级飞侠 S2's 52 episodes, 60, 30, 30 and 60 minutes
+ * for a 13-minute cartoon (#568): a few entries that also contradict each other say nothing about
+ * the season. The share is taken of the episodes up to the last with a runtime, so a season still
+ * airing, whose later episodes have none yet, is judged on those already out.
+ */
 export function catalogRuntimeSeconds(
   episodes: ReadonlyArray<{ runtimeMinutes?: number | null }>,
 ): number | null {
-  return medianDurationSeconds(
-    episodes.map((ep) => ({
-      durationSeconds: typeof ep.runtimeMinutes === "number" ? ep.runtimeMinutes * 60 : null,
-    })),
-  );
+  const listed = (ep: { runtimeMinutes?: number | null }) =>
+    typeof ep.runtimeMinutes === "number" && ep.runtimeMinutes > 0;
+  const known = episodes.filter(listed).map((ep) => ep.runtimeMinutes!);
+  const through = episodes.findLastIndex(listed) + 1;
+  if (
+    known.length < through * SPARSE_RUNTIME_SHARE &&
+    Math.max(...known) >= Math.min(...known) * RUNTIME_SPREAD_RATIO
+  ) {
+    return null;
+  }
+  return medianDurationSeconds(known.map((minutes) => ({ durationSeconds: minutes * 60 })));
 }
 
 /**

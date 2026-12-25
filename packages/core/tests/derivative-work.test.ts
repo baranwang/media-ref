@@ -269,6 +269,48 @@ describe("derivativeWorkSignal (#241)", () => {
     ).toBe(21 * 60);
     expect(catalogRuntimeSeconds([{ runtimeMinutes: 20 }])).toBeNull();
   });
+
+  // #568: iQIYI 203487901 「超级飞侠 第2季」 (26 entries of 780s) on TMDB tv:71026 S2, whose 52 episodes
+  // list a runtime for E12, E14, E15 and E17 alone: 60, 30, 30 and 60 minutes.
+  const superWings = Array.from({ length: 52 }, (_, i) => ({
+    runtimeMinutes: ({ 12: 60, 14: 30, 15: 30, 17: 60 } as Record<number, number>)[i + 1] ?? null,
+  }));
+  const shorts = (title: string, count: number, seconds: number) => ({
+    title,
+    featureEpisodes: Array.from({ length: count }, (_, i) => ({
+      index: i + 1,
+      title: `第${i + 1}集`,
+      durationSeconds: seconds,
+    })),
+  });
+  const firstPositions = (count: number) => Array.from({ length: count }, (_, i) => i + 1);
+
+  test("a few catalog runtimes that contradict each other are no evidence (#568)", () => {
+    const runtime = catalogRuntimeSeconds(superWings);
+    expect(runtime).toBeNull();
+    expect(
+      derivativeWorkSignal(
+        ["超级飞侠"],
+        shorts("超级飞侠 第2季", 26, 780),
+        runtime,
+        firstPositions(26),
+      ),
+    ).toBeNull();
+  });
+
+  test.each([
+    ["every episode lists one", Array.from({ length: 40 }, (_, i) => 42 + (i % 7))],
+    ["few do, but they agree", [null, null, 45, null, null, null, 46, null, null, 44]],
+    ["most do, a double-length premiere among them", [90, 45, 45, null, 45, 45]],
+    // Still airing: a double-length premiere, three more out, the rest without a runtime yet.
+    ["only the aired ones do", [90, 45, 45, 45, ...Array<null>(36).fill(null)]],
+  ])("cuts stay refused when %s (#568)", (_, runtimes) => {
+    const runtime = catalogRuntimeSeconds(runtimes.map((runtimeMinutes) => ({ runtimeMinutes })));
+    expect(runtime).toBeGreaterThanOrEqual(45 * 60);
+    expect(
+      derivativeWorkSignal(["正剧"], shorts("正剧", 40, 420), runtime, firstPositions(4))?.code,
+    ).toBe("episode_duration_too_short");
+  });
 });
 
 // #327: iQIYI 6398576155021701 「一年一度喜剧大赛第1季」, the regular broadcast in 27 parts, approved
