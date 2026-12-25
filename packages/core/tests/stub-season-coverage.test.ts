@@ -248,6 +248,15 @@ describe("a lone catalog episode is no finale of a longer collection (#557)", ()
     );
   });
 
+  test("a part named without its installment completes only one lacking that part", () => {
+    for (const titles of [
+      [`第1期：${story}`, "下：再会"],
+      [`第1期上：${story}`, "第1期下：散场", "下：再会"],
+      [`第1期上：${story}`, "下：散场", "上：再会", "下：告别"],
+    ])
+      expect(check(titled(titles), named(story))).toBe(UNVERIFIED);
+  });
+
   test("a season still airing, or a placeholder after its one broadcast, is no exception", () => {
     const three = titled(["第1期：开场", "第2期：再会", "第3期：告别"]);
     expect(check(three, named("第1期", { checkedAt: "2019-09-30T00:00:00Z" }))).toBe(UNVERIFIED);
@@ -274,6 +283,7 @@ describe("a lone catalog episode is no finale of a longer collection (#557)", ()
       expect(check(titled(titles), named("第1期"))).toBeNull();
     expect(check(titled([story]), named(story))).toBeNull();
     expect(check(titled([`上：${story}`, `下：${story}`]), named(story))).toBeNull();
+    expect(check(titled([`第1期上：${story}`, `下：${story}`]), named(story))).toBeNull();
   });
 
   test("a mapping onto that one episode alone claims no more than it", () => {

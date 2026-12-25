@@ -2199,12 +2199,14 @@ function continuesStubSeason(
  * Whether the collection holds more broadcasts in scope than the one episode its catalog season
  * lists (#557). That episode is then the season's first broadcast, not its finale, so matching it
  * (「第1期」 on both sides) reaches no finale. Installments count by their number, so the parts of
- * one are one broadcast; so are entries naming only their part (上：… and 下：…), each part once.
+ * one are one broadcast; so are entries naming only their part (上：… and 下：…), each part once,
+ * which first complete an installment lacking that part (第1期上：… and 下：…).
  * Extras, trailers, clips and other versions' cuts count for nothing.
  */
 function runsPastLoneEpisode(info: CollectionInfo, scope: CoverageScope): boolean {
-  const broadcasts = new Set<string>();
-  const partsSeen = new Map<string, number>();
+  let unlabelled = 0;
+  const installments = new Map<number, Set<string>>();
+  const loneParts = new Map<string, number>();
   for (const entry of info.featureEpisodes) {
     if (
       entry.index < scope.targetStart ||
@@ -2216,15 +2218,19 @@ function runsPastLoneEpisode(info: CollectionInfo, scope: CoverageScope): boolea
       continue;
     const installment = episodeInstallment(entry);
     const part = entryPartMarker(entry);
-    if (installment) broadcasts.add(`installment ${installment.number}`);
-    else if (part === "") broadcasts.add(`entry ${entry.index}`);
-    else {
-      const seen = (partsSeen.get(part) ?? 0) + 1;
-      partsSeen.set(part, seen);
-      broadcasts.add(`parts ${seen}`);
-    }
+    if (installment)
+      installments.set(
+        installment.number,
+        (installments.get(installment.number) ?? new Set()).add(part),
+      );
+    else if (part === "") unlabelled++;
+    else loneParts.set(part, (loneParts.get(part) ?? 0) + 1);
   }
-  return broadcasts.size > 1;
+  const beyondInstallments = [...loneParts].map(
+    ([part, count]) =>
+      count - [...installments.values()].filter((own) => !own.has("") && !own.has(part)).length,
+  );
+  return unlabelled + installments.size + Math.max(0, ...beyondInstallments) > 1;
 }
 
 /** Whether the collection's broadcast installments in scope are exactly 第1期..第`count`期. */
