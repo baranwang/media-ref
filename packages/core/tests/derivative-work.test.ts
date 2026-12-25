@@ -261,13 +261,74 @@ describe("derivativeWorkSignal (#241)", () => {
   test("catalogRuntimeSeconds takes the median of listed TMDB runtimes", () => {
     expect(
       catalogRuntimeSeconds([
-        { runtimeMinutes: 20 },
-        { runtimeMinutes: null },
-        { runtimeMinutes: 22 },
-        { runtimeMinutes: 21 },
+        [
+          { episode: 1, runtimeMinutes: 20 },
+          { episode: 2, runtimeMinutes: null },
+          { episode: 3, runtimeMinutes: 22 },
+          { episode: 4, runtimeMinutes: 21 },
+        ],
       ]),
     ).toBe(21 * 60);
-    expect(catalogRuntimeSeconds([{ runtimeMinutes: 20 }])).toBeNull();
+    expect(catalogRuntimeSeconds([[{ episode: 1, runtimeMinutes: 20 }]])).toBeNull();
+  });
+
+  // #568: iQIYI 203487901 「超级飞侠 第2季」 (26 entries of 780s) on TMDB tv:71026 S2, whose 52 episodes
+  // list a runtime for E12, E14, E15 and E17 alone: 60, 30, 30 and 60 minutes.
+  const superWings = Array.from({ length: 52 }, (_, i) => ({
+    episode: i + 1,
+    runtimeMinutes: ({ 12: 60, 14: 30, 15: 30, 17: 60 } as Record<number, number>)[i + 1] ?? null,
+  }));
+  const shorts = (title: string, count: number, seconds: number) => ({
+    title,
+    featureEpisodes: Array.from({ length: count }, (_, i) => ({
+      index: i + 1,
+      title: `第${i + 1}集`,
+      durationSeconds: seconds,
+    })),
+  });
+  const firstPositions = (count: number) => Array.from({ length: count }, (_, i) => i + 1);
+
+  test("a few catalog runtimes that contradict each other are no evidence (#568)", () => {
+    const runtime = catalogRuntimeSeconds([superWings]);
+    expect(runtime).toBeNull();
+    expect(
+      derivativeWorkSignal(
+        ["超级飞侠"],
+        shorts("超级飞侠 第2季", 26, 780),
+        runtime,
+        firstPositions(26),
+      ),
+    ).toBeNull();
+  });
+
+  test("each season's runtimes are judged on their own (#568)", () => {
+    // Two seasons still airing: the first one's episodes to come don't thin out the second's.
+    const airing = Array.from({ length: 24 }, (_, i) => ({
+      episode: i + 1,
+      runtimeMinutes: [90, 45, 45][i] ?? null,
+    }));
+    expect(catalogRuntimeSeconds([airing])).toBe(45 * 60);
+    expect(catalogRuntimeSeconds([airing, airing])).toBe(45 * 60);
+    // The review may fetch a season's later episodes first.
+    expect(catalogRuntimeSeconds([[...airing.slice(10), ...airing.slice(0, 10)]])).toBe(45 * 60);
+    // A season with none usable leaves the other's standing.
+    expect(catalogRuntimeSeconds([superWings, airing])).toBe(45 * 60);
+  });
+
+  test.each([
+    ["every episode lists one", Array.from({ length: 40 }, (_, i) => 42 + (i % 7))],
+    ["few do, but they agree", [null, null, 45, null, null, null, 46, null, null, 44]],
+    ["most do, a double-length premiere among them", [90, 45, 45, null, 45, 45]],
+    // Still airing: a double-length premiere, three more out, the rest without a runtime yet.
+    ["only the aired ones do", [90, 45, 45, 45, ...Array<null>(36).fill(null)]],
+  ])("cuts stay refused when %s (#568)", (_, runtimes) => {
+    const runtime = catalogRuntimeSeconds([
+      runtimes.map((runtimeMinutes, i) => ({ episode: i + 1, runtimeMinutes })),
+    ]);
+    expect(runtime).toBeGreaterThanOrEqual(45 * 60);
+    expect(
+      derivativeWorkSignal(["正剧"], shorts("正剧", 40, 420), runtime, firstPositions(4))?.code,
+    ).toBe("episode_duration_too_short");
   });
 });
 
