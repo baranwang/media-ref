@@ -2195,6 +2195,44 @@ function continuesStubSeason(
   );
 }
 
+/**
+ * Whether the collection holds more broadcasts in scope than the one episode its catalog season
+ * lists (#557). That episode is then the season's first broadcast, not its finale, so matching it
+ * (「第1期」 on both sides) reaches no finale. Installments count by their number, so the parts of
+ * one are one broadcast; so are entries naming only their part (上：… and 下：…), each part once,
+ * which first complete an installment lacking that part (第1期上：… and 下：…).
+ * Extras, trailers, clips and other versions' cuts count for nothing.
+ */
+function runsPastLoneEpisode(info: CollectionInfo, scope: CoverageScope): boolean {
+  let unlabelled = 0;
+  const installments = new Map<number, Set<string>>();
+  const loneParts = new Map<string, number>();
+  for (const entry of info.featureEpisodes) {
+    if (
+      entry.index < scope.targetStart ||
+      entry.index > scope.targetEnd ||
+      isVarietyExtraEpisode(entry) ||
+      otherVersionCut(entry, info.title) ||
+      [entry.title, entry.longTitle].some((label) => label && TRAILER_OR_CLIP_PATTERN.test(label))
+    )
+      continue;
+    const installment = episodeInstallment(entry);
+    const part = entryPartMarker(entry);
+    if (installment)
+      installments.set(
+        installment.number,
+        (installments.get(installment.number) ?? new Set()).add(part),
+      );
+    else if (part === "") unlabelled++;
+    else loneParts.set(part, (loneParts.get(part) ?? 0) + 1);
+  }
+  const beyondInstallments = [...loneParts].map(
+    ([part, count]) =>
+      count - [...installments.values()].filter((own) => !own.has("") && !own.has(part)).length,
+  );
+  return unlabelled + installments.size + Math.max(0, ...beyondInstallments) > 1;
+}
+
 /** Whether the collection's broadcast installments in scope are exactly 第1期..第`count`期. */
 function installmentsRunTo(info: CollectionInfo, scope: CoverageScope, count: number): boolean {
   const numbers = new Set(
@@ -2290,7 +2328,13 @@ export function seasonCoverageConflict(
         installmentsReachFinale(info, scope, airYear, (dates) =>
           partsSettled(dates, catalog, latestRegularAirDate(episodes, scope.season)),
         );
-      if (!sameSeason || (!byList && !byInstallments))
+      // One listed episode closes the season only where the collection holds that broadcast alone.
+      const pastLoneEpisode =
+        scope.openEnded &&
+        scope.season > 0 &&
+        scope.count === 1 &&
+        runsPastLoneEpisode(info, scope);
+      if (!sameSeason || pastLoneEpisode || (!byList && !byInstallments))
         return {
           code: "season_finale_unverified",
           message: `${info.canonicalId} has no verified coverage through season ${scope.season}'s final broadcast. Submit only the verified episode range.`,
