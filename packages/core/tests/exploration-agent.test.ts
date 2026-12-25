@@ -3946,6 +3946,80 @@ describe("season coverage by air dates alone (#461)", () => {
   });
 });
 
+// #569: TMDB gives every episode of 奔跑吧 (tmdb:tv:98031) S7 its 90-minute slot; Youku
+// aa39c1f5feb14478bfd2 lists the same 12 broadcasts under editorial titles, the premiere running 122
+// minutes, among 会员版 and 特别版 cuts (3bcbfb88, counted on Douban). Titles, dates and lengths are
+// TMDB's zh-CN list and the collection's.
+describe("season coverage by air dates against a slot runtime (#569)", () => {
+  const names = [
+    "城市垃圾",
+    "父与子的较量",
+    "夜之精灵",
+    "中国功夫",
+    "南国谜案",
+    "欢乐运动会",
+  ].concat(["职场特辑", "首播特辑", "石油保卫战", "600人的声音对决", "猫鼠大战", "老友记"]);
+  const season = (runtime: (episode: number) => number = () => 90): SeasonEpisode[] =>
+    names.map((title, i) => ({
+      episode: i + 1,
+      title,
+      airDate: new Date(Date.parse("2019-04-26") + i * 7 * 86_400_000).toISOString().slice(0, 10),
+      runtimeMinutes: runtime(i + 1),
+    }));
+  const youku = "youku:aa39c1f5feb14478bfd2";
+  const premiere = "2019-04-26";
+  const finale = "2019-07-12";
+  const coverage = (
+    info: CollectionInfo,
+    baseline: "tmdb" | "douban" = "douban",
+    episodes = season(),
+  ) => wholeSeasonCoverage("98031", "奔跑吧", 7, 2019, episodes, info, baseline);
+  /** The collection with the broadcast of `date` running `seconds`, or left out when null. */
+  const withLength = (date: string, seconds: number | null) =>
+    finaleCollection(youku, {
+      map: (row) => (row[2] !== date ? row : seconds === null ? null : [row[0]!, seconds, date]),
+    });
+
+  test.each(["douban", "tmdb"] as const)(
+    "Youku's 奔跑吧 第三季 reaches 老友记 (%s)",
+    (baseline) => {
+      const info = finaleCollection(youku);
+      expect(info.featureEpisodes).toHaveLength(25);
+      expect(info.featureEpisodes[0]).toMatchObject({ durationSeconds: 7301, airDate: premiere });
+      expect(season().at(-1)!.airDate).toBe(finale);
+      expect(coverage(info, baseline)).toBeNull();
+    },
+  );
+
+  test("a broadcast missing, cut short or half as long again does not", () => {
+    for (const seconds of [null, 3885, 8200])
+      expect(coverage(withLength(premiere, seconds))).toBe("season_finale_unverified");
+  });
+
+  test("the finale keeps the narrow window", () => {
+    for (const seconds of [null, 3885, 7301])
+      expect(coverage(withLength(finale, seconds))).toBe("season_finale_unverified");
+  });
+
+  test("runtimes listed per episode keep the narrow window", () => {
+    const measured = season((episode) => (episode === 5 ? 91 : 90));
+    expect(coverage(finaleCollection(youku), "douban", measured)).toBe("season_finale_unverified");
+  });
+
+  test("the first half of the season, or another year's, does not", () => {
+    const half = finaleCollection(youku, { map: (row) => (row[2]! < "2019-06-08" ? row : null) });
+    expect(coverage(half)).toBe("season_finale_unverified");
+    const nextYear = finaleCollection(youku, {
+      map: ([label, seconds, date]) => [
+        label!,
+        seconds!,
+        new Date(Date.parse(String(date)) + 364 * 86_400_000).toISOString().slice(0, 10),
+      ],
+    });
+    expect(coverage(nextYear)).toBe("season_finale_unverified");
+  });
+});
+
 // #469: TMDB lists 密室大逃脱大神版 (tmdb:tv:109096) S8's 上 and 下 of each installment on one date,
 // S5's 「真正的朋友（中）」「（下）」 on one date, and S6 closes on 「收官晚宴」; Mango TV's 「大神版」
 // collections list each installment as that day's 「大神版第N期：…」 or 「大神版：…」 entries among
