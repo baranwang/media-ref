@@ -226,20 +226,22 @@ const SPARSE_RUNTIME_SHARE = 0.5;
 /** Runtimes disagree when the longest is at least this many times the shortest. */
 const RUNTIME_SPREAD_RATIO = 2;
 
-type RuntimeListing = { runtimeMinutes?: number | null };
+type RuntimeListing = { episode: number; runtimeMinutes?: number | null };
 
 /**
  * The runtimes a catalog season lists, in minutes; none when too few episodes list one to trust.
  * TMDB lists 4 for 超级飞侠 S2's 52 episodes, 60, 30, 30 and 60 minutes for a 13-minute cartoon
  * (#568): a few entries that also contradict each other say nothing about the season. The share is
- * taken of the episodes up to the last with a runtime, so a season still airing, whose later
+ * taken of the episodes numbered up to the last with a runtime, so a season still airing, whose later
  * episodes have none yet, is judged on those already out.
  */
 function usableRuntimes(season: readonly RuntimeListing[]): number[] {
   const listed = (ep: RuntimeListing) =>
     typeof ep.runtimeMinutes === "number" && ep.runtimeMinutes > 0;
-  const known = season.filter(listed).map((ep) => ep.runtimeMinutes!);
-  const through = season.findLastIndex(listed) + 1;
+  const withRuntime = season.filter(listed);
+  const known = withRuntime.map((ep) => ep.runtimeMinutes!);
+  const last = Math.max(...withRuntime.map((ep) => ep.episode));
+  const through = season.filter((ep) => ep.episode <= last).length;
   const contradicting =
     known.length < through * SPARSE_RUNTIME_SHARE &&
     Math.max(...known) >= Math.min(...known) * RUNTIME_SPREAD_RATIO;
@@ -248,7 +250,7 @@ function usableRuntimes(season: readonly RuntimeListing[]): number[] {
 
 /**
  * Median runtime in seconds of the episodes that list one (TMDB `runtime`, minutes) in the given
- * catalog seasons, each a list of its episodes in order and judged on its own (`usableRuntimes`).
+ * catalog seasons, each a list of its episodes in any order and judged on its own (`usableRuntimes`).
  */
 export function catalogRuntimeSeconds(
   seasons: ReadonlyArray<readonly RuntimeListing[]>,
