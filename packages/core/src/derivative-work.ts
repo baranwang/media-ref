@@ -226,27 +226,36 @@ const SPARSE_RUNTIME_SHARE = 0.5;
 /** Runtimes disagree when the longest is at least this many times the shortest. */
 const RUNTIME_SPREAD_RATIO = 2;
 
+type RuntimeListing = { runtimeMinutes?: number | null };
+
 /**
- * Median runtime in seconds of catalog episodes that list one (TMDB `runtime`, minutes); null when
- * too few do to trust. TMDB lists 4 runtimes for 超级飞侠 S2's 52 episodes, 60, 30, 30 and 60 minutes
- * for a 13-minute cartoon (#568): a few entries that also contradict each other say nothing about
- * the season. The share is taken of the episodes up to the last with a runtime, so a season still
- * airing, whose later episodes have none yet, is judged on those already out.
+ * The runtimes a catalog season lists, in minutes; none when too few episodes list one to trust.
+ * TMDB lists 4 for 超级飞侠 S2's 52 episodes, 60, 30, 30 and 60 minutes for a 13-minute cartoon
+ * (#568): a few entries that also contradict each other say nothing about the season. The share is
+ * taken of the episodes up to the last with a runtime, so a season still airing, whose later
+ * episodes have none yet, is judged on those already out.
+ */
+function usableRuntimes(season: readonly RuntimeListing[]): number[] {
+  const listed = (ep: RuntimeListing) =>
+    typeof ep.runtimeMinutes === "number" && ep.runtimeMinutes > 0;
+  const known = season.filter(listed).map((ep) => ep.runtimeMinutes!);
+  const through = season.findLastIndex(listed) + 1;
+  const contradicting =
+    known.length < through * SPARSE_RUNTIME_SHARE &&
+    Math.max(...known) >= Math.min(...known) * RUNTIME_SPREAD_RATIO;
+  return contradicting ? [] : known;
+}
+
+/**
+ * Median runtime in seconds of the episodes that list one (TMDB `runtime`, minutes) in the given
+ * catalog seasons, each a list of its episodes in order and judged on its own (`usableRuntimes`).
  */
 export function catalogRuntimeSeconds(
-  episodes: ReadonlyArray<{ runtimeMinutes?: number | null }>,
+  seasons: ReadonlyArray<readonly RuntimeListing[]>,
 ): number | null {
-  const listed = (ep: { runtimeMinutes?: number | null }) =>
-    typeof ep.runtimeMinutes === "number" && ep.runtimeMinutes > 0;
-  const known = episodes.filter(listed).map((ep) => ep.runtimeMinutes!);
-  const through = episodes.findLastIndex(listed) + 1;
-  if (
-    known.length < through * SPARSE_RUNTIME_SHARE &&
-    Math.max(...known) >= Math.min(...known) * RUNTIME_SPREAD_RATIO
-  ) {
-    return null;
-  }
-  return medianDurationSeconds(known.map((minutes) => ({ durationSeconds: minutes * 60 })));
+  return medianDurationSeconds(
+    seasons.flatMap(usableRuntimes).map((minutes) => ({ durationSeconds: minutes * 60 })),
+  );
 }
 
 /**

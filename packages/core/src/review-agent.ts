@@ -2388,7 +2388,7 @@ function derivativeWorkBlocker(
   const seasons = new Set(segments.map((s) => s.season));
   const episodes = Object.entries(fetched.seasonEpisodes)
     .filter(([season]) => seasons.has(Number(season)))
-    .flatMap(([, list]) => list);
+    .map(([, list]) => list);
   const seasonEpisodeCount = (season: number) => knownEpisodeCount(catalog?.seasons, season);
   const positions = mappedPositions(
     segments,

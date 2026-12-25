@@ -261,13 +261,15 @@ describe("derivativeWorkSignal (#241)", () => {
   test("catalogRuntimeSeconds takes the median of listed TMDB runtimes", () => {
     expect(
       catalogRuntimeSeconds([
-        { runtimeMinutes: 20 },
-        { runtimeMinutes: null },
-        { runtimeMinutes: 22 },
-        { runtimeMinutes: 21 },
+        [
+          { runtimeMinutes: 20 },
+          { runtimeMinutes: null },
+          { runtimeMinutes: 22 },
+          { runtimeMinutes: 21 },
+        ],
       ]),
     ).toBe(21 * 60);
-    expect(catalogRuntimeSeconds([{ runtimeMinutes: 20 }])).toBeNull();
+    expect(catalogRuntimeSeconds([[{ runtimeMinutes: 20 }]])).toBeNull();
   });
 
   // #568: iQIYI 203487901 「超级飞侠 第2季」 (26 entries of 780s) on TMDB tv:71026 S2, whose 52 episodes
@@ -286,7 +288,7 @@ describe("derivativeWorkSignal (#241)", () => {
   const firstPositions = (count: number) => Array.from({ length: count }, (_, i) => i + 1);
 
   test("a few catalog runtimes that contradict each other are no evidence (#568)", () => {
-    const runtime = catalogRuntimeSeconds(superWings);
+    const runtime = catalogRuntimeSeconds([superWings]);
     expect(runtime).toBeNull();
     expect(
       derivativeWorkSignal(
@@ -298,6 +300,17 @@ describe("derivativeWorkSignal (#241)", () => {
     ).toBeNull();
   });
 
+  test("each season's runtimes are judged on their own (#568)", () => {
+    // Two seasons still airing: the first one's episodes to come don't thin out the second's.
+    const airing = Array.from({ length: 24 }, (_, i) => ({
+      runtimeMinutes: [90, 45, 45][i] ?? null,
+    }));
+    expect(catalogRuntimeSeconds([airing])).toBe(45 * 60);
+    expect(catalogRuntimeSeconds([airing, airing])).toBe(45 * 60);
+    // A season with none usable leaves the other's standing.
+    expect(catalogRuntimeSeconds([superWings, airing])).toBe(45 * 60);
+  });
+
   test.each([
     ["every episode lists one", Array.from({ length: 40 }, (_, i) => 42 + (i % 7))],
     ["few do, but they agree", [null, null, 45, null, null, null, 46, null, null, 44]],
@@ -305,7 +318,7 @@ describe("derivativeWorkSignal (#241)", () => {
     // Still airing: a double-length premiere, three more out, the rest without a runtime yet.
     ["only the aired ones do", [90, 45, 45, 45, ...Array<null>(36).fill(null)]],
   ])("cuts stay refused when %s (#568)", (_, runtimes) => {
-    const runtime = catalogRuntimeSeconds(runtimes.map((runtimeMinutes) => ({ runtimeMinutes })));
+    const runtime = catalogRuntimeSeconds([runtimes.map((runtimeMinutes) => ({ runtimeMinutes }))]);
     expect(runtime).toBeGreaterThanOrEqual(45 * 60);
     expect(
       derivativeWorkSignal(["正剧"], shorts("正剧", 40, 420), runtime, firstPositions(4))?.code,
