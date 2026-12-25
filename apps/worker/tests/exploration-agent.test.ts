@@ -3289,6 +3289,7 @@ describe("Exploration agent: discover → judge → gate", () => {
       script: submitsOpen(cid),
     });
     const system = outbound.modelRequests[0]!.messages[0]!.content;
+    expect(system).toMatch(/lookups that do not depend on each other's results in the same turn/);
     expect(system).toMatch(
       /undatedListing or emptySeason[^\n]*featureEpisodeCount 0[^\n]*submit \{ season, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1 \}/,
     );

@@ -2141,6 +2141,9 @@ describe("catalog-group exploration", () => {
 
     expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
     expect(systemPrompt).toContain("integer multiple");
+    expect(systemPrompt).toMatch(
+      /lookups that do not depend on each other's results in the same turn/,
+    );
     expect(toolReplies[0]).toMatchObject({ ok: false, error: "SEASON_NOT_PLACEABLE" });
     expect(await externalIds(testDb, mediaId)).toEqual([
       { namespace: "tmdb", native_id: "tv:311842", source: "agent" },

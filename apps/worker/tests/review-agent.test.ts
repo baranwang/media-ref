@@ -3949,6 +3949,10 @@ describe("review agent: people comment, the agent verifies and replies (amendmen
     const system = ctx.outbound.modelRequests[0]!.messages.find((m) => m.role === "system")!;
     expect(system.content).toMatch(/comment/i);
     expect(system.content).toMatch(/verify/i);
+    // Lookups go out side by side, so a session does not spend a turn on each (#566).
+    expect(system.content).toMatch(
+      /lookups that do not depend on each other's results in the same turn/,
+    );
   });
 
   test("「这是第 8 季」 on a rejected request: the agent rejects with the correction, writes the lead and replies", async () => {

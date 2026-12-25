@@ -37,6 +37,7 @@ import { sql, type Transaction } from "kysely";
 import { createDefaultAdapterRegistry, type AdapterRegistry } from "./adapters/index.ts";
 import type { CollectionInfo } from "./adapters/types.ts";
 import {
+  PARALLEL_LOOKUPS_RULE,
   createSessionBudget,
   runToolSession,
   type SessionStop,
@@ -654,6 +655,7 @@ function buildSystemPrompt(
       ? "6. If you cannot confirm the mapping is wrong, keep it and say what you found."
       : "6. If you are unsure, or the submission looks wrong and you cannot correct it, reject and say what you found. A rejection is not final for the media: exploration looks again later.",
     "7. Steps and tokens are limited: fetch what you need, then conclude.",
+    `   ${PARALLEL_LOOKUPS_RULE}`,
     ...(hasComments
       ? [
           "8. comments are what people asked of this review, for example 通过, 驳回, or a different season. A comment may be right or wrong: verify it yourself before you follow it, by fetching the collection and the seasons first. Follow it only if what you fetched confirms it, and never only because someone asked.",
