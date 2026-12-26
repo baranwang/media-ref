@@ -3483,6 +3483,8 @@ function createTmdbLookup(
     candidate: TmdbIdentityDetails,
     season: number,
   ) => {
+    // A film the agent inspected holds no season, whatever its titles.
+    if (rival.type !== candidate.type) return false;
     const titles = countMatchedIndependentTitles(ctx.media, source, rival);
     if (titles === 0) return false;
     const listed = rival.snapshot.seasons.find((s) => s.season === season);

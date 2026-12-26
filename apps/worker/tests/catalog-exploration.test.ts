@@ -4233,6 +4233,8 @@ describe("catalog-group exploration", () => {
     parent?: boolean;
     /** The parent's title, when it isn't TMDB's name (「海豹六队 第一季」). */
     parentTitle?: string;
+    /** A film the agent inspects before it submits. */
+    inspectedMovie?: { id: number; title: string; originalTitle: string };
   }) {
     const toolReplies: unknown[] = [];
     const tmdbSeries = (s: NonNullable<typeof options.others>[number]) => ({
@@ -4299,11 +4301,30 @@ describe("catalog-group exploration", () => {
               })
             : json(request.url, { status_message: "not found" }, 404);
         }
+        const movie = options.inspectedMovie;
+        if (movie && url.pathname.endsWith(`/movie/${movie.id}`)) {
+          return json(request.url, {
+            id: movie.id,
+            title: movie.title,
+            original_title: movie.originalTitle,
+            release_date: "2020-04-01",
+            external_ids: {},
+          });
+        }
         const hit = hits.find((h) => url.pathname.endsWith(`/tv/${h.id}`));
         return hit ? json(request.url, hit) : null;
       },
       invokeModel(request) {
         const last = request.messages.at(-1);
+        const movie = options.inspectedMovie;
+        const replies = request.messages.filter((m) => m.role === "tool").length;
+        if (movie && replies === 0) {
+          return callTool("get_catalog_entry", { source: "tmdb", id: `movie:${movie.id}` });
+        }
+        if (movie && replies === 1) {
+          expect(String(last!.content)).toContain(movie.originalTitle);
+          return callTool("submit_tmdb_id", options.submit);
+        }
         if (last?.role === "tool") {
           toolReplies.push(JSON.parse(last.content));
           return callTool("mark_not_found", { reason: "rejected" });
@@ -5221,6 +5242,16 @@ describe("catalog-group exploration", () => {
           ],
         },
       ],
+    });
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies).toEqual([]);
+    expect(await mergedInto()).toBe(parentId);
+  });
+
+  test("a same-title film the agent inspected first is no rival (#576)", async () => {
+    const { parentId, toolReplies, mergedInto, runJobs } = await setupNumberedSeason({
+      ...dune2,
+      inspectedMovie: { id: 90_230, title: DUNE.name, originalTitle: DUNE.originalName },
     });
     expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
     expect(toolReplies).toEqual([]);
