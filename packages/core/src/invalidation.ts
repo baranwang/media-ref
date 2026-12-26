@@ -369,17 +369,19 @@ async function withMovieRuntime(
 ): Promise<CatalogEvidence> {
   if (typeof catalog.runtimeMinutes === "number") return catalog;
   const tmdbId = catalog.namespace === "tmdb" && catalog.canonicalId.match(/^movie:(\d+)$/)?.[1];
-  if (!tmdbId) {
-    return { ...catalog, ...(await recordedCatalogFilm(db, catalog, association)) };
-  }
+  const recorded = await recordedCatalogFilm(db, catalog, association);
+  if (!tmdbId) return { ...catalog, ...recorded };
+  // A media approved through its 豆瓣 entry may have gained the TMDB ID since: that entry's aliases
+  // still name the film (#574).
+  const film = recorded?.aliases ? { ...catalog, aliases: recorded.aliases } : catalog;
   try {
     const runtimeMinutes = (await gateway.fetchMediaSnapshotAndExternalIds("movie", tmdbId))
       ?.runtimeMinutes;
     return typeof runtimeMinutes === "number" && runtimeMinutes > 0
-      ? { ...catalog, runtimeMinutes }
-      : catalog;
+      ? { ...film, runtimeMinutes }
+      : film;
   } catch {
-    return catalog;
+    return film;
   }
 }
 

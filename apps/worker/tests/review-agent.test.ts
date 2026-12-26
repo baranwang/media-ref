@@ -7766,6 +7766,30 @@ describe("review agent: correct mappings a code check refused (#573, #574, #575)
     },
   );
 
+  test("a film approved by its 豆瓣 entry's alias stays so once the media gains a TMDB ID (#574)", async () => {
+    const ctx = await start("bilibili", "ss37835");
+    const id = await ctx.submit("ss37835", { targetExternalKey: "douban:35211578", segments: [] });
+    await ctx.drain();
+    expect((await ctx.changeRequest(id)).status).toBe("approved");
+    const { media_id } = await ctx.testDb.writeDb
+      .selectFrom("associations")
+      .select("media_id")
+      .where("native_id", "=", "ss37835")
+      .executeTakeFirstOrThrow();
+    await ctx.testDb.writeDb
+      .insertInto("associations")
+      .values({
+        media_id,
+        namespace: "tmdb",
+        native_id: "movie:960478",
+        status: "confirmed",
+        is_external_id: true,
+        source: "sync",
+      })
+      .execute();
+    expect(await recheck(ctx, "ss37835")).toMatchObject({ outcome: "still_valid" });
+  });
+
   test("a 特别篇 of a film not named so stays a media_type_mismatch (#574)", async () => {
     const ctx = await start("bilibili", "ss37835", { movieTitle: "逃避虽可耻但有用" });
     const id = await ctx.submit("ss37835", {
