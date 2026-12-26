@@ -3,6 +3,7 @@ import {
   placeCatalogEntrySeason,
   placeCatalogEntrySeasonWithTmdb,
   placeOwnCatalogEntryOnTmdbSeries,
+  placesOnUndatedNamedSeason,
   placeTargetCatalogEntryOnTmdb,
 } from "../src/duplicate-merge-policy.ts";
 
@@ -256,5 +257,54 @@ describe("a target's own entry of unknown episode count moves to the season its 
         true,
       ),
     ).toEqual({ season: 8, rule: "named_season_unknown_count" });
+  });
+});
+
+describe("a season TMDB lists but doesn't date yet (#576)", () => {
+  // tv:90228 「沙丘：预言」: S2 lists 8 placeholder episodes without a date.
+  const DUNE: Season[] = [
+    { season: 0, episodeCount: 17, airYear: 2024 },
+    { season: 1, episodeCount: 6, airYear: 2024 },
+    { season: 2, episodeCount: 8, airYear: null },
+  ];
+  const dune2 = entry("沙丘：预言 第二季", 2027, "Dune: Prophecy Season 2");
+  const check = (source: ReturnType<typeof entry>, seasons: Season[]) =>
+    placesOnUndatedNamedSeason(
+      source,
+      placeCatalogEntrySeason(source, confirmed(seasons)),
+      seasons,
+    );
+
+  test("holds the unreleased entry its titles name", () => {
+    expect(check(dune2, DUNE)).toBe(true);
+    // tv:287527 「证言」: S2 lists no episode at all.
+    expect(
+      check(entry("证言 第二季", 2028, "The Testaments Season 2"), [
+        { season: 1, episodeCount: 10, airYear: 2026 },
+        { season: 2, episodeCount: 0, airYear: null },
+      ]),
+    ).toBe(true);
+  });
+
+  test("is no season TMDB dates, a first season, a bare number, a part, or another placement", () => {
+    const dated = DUNE.map((s) => (s.season === 2 ? { ...s, airYear: 2027 } : s));
+    expect(check(dune2, dated)).toBe(false);
+    // A stale placement: TMDB now dates the season in another year.
+    const placement = placeCatalogEntrySeason(dune2, confirmed(DUNE));
+    const later = DUNE.map((s) => (s.season === 2 ? { ...s, airYear: 2029 } : s));
+    expect(placesOnUndatedNamedSeason(dune2, placement, later)).toBe(false);
+    expect(placesOnUndatedNamedSeason(dune2, placement, null)).toBe(false);
+    expect(
+      placesOnUndatedNamedSeason(dune2, { season: 2, rule: "same_year_and_count" }, DUNE),
+    ).toBe(false);
+    expect(
+      check(entry("沙丘：预言 第一季", 2027), [{ season: 1, episodeCount: 0, airYear: null }]),
+    ).toBe(false);
+    expect(check(entry("沙丘：预言2", 2027), DUNE)).toBe(false);
+    expect(check(entry("沙丘：预言 第二季 Part 2", 2027), DUNE)).toBe(false);
+    // Only specials before it: no earlier season to follow.
+    expect(check(dune2, [DUNE[0]!, DUNE[2]!])).toBe(false);
+    // The entry's year is before the season that precedes it.
+    expect(check(entry("沙丘：预言 第二季", 2023), DUNE)).toBe(false);
   });
 });

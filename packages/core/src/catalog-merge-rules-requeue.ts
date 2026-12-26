@@ -54,8 +54,11 @@ import { sql } from "kysely";
  *   whose own entry is confirmed on a later TMDB season, or one episode over the season its title's
  *   number names, moves there first, so the series' other seasons merge (`ownEntryOnHeldSeries`,
  *   `targetEntryOnTmdb`, #543).
+ * - 11: an unreleased entry of unknown count on the last season its title names, which TMDB lists
+ *   but doesn't date yet, on a confirmed parent, is no longer refused as `year_mismatch` at
+ *   submission, merge or conflict retry (`placesOnUndatedNamedSeason`, #576).
  */
-export const CATALOG_MERGE_RULES_VERSION = 8;
+export const CATALOG_MERGE_RULES_VERSION = 11;
 
 /** Demands moved per sweep. The scheduler's daily budget still bounds how many run. */
 export const CATALOG_MERGE_RULES_REQUEUE_BATCH_SIZE = 100;

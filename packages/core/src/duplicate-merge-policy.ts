@@ -330,6 +330,11 @@ export type AutoMergeEligibilityResult =
       /** The target season the source's own season 1 lands on, or null when it doesn't move. */
       placedSeason: number | null;
       /**
+       * Whether that season is one TMDB doesn't date yet, so the source's year has nothing on the
+       * series to be compared with (`placesOnUndatedNamedSeason`, #576).
+       */
+      onUndatedSeason: boolean;
+      /**
        * The target's unconfirmed seed catalog entries the placed source entry contradicts (#317),
        * for `mergeMediaInTx` to delist: pass them on as `displacedSeedAssociationIds`.
        */
@@ -1092,6 +1097,39 @@ function unknownCountSeason(
     earlier.every((s) => s.airYear != null && s.airYear <= airYear)
     ? placed
     : null;
+}
+
+/**
+ * Whether an entry of unknown episode count sits on a later season of `seasons` that TMDB lists but
+ * doesn't date yet (#576): 「沙丘：预言 第二季」 (2027, 0 集) on tv:90228's S2 (undated, 8 placeholder
+ * episodes) after S1 of 2024. TMDB then has no year to compare with the entry's, and the years it
+ * does list are those of earlier seasons, which say nothing against it: the year checks pass over
+ * the difference. `placement` must be the one that rule made (`named_season_unknown_count`), which
+ * wants a confirmed series, its last regular season, and every season before it dated, none after
+ * the entry's year. Beyond that rule, the title and original title must end in that season's
+ * explicit number, from 2 on (not 「X2」, nor a part of a season), and an earlier season must have
+ * aired. `seasons` are the series' as TMDB lists them now.
+ */
+export function placesOnUndatedNamedSeason(
+  entry: SeasonPlacementSide,
+  placement: CatalogEntrySeasonPlacement | null,
+  seasons: readonly SeasonSnapshot[] | null,
+): boolean {
+  if (placement?.rule !== "named_season_unknown_count" || placement.season < 2 || !seasons)
+    return false;
+  const only = catalogEntryOwnSeason(entry, { baseline: "tmdb", seasons });
+  if (!only || only.airYear == null || only.episodeCount > 0) return false;
+  if (entryExplicitSeason(entry) !== placement.season) return false;
+  const titles = [entry.title, entry.originalTitle];
+  if (titles.some((t) => titleSeasonNumber(t) !== null && !titleSeasonSuffix(t)?.explicit))
+    return false;
+  if (!seasons.some((s) => s.season > 0 && s.season < placement.season)) return false;
+  const season = seasons.find((s) => s.season === placement.season);
+  return (
+    season !== undefined &&
+    season.airYear == null &&
+    unknownCountSeason(placement.season, only.airYear, seasons) !== null
+  );
 }
 
 /**
@@ -4057,9 +4095,12 @@ export async function verifyAutoMergeEligibilityInTx(
     ),
   ];
   // A verified range already matched the entry's year to its first episode's air year: a later
-  // 年番 (2026) of a show that started in 2024 is not another show for its year (#241).
+  // 年番 (2026) of a show that started in 2024 is not another show for its year (#241). Nor is an
+  // unreleased season TMDB doesn't date yet, on the series the pair was matched by (#576).
+  const onUndatedSeason =
+    matchedSeriesId && placesOnUndatedNamedSeason(picked.source, placement, heldSeasons);
   const compatibility = areMediaSnapshotsCompatibleForAutoMerge(
-    range ? { ...source, year: null, seasons: [] } : source,
+    range || onUndatedSeason ? { ...source, year: null, seasons: [] } : source,
     target,
     { extraTitlesA: extraTitlesSource, extraTitlesB: extraTitlesTarget },
   );
@@ -4094,6 +4135,7 @@ export async function verifyAutoMergeEligibilityInTx(
     matchedSeriesId,
     ...(approvedEntryPlacement ? { approvedEntryPlacement } : {}),
     placedSeason: placement?.season ?? null,
+    onUndatedSeason,
     displacedSeedAssociationIds,
     ...(range
       ? { catalogEntryRange: { season: range.season, firstEpisode: range.firstEpisode } }

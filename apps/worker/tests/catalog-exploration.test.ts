@@ -4233,6 +4233,8 @@ describe("catalog-group exploration", () => {
     parent?: boolean;
     /** The parent's title, when it isn't TMDB's name (「海豹六队 第一季」). */
     parentTitle?: string;
+    /** A film the agent inspects before it submits. */
+    inspectedMovie?: { id: number; title: string; originalTitle: string };
   }) {
     const toolReplies: unknown[] = [];
     const tmdbSeries = (s: NonNullable<typeof options.others>[number]) => ({
@@ -4299,11 +4301,30 @@ describe("catalog-group exploration", () => {
               })
             : json(request.url, { status_message: "not found" }, 404);
         }
+        const movie = options.inspectedMovie;
+        if (movie && url.pathname.endsWith(`/movie/${movie.id}`)) {
+          return json(request.url, {
+            id: movie.id,
+            title: movie.title,
+            original_title: movie.originalTitle,
+            release_date: "2020-04-01",
+            external_ids: {},
+          });
+        }
         const hit = hits.find((h) => url.pathname.endsWith(`/tv/${h.id}`));
         return hit ? json(request.url, hit) : null;
       },
       invokeModel(request) {
         const last = request.messages.at(-1);
+        const movie = options.inspectedMovie;
+        const replies = request.messages.filter((m) => m.role === "tool").length;
+        if (movie && replies === 0) {
+          return callTool("get_catalog_entry", { source: "tmdb", id: `movie:${movie.id}` });
+        }
+        if (movie && replies === 1) {
+          expect(String(last!.content)).toContain(movie.originalTitle);
+          return callTool("submit_tmdb_id", options.submit);
+        }
         if (last?.role === "tool") {
           toolReplies.push(JSON.parse(last.content));
           return callTool("mark_not_found", { reason: "rejected" });
@@ -4926,6 +4947,315 @@ describe("catalog-group exploration", () => {
     });
     expect(await externalIds(testDb, mediaId)).toEqual([]);
     expect(await mergedInto()).toBeNull();
+  });
+
+  // #576: Douban lists a renewed season with the year it expects and 0 集, while TMDB lists that
+  // season without a date: 8 placeholder episodes for 沙丘：预言, none for 证言.
+  const DUNE = {
+    id: 90_228,
+    name: "沙丘：预言",
+    originalName: "Dune: Prophecy",
+    aliases: ["Dune: The Sisterhood"],
+    externalIds: { imdb_id: "tt10466872", tvdb_id: 367_118 },
+    seasons: [
+      [1, 6, 2024],
+      [2, 8, null],
+    ] satisfies SeriesSeason[],
+  };
+  const dune2 = {
+    title: "沙丘：预言 第二季",
+    originalTitle: "Dune: Prophecy Season 2",
+    douban: "37125096",
+    entry: { year: 2027, episodes: 0 },
+    series: DUNE,
+    submit: { nativeId: "tv:90228", season: 2 },
+    parent: true,
+  };
+  const testaments2 = {
+    title: "证言 第二季",
+    originalTitle: "The Testaments Season 2",
+    douban: "38422738",
+    entry: { year: 2028, episodes: 0 },
+    series: {
+      id: 287_527,
+      name: "证言",
+      originalName: "The Testaments",
+      externalIds: { imdb_id: "tt10970762", tvdb_id: 460_241 },
+      seasons: [
+        [1, 10, 2026],
+        [2, 0, null],
+      ] satisfies SeriesSeason[],
+    },
+    submit: { nativeId: "tv:287527", season: 2 },
+    parent: true,
+  };
+  type NumberedSeason = Parameters<typeof setupNumberedSeason>[0];
+
+  /** The parent as production holds it: its own Douban entry on S1, its IDs, and the orphan's 1–. */
+  async function setupUndatedSeason(
+    sample: NumberedSeason,
+    parentEntry: { douban: string; episodes: number; baseline: "tmdb" | "douban" },
+  ) {
+    const ctx = await setupNumberedSeason(sample);
+    const db = ctx.testDb.writeDb;
+    const parentId = ctx.parentId!;
+    await db
+      .updateTable("media")
+      .set({ baseline: parentEntry.baseline })
+      .where("id", "=", parentId)
+      .execute();
+    const ids = sample.series.externalIds ?? {};
+    await db
+      .insertInto("associations")
+      .values(
+        (
+          [
+            ["imdb", ids.imdb_id],
+            ["tvdb", ids.tvdb_id],
+          ] as const
+        ).flatMap(([namespace, id]) =>
+          id === undefined
+            ? []
+            : [
+                {
+                  media_id: parentId,
+                  namespace,
+                  native_id: String(id),
+                  status: "confirmed" as const,
+                  is_external_id: true,
+                  source: "sync" as const,
+                },
+              ],
+        ),
+      )
+      .execute();
+    const own = await db
+      .insertInto("associations")
+      .values({
+        media_id: parentId,
+        namespace: "douban",
+        native_id: parentEntry.douban,
+        status: "confirmed",
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    const orphan = await db
+      .selectFrom("associations")
+      .select("id")
+      .where("media_id", "=", ctx.mediaId)
+      .where("namespace", "=", "douban")
+      .executeTakeFirstOrThrow();
+    const segment = { season: 1, episode_start: 1, target_episode_start: 1 };
+    await db
+      .insertInto("segments")
+      .values([
+        {
+          ...segment,
+          association_id: own.id,
+          episode_end: parentEntry.episodes,
+          baseline: parentEntry.baseline,
+        },
+        { ...segment, association_id: orphan.id, episode_end: null, baseline: "douban" },
+      ])
+      .execute();
+    const doubanSegments = () =>
+      ctx.testDb.readDb
+        .selectFrom("segments")
+        .innerJoin("associations", "associations.id", "segments.association_id")
+        .select(["native_id", "season", "episode_start", "episode_end", "segments.needs_review"])
+        .where("media_id", "=", parentId)
+        .where("namespace", "=", "douban")
+        .orderBy("season")
+        .execute();
+    return { ...ctx, parentId, doubanSegments };
+  }
+
+  const undatedSamples: Array<
+    [string, NumberedSeason, { douban: string; episodes: number; baseline: "tmdb" | "douban" }]
+  > = [
+    ["沙丘：预言 第二季", dune2, { douban: "34428979", episodes: 6, baseline: "tmdb" }],
+    ["证言 第二季", testaments2, { douban: "34815019", episodes: 10, baseline: "douban" }],
+  ];
+
+  test.each(undatedSamples)(
+    "an unreleased season joins its parent on the season TMDB doesn't date yet (#576): %s",
+    async (_, sample, parentEntry) => {
+      const { testDb, mediaId, parentId, outbound, toolReplies, mergedInto, runJobs, ...ctx } =
+        await setupUndatedSeason(sample, parentEntry);
+
+      expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+      expect(toolReplies).toEqual([]);
+      expect(await mergedInto()).toBe(parentId);
+      expect(await externalIds(testDb, mediaId)).toEqual([]);
+      expect(await ctx.doubanSegments()).toEqual([
+        {
+          native_id: parentEntry.douban,
+          season: 1,
+          episode_start: 1,
+          episode_end: parentEntry.episodes,
+          needs_review: false,
+        },
+        expect.objectContaining({ native_id: sample.douban, season: 2, episode_start: 1 }),
+      ]);
+      const prompt = String(outbound.modelRequests[0]?.messages[0]?.content);
+      expect(prompt).toContain("do not call `mark_not_found` because TMDB can't confirm the year");
+    },
+  );
+
+  test("an unreleased season whose merge was blocked merges on the convergence retry (#576)", async () => {
+    const { testDb, mediaId, parentId, outbound, mergedInto, runJobs } = await setupUndatedSeason(
+      // Matched by its TMDB ID: the retry then needs no `/find`.
+      { ...testaments2, series: { ...testaments2.series, externalIds: { tvdb_id: 460_241 } } },
+      undatedSamples[1]![2],
+    );
+    const lock = (locked: boolean) =>
+      testDb.writeDb
+        .updateTable("associations")
+        .set({ locked })
+        .where("media_id", "=", parentId)
+        .where("namespace", "=", "douban")
+        .execute();
+    await lock(true);
+    await runJobs();
+    expect(await mergedInto()).toBeNull();
+    await lock(false);
+
+    const converged = await convergeDuplicateMedia(testDb.writeDb, {
+      outbound,
+      now: new Date(T0.getTime() + 7 * 86_400_000),
+    });
+    expect(converged.mergedPairs).toEqual([
+      expect.objectContaining({ sourceMediaId: mediaId, targetMediaId: parentId }),
+    ]);
+  });
+
+  const withSeasons = (seasons: SeriesSeason[]) => ({ ...dune2, series: { ...DUNE, seasons } });
+  // Illustrative variations of 沙丘：预言 第二季 (2027, 0 集).
+  test.each<[string, NumberedSeason, string]>([
+    ["no media holds the series", { ...dune2, parent: false }, "SEASON_NOT_PLACEABLE"],
+    [
+      "TMDB dates that season in another year",
+      withSeasons([
+        [1, 6, 2024],
+        [2, 8, 2029],
+      ]),
+      "SEASON_NOT_PLACEABLE",
+    ],
+    [
+      "an earlier season aired after the entry's year",
+      withSeasons([
+        [1, 6, 2029],
+        [2, 8, null],
+      ]),
+      "SEASON_NOT_PLACEABLE",
+    ],
+    [
+      "it is not the series' last season",
+      withSeasons([
+        [1, 6, 2024],
+        [2, 8, null],
+        [3, 8, null],
+      ]),
+      "SEASON_NOT_PLACEABLE",
+    ],
+    [
+      "the entry's year is over",
+      {
+        ...dune2,
+        entry: { year: 2025, episodes: 0 },
+        series: {
+          ...DUNE,
+          seasons: [
+            [1, 6, 2022],
+            [2, 8, null],
+          ],
+        },
+      },
+      "year_mismatch",
+    ],
+    [
+      "the title ends in a bare number",
+      { ...dune2, title: "沙丘：预言2", originalTitle: "Dune: Prophecy" },
+      "year_mismatch",
+    ],
+    [
+      "the title names a part of the season",
+      { ...dune2, title: "沙丘：预言 第二季 Part 2", originalTitle: "Dune: Prophecy" },
+      "year_mismatch",
+    ],
+    [
+      "only one title matches and no cast does",
+      { ...dune2, originalTitle: "Another Prophecy Season 2" },
+      "year_mismatch",
+    ],
+    [
+      "no title matches",
+      { ...dune2, title: "另一部剧 第二季", originalTitle: "Another Show Season 2" },
+      "title_mismatch",
+    ],
+    [
+      "a same-title show years apart doesn't list the season yet",
+      { ...dune2, others: [{ ...DUNE, id: 90_229, externalIds: {}, seasons: [[1, 10, 2019]] }] },
+      "ambiguous_tmdb_find",
+    ],
+    [
+      "a show sharing one title lists that season undated too",
+      {
+        ...dune2,
+        others: [
+          {
+            id: 90_229,
+            name: "沙丘：预言",
+            originalName: "Another Prophecy",
+            seasons: [
+              [1, 10, 2019],
+              [2, 0, null],
+            ],
+          },
+        ],
+      },
+      "ambiguous_tmdb_find",
+    ],
+  ])("an unreleased season is still refused when %s (#576)", async (_, sample, refusal) => {
+    const { testDb, mediaId, toolReplies, mergedInto, runJobs } = await setupNumberedSeason(sample);
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject(
+      refusal === "SEASON_NOT_PLACEABLE"
+        ? { ok: false, error: refusal }
+        : { ok: false, error: "IDENTITY_CHECK_FAILED", reason: refusal },
+    );
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+    expect(await mergedInto()).toBeNull();
+  });
+
+  test("a same-title show whose season of that number aired long ago is no rival (#576)", async () => {
+    const { parentId, toolReplies, mergedInto, runJobs } = await setupNumberedSeason({
+      ...dune2,
+      others: [
+        {
+          ...DUNE,
+          id: 90_229,
+          externalIds: {},
+          seasons: [
+            [1, 10, 2000],
+            [2, 10, 2001],
+          ],
+        },
+      ],
+    });
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies).toEqual([]);
+    expect(await mergedInto()).toBe(parentId);
+  });
+
+  test("a same-title film the agent inspected first is no rival (#576)", async () => {
+    const { parentId, toolReplies, mergedInto, runJobs } = await setupNumberedSeason({
+      ...dune2,
+      inspectedMovie: { id: 90_230, title: DUNE.name, originalTitle: DUNE.originalName },
+    });
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies).toEqual([]);
+    expect(await mergedInto()).toBe(parentId);
   });
 
   // #414: 卧底厨神 (Douban 38482054, 언더커버 셰프: 2026, 10 集) is tv:323204, which a same-title media
