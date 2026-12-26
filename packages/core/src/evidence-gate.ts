@@ -25,9 +25,12 @@ const FILM_RUNTIME_TOLERANCE_RATIO = 0.15;
 const FILM_RUNTIME_TOLERANCE_MIN_SECONDS = 3 * 60;
 /** How far a platform entry may run from the catalog episode it is mapped to and still be it. */
 const EPISODE_RUNTIME_TOLERANCE_RATIO = 0.15;
-/** Labels of a TV edit, a recap, a special or a commentary (解说, 速看): still not the film. */
-const NOT_A_FILM_MARKER =
-  /总集|總集|特别篇|特別篇|tv\s*版|电视版|電視版|剧集版|劇集版|解说|解說|速看/iu;
+/**
+ * Labels of a TV edit, a recap, a special or a commentary (解说, 速看): still not the film, unless
+ * the catalog's film goes by the same label (`namesAnotherCut`). Matched on simplified characters
+ * (`foldCjkVariants`).
+ */
+const NOT_A_FILM_MARKER = /总集|特[别別]篇|tv\s*版|电视版|剧集版|解说|速看/giu;
 /** A film split into parts runs over at most this many entries (上 / 中 / 下, (一) … (四)). */
 const FILM_MAX_PARTS = 4;
 const PART_HALVES: Readonly<Record<number, readonly string[]>> = {
@@ -138,6 +141,38 @@ function areVersionsOfOneFilm(
   return versions.size === episodes.length;
 }
 
+/** How often each NOT_A_FILM_MARKER stands in a label, whichever script it is written in. */
+function notAFilmMarkers(label: string): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const [mark] of foldCjkVariants(label.normalize("NFKC")).matchAll(NOT_A_FILM_MARKER)) {
+    const key = mark.toLowerCase().replace(/\s+/gu, "").replace("別", "别");
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/**
+ * Whether any label marks another cut or a derivative of the film (NOT_A_FILM_MARKER). A marker one
+ * of the catalog's own names carries as often is part of the film's name, not such a mark: the TV
+ * film 《逃避虽可耻但有用 新春特别篇》 is 「逃避虽可耻但有用 特别篇」 on 哔哩哔哩 (#574). Any other marker beside it
+ * (「… 特别篇 解说」), or one more of the same, still is.
+ */
+function namesAnotherCut(
+  catalog: Pick<CatalogEvidence, "title" | "originalTitle" | "aliases">,
+  labels: readonly (string | null | undefined)[],
+): boolean {
+  const names = [catalog.title, catalog.originalTitle, ...(catalog.aliases ?? [])].flatMap((name) =>
+    name ? [notAFilmMarkers(name)] : [],
+  );
+  return labels.some((label) => {
+    const marks = label ? notAFilmMarkers(label) : new Map<string, number>();
+    return (
+      marks.size > 0 &&
+      !names.some((own) => [...marks].every(([mark, count]) => count <= (own.get(mark) ?? 0)))
+    );
+  });
+}
+
 /**
  * Whether a collection is tv only because its platform files it under a genre channel (动漫, 纪录片,
  * 少儿, 国创), while its feature entries are the film, as a film in that channel is listed: a
@@ -147,17 +182,16 @@ function areVersionsOfOneFilm(
  * says nothing against a movie: the review agent decides, instead of no one. A series, a TV edit,
  * a recap, a commentary or a clip keeps the plain media_type_mismatch.
  */
-function isFilmInGenreChannel(
-  collection: CollectionInfo,
-  catalogRuntimeMinutes: number | null | undefined,
-): boolean {
+function isFilmInGenreChannel(catalog: CatalogEvidence, collection: CollectionInfo): boolean {
+  const catalogRuntimeMinutes = catalog.runtimeMinutes;
   if (collection.mediaType !== "tv" || collection.mediaTypeFromGenre !== true) return false;
   const episodes = collection.featureEpisodes;
   if (episodes.length === 0 || collection.featureEpisodeCount !== episodes.length) return false;
   if (
-    [collection.title, ...episodes.flatMap((ep) => [ep.title, ep.longTitle])].some(
-      (label) => label && NOT_A_FILM_MARKER.test(label),
-    )
+    namesAnotherCut(catalog, [
+      collection.title,
+      ...episodes.flatMap((ep) => [ep.title, ep.longTitle]),
+    ])
   ) {
     return false;
   }
@@ -234,16 +268,105 @@ function isEpisodeFiledAsFilm(
   return seasonCount !== null && seasonCount > 0 && seasonCount <= SPECIAL_SEASON_MAX_EPISODES;
 }
 
+/**
+ * The languages a version label names, one name for each however it is written (普通话, 国语, 中配).
+ * 中字 and 双语 describe subtitles or a mix, and a bare 配音 names no language.
+ */
+const VERSION_LANGUAGES: readonly (readonly [string, RegExp])[] = [
+  ["original", /原声|原音|原版/u],
+  ["mandarin", /普通话|国语|中文配音|国配|中配|中日配音/u],
+  ["taiwanese dub", /台配/u],
+  ["cantonese", /[粤粵]语/u],
+  ["japanese", /日语|日文配音|日配|中日配音/u],
+  ["english", /英语|英文配音|英配/u],
+  ["korean", /[韩韓]语/u],
+];
+
+/** The languages an entry's labels name, joined; null when they name none. */
+function versionLanguage(episode: FeatureEpisode): string | null {
+  const label = foldCjkVariants(`${episode.title ?? ""} ${episode.longTitle ?? ""}`);
+  const named = VERSION_LANGUAGES.flatMap(([language, pattern]) =>
+    pattern.test(label) ? [language] : [],
+  );
+  return named.length > 0 ? named.join("+") : null;
+}
+
+const DUB_VERSION_LABEL = new RegExp(`(?:${DUB_VERSION_MARKER.source})\\s*版?`, "gu");
+
+/** An entry's labels without their language marks: 「沙丘之子（上）(原声版)」 → 「沙丘之子上」. */
+function labelsWithoutLanguage(episode: FeatureEpisode): string {
+  return [episode.title, episode.longTitle]
+    .map((label) => normalizeTitleForComparison((label ?? "").replace(DUB_VERSION_LABEL, " ")))
+    .join("|");
+}
+
+/**
+ * Whether the entries are one miniseries of `parts` parts in two or three languages, one whole
+ * version after the other (《沙丘之子》 on 腾讯视频: 上 / 中 / 下 in 原声版, then the same three in 普通话版)
+ * (#575). Every entry names its version's language, one per version and a different one in each;
+ * each version's labels number its parts in order; and apart from the language, the entries at one
+ * part carry the same labels and run within FILM_VERSION_DURATION_SPREAD_RATIO of one another.
+ * Sequels, or two series on one page, differ in those labels or lengths.
+ */
+function areLanguageVersions(episodes: readonly FeatureEpisode[], parts: number): boolean {
+  const count = episodes.length / parts;
+  if (parts < 2 || !Number.isInteger(count) || count < 2 || count > FILM_MAX_VERSIONS) return false;
+  const versions = Array.from({ length: count }, (_, i) =>
+    episodes.slice(i * parts, (i + 1) * parts),
+  );
+  const languages = versions.map((version) => {
+    const named = new Set(version.map(versionLanguage));
+    return named.size === 1 ? [...named][0]! : null;
+  });
+  if (languages.includes(null) || new Set(languages).size !== count) return false;
+  if (!versions.every(arePartsOfOneFilm)) return false;
+  return versions[0]!.every((_, part) => {
+    const entries = versions.map((version) => version[part]!);
+    const durations = entries.map((ep) => ep.durationSeconds ?? 0);
+    const longest = Math.max(...durations);
+    const shortest = Math.min(...durations);
+    return (
+      new Set(entries.map(labelsWithoutLanguage)).size === 1 &&
+      shortest > 0 &&
+      longest - shortest <= longest * FILM_VERSION_DURATION_SPREAD_RATIO
+    );
+  });
+}
+
 /** A miniseries a platform files as films runs over at most this many entries (上 / 中 / 下, Teil 1–3). */
 const MINISERIES_MAX_PARTS = 6;
+
+/**
+ * Whether the segments map one of the collection's language versions and nothing else: one linear
+ * segment from a season's first episode to its last, starting where a version does.
+ */
+function mapsOneLanguageVersion(
+  catalog: CatalogEvidence,
+  episodes: readonly FeatureEpisode[],
+  segments: readonly NormalizedSegment[],
+  parts: number,
+): boolean {
+  const [segment, ...others] = segments;
+  if (!segment || others.length > 0 || segment.season < 1 || segment.episodeStart !== 1) {
+    return false;
+  }
+  const count = catalog.seasons.find((s) => s.season === segment.season)?.episodeCount;
+  return (
+    count === parts &&
+    (segment.targetEpisodeStart - 1) % parts === 0 &&
+    areLanguageVersions(episodes, parts)
+  );
+}
 
 /**
  * Whether a movie collection is a short tv miniseries the platform files as films, one feature
  * entry per catalog episode (《我们的父辈》: TMDB 3 episodes, 优酷 / 哔哩哔哩 3 films of about 90
  * minutes) (#304). It holds 2 to 6 feature entries; the submission's linear segments map each of
  * them to exactly one catalog episode, and every episode they map to one of them; and each entry
- * runs within 15% of the runtime the catalog lists for its episode. A single entry is
- * media_type_single_episode's. A theatrical film or its sequels, a film edit or a recap of a
+ * runs within 15% of the runtime the catalog lists for its episode. The collection may instead hold
+ * the whole miniseries in a few languages (`areLanguageVersions`), of which the submission maps
+ * exactly one, in order, over a whole season: the other versions' entries stay unmapped (#575). A
+ * single entry is media_type_single_episode's. A theatrical film or its sequels, a film edit or a recap of a
  * series, a count that differs from the mapped episodes, an episode without a runtime or an entry
  * out of tolerance keeps the plain media_type_mismatch.
  */
@@ -256,7 +379,7 @@ function isMiniseriesFiledAsFilms(
   const episodes = collection.featureEpisodes;
   if (
     episodes.length < 2 ||
-    episodes.length > MINISERIES_MAX_PARTS ||
+    episodes.length > MINISERIES_MAX_PARTS * FILM_MAX_VERSIONS ||
     collection.featureEpisodeCount !== episodes.length
   ) {
     return false;
@@ -282,7 +405,7 @@ function isMiniseriesFiledAsFilms(
       (catalog.seasons.length === 0 ? catalog.episodeCount : null) ??
       null;
     if (end === null || end < segment.episodeStart) return false;
-    if (end - segment.episodeStart + 1 > episodes.length) return false;
+    if (end - segment.episodeStart + 1 > MINISERIES_MAX_PARTS) return false;
     for (let episode = segment.episodeStart; episode <= end; episode++) {
       const position = segment.targetEpisodeStart + episode - segment.episodeStart;
       const key = `${segment.season}:${episode}`;
@@ -296,9 +419,13 @@ function isMiniseriesFiledAsFilms(
       mappedEpisodes.add(key);
     }
   }
-  if (runtimeByPosition.size !== episodes.length) return false;
-  return episodes.every((ep, i) => {
-    const runtimeSeconds = runtimeByPosition.get(i + 1)!;
+  const parts = runtimeByPosition.size;
+  if (parts > MINISERIES_MAX_PARTS) return false;
+  if (parts !== episodes.length && !mapsOneLanguageVersion(catalog, episodes, segments, parts)) {
+    return false;
+  }
+  return [...runtimeByPosition].every(([position, runtimeSeconds]) => {
+    const ep = episodes[position - 1]!;
     const duration = ep.durationSeconds;
     return (
       typeof duration === "number" &&
@@ -313,21 +440,22 @@ function isMiniseriesFiledAsFilms(
  * TV-series channel, not a genre channel (《罪恶之家》 An Inspector Calls 2015: 哔哩哔哩 电视剧, one
  * entry of 86 minutes against TMDB's 88) (#304). It holds one feature entry that runs within the
  * tolerance of the runtime the catalog lists, and no label of a TV edit, a recap, a special or a
- * commentary. Without a catalog runtime, or with more entries, it keeps the plain
- * media_type_mismatch: a series of the same name, or a TV series against its film, is not the film.
+ * commentary that the film's own names do not carry (#574). Without a catalog runtime, or with more
+ * entries, it keeps the plain media_type_mismatch: a series of the same name, or a TV series against its film, is not the film.
  */
-function isFilmInSeriesChannel(
-  collection: CollectionInfo,
-  catalogRuntimeMinutes: number | null | undefined,
-): boolean {
+function isFilmInSeriesChannel(catalog: CatalogEvidence, collection: CollectionInfo): boolean {
+  const catalogRuntimeMinutes = catalog.runtimeMinutes;
   if (collection.mediaType !== "tv" || collection.mediaTypeFromGenre === true) return false;
   const [only, ...rest] = collection.featureEpisodes;
   if (!only || rest.length > 0 || collection.featureEpisodeCount !== 1) return false;
   if (typeof catalogRuntimeMinutes !== "number" || catalogRuntimeMinutes <= 0) return false;
   if (
-    [collection.title, collection.originalTitle, only.title, only.longTitle].some(
-      (label) => label && NOT_A_FILM_MARKER.test(label),
-    )
+    namesAnotherCut(catalog, [
+      collection.title,
+      collection.originalTitle,
+      only.title,
+      only.longTitle,
+    ])
   ) {
     return false;
   }
@@ -343,6 +471,13 @@ export interface CatalogEvidence {
   aliases?: readonly string[];
   year: number | null;
   seasons: readonly SeasonSnapshot[];
+  /**
+   * Seasons that the media's own baseline (Douban, Bangumi) is proven to number as this TMDB catalog
+   * does (`alignedCatalogSeasons`, #573), set by the jobs that read the media: a segment counted in
+   * that baseline on one of them may be checked against the catalog's episodes. Without it, segments
+   * in another baseline are not.
+   */
+  alignedSeasons?: { baseline: Namespace; seasons: readonly number[] };
   /** Fetched catalog episodes used to verify the last broadcast and part-season ranges. */
   seasonEpisodes?: Readonly<Record<number, readonly SeasonEpisode[]>>;
   /**
@@ -1239,7 +1374,7 @@ export function evaluateEvidenceGateStep1(
   } else if (collection.mediaType !== catalog.mediaType) {
     mediaTypeStatus = "mismatch";
     const values = { catalogValue: catalog.mediaType, collectionValue: collection.mediaType };
-    if (catalog.mediaType === "movie" && isFilmInGenreChannel(collection, catalog.runtimeMinutes)) {
+    if (catalog.mediaType === "movie" && isFilmInGenreChannel(catalog, collection)) {
       conflicts.push({
         step: 1,
         code: "media_type_genre_channel",
@@ -1260,13 +1395,10 @@ export function evaluateEvidenceGateStep1(
         step: 1,
         code: "media_type_platform_category",
         field: "mediaType",
-        message: `Media type unverified: catalog=tv; ${collection.namespace}:${collection.canonicalId} is a movie of ${collection.featureEpisodes.length} entries, each mapped to one catalog episode it runs as long as. Check it is the miniseries filed as films, one entry per episode, not a theatrical film, its sequels, a film edit or a recap.`,
+        message: `Media type unverified: catalog=tv; ${collection.namespace}:${collection.canonicalId} is a movie of ${collection.featureEpisodes.length} entries, each mapped to one catalog episode it runs as long as, or the whole miniseries in several labelled languages with one of them mapped. Check it is the miniseries filed as films, one entry per episode, not a theatrical film, its sequels, a film edit or a recap, and that the mapped entries are in the submitted variant's language.`,
         ...values,
       });
-    } else if (
-      catalog.mediaType === "movie" &&
-      isFilmInSeriesChannel(collection, catalog.runtimeMinutes)
-    ) {
+    } else if (catalog.mediaType === "movie" && isFilmInSeriesChannel(catalog, collection)) {
       conflicts.push({
         step: 1,
         code: "media_type_platform_category",
@@ -1696,6 +1828,18 @@ function mappedInstallments(
   return { splits, mappedPerSeason, seasonMap };
 }
 
+/** Whether a season counted in `baseline` is the catalog's season of that number. */
+function countedAsCatalog(
+  catalog: CatalogEvidence,
+  { baseline, season }: { baseline: Namespace; season: number },
+): boolean {
+  const aligned = catalog.alignedSeasons;
+  return (
+    baseline === catalog.namespace ||
+    (aligned?.baseline === baseline && aligned.seasons.includes(season))
+  );
+}
+
 export function mappedSplitSeasons(
   catalog: CatalogEvidence,
   collection: CollectionInfo,
@@ -1708,12 +1852,18 @@ export function mappedSplitSeasons(
     return new Set();
   const { splits } = mappedInstallments(catalog, collection, segments);
   return new Set(
-    splits.flatMap(({ group }) =>
-      group[0]!.baseline === catalog.namespace ? [group[0]!.season] : [],
-    ),
+    splits.flatMap(({ group }) => (countedAsCatalog(catalog, group[0]!) ? [group[0]!.season] : [])),
   );
 }
 
+/**
+ * Conflicts of the installments a platform splits into parts that linear segments map to separate
+ * catalog episodes: `segment_split_installment_entries` where the catalog does not list those parts
+ * as episodes, `segment_split_installment_unverified` where its episodes cannot tell. The episodes
+ * are the catalog's for a segment in its own numbering, or in a baseline proven to number the season
+ * alike (`alignedSeasons`, #573); there the parts must also air on their episodes' dates, since
+ * 「第2期上」 is a title in every season.
+ */
 export function splitInstallmentConflicts(
   catalog: CatalogEvidence,
   collection: CollectionInfo,
@@ -1725,9 +1875,9 @@ export function splitInstallmentConflicts(
   let unverified: EvidenceGateConflict | null = null;
   for (const { number, group } of splits) {
     if (mismatch && unverified) break;
-    const catalogEpisodes = group.map(({ season, episode, baseline }) =>
-      baseline === catalog.namespace
-        ? catalog.seasonEpisodes?.[season]?.find((ep) => ep.episode === episode)
+    const catalogEpisodes = group.map((mapped) =>
+      countedAsCatalog(catalog, mapped)
+        ? catalog.seasonEpisodes?.[mapped.season]?.find((ep) => ep.episode === mapped.episode)
         : undefined,
     );
     const known = catalogEpisodes.filter((ep): ep is SeasonEpisode => ep !== undefined);
@@ -1768,9 +1918,24 @@ export function splitInstallmentConflicts(
       };
       continue;
     }
-    if (catalogListsParts || mismatch) continue;
     const labels = group.map(({ entry }) => entry.title || entry.longTitle || `#${entry.index}`);
     const episodes = group.map(({ season, episode }) => `S${season}E${episode}`);
+    if (
+      catalogListsParts &&
+      group[0]!.baseline !== catalog.namespace &&
+      !group.every(({ entry }, i) => entry.airDate && entry.airDate === known[i]!.airDate)
+    ) {
+      unverified ??= {
+        step: 2,
+        code: "segment_split_installment_unverified",
+        field: "segments",
+        message: `Parts of installment ${number}, counted in ${group[0]!.baseline}, do not air on the dates of catalog episodes ${episodes.join(", ")}`,
+        catalogValue: episodes,
+        collectionValue: labels,
+      };
+      continue;
+    }
+    if (catalogListsParts || mismatch) continue;
     mismatch = {
       step: 2,
       code: "segment_split_installment_entries",

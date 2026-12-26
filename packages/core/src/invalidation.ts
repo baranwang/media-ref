@@ -28,6 +28,7 @@ import {
 import { enqueueJob, type JobExecutionOutcome, type JobHandler } from "./jobs.ts";
 import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
 import { extractCollectionDisplay, isUuid, resolveCanonicalMediaById } from "./media-service.ts";
+import type { MediaNumbering } from "./duplicate-merge-policy.ts";
 import { createEpisodeEvidence, EpisodeFetchError } from "./episode-evidence.ts";
 import { createTmdbGateway, type TmdbGateway, type TmdbGatewayConfig } from "./tmdb.ts";
 
@@ -329,10 +330,12 @@ export interface InvalidationRecheckJobOptions {
 }
 
 /**
- * Step 1 conflicts the review agent may approve over, by the collection fields each one is about.
+ * Conflicts the review agent may approve over, by the collection fields each one is about.
  * Such a conflict, once approved, stays approved on a recheck while those fields read as they did
  * at review and the gate still reports the same code: the rerun gate re-derives an exception such
- * as media_type_single_episode from fresh data, so a changed collection loses it (#270).
+ * as media_type_single_episode from fresh data, so a changed collection loses it (#270). A count
+ * conflict (one of the two versions of 《沙丘之子》 mapped, #575) also needs the segments to add up as
+ * they did at review.
  */
 const REVIEWED_CONFLICT_FIELDS: Readonly<Record<string, readonly string[]>> = {
   title_mismatch: ["title", "originalTitle"],
@@ -340,7 +343,15 @@ const REVIEWED_CONFLICT_FIELDS: Readonly<Record<string, readonly string[]>> = {
   media_type_genre_channel: ["mediaType", "featureEpisodeCount"],
   media_type_single_episode: ["mediaType", "featureEpisodeCount"],
   media_type_platform_category: ["mediaType", "featureEpisodeCount"],
+  segment_episode_count_mismatch: ["featureEpisodeCount"],
 };
+
+/** Whether two segment totals a count conflict records, a number or an open end's range, are equal. */
+function sameSegmentTotal(a: unknown, b: unknown): boolean {
+  if (typeof a === "number" || typeof b === "number") return a === b;
+  const [x, y] = [a, b] as Array<{ min?: unknown; max?: unknown } | null | undefined>;
+  return typeof x?.min === "number" && x.min === y?.min && x.max === y?.max;
+}
 
 /**
  * The movie catalog with the film's runtime, which the media snapshot does not keep: the gate reads
@@ -359,8 +370,7 @@ async function withMovieRuntime(
   if (typeof catalog.runtimeMinutes === "number") return catalog;
   const tmdbId = catalog.namespace === "tmdb" && catalog.canonicalId.match(/^movie:(\d+)$/)?.[1];
   if (!tmdbId) {
-    const recorded = await recordedCatalogRuntime(db, catalog, association);
-    return recorded !== null ? { ...catalog, runtimeMinutes: recorded } : catalog;
+    return { ...catalog, ...(await recordedCatalogFilm(db, catalog, association)) };
   }
   try {
     const runtimeMinutes = (await gateway.fetchMediaSnapshotAndExternalIds("movie", tmdbId))
@@ -374,15 +384,16 @@ async function withMovieRuntime(
 }
 
 /**
- * The film runtime the association's current revision recorded from its catalog, when that catalog
+ * The film runtime, and the aliases the gate read beside it (a 特别篇 the film is only known by as an
+ * alias, #574), that the association's current revision recorded from its catalog, when that catalog
  * entry is this media's: the catalog the media is checked against, or one of its confirmed 豆瓣 or
  * Bangumi entries. The baseline is chosen apart from the catalog the evidence came from.
  */
-async function recordedCatalogRuntime(
+async function recordedCatalogFilm(
   db: Db,
   catalog: CatalogEvidence,
   association: { media_id: string; current_revision_id: string | null },
-): Promise<number | null> {
+): Promise<Pick<CatalogEvidence, "runtimeMinutes" | "aliases"> | null> {
   if (!association.current_revision_id) return null;
   const row = await db
     .selectFrom("association_revisions")
@@ -392,13 +403,17 @@ async function recordedCatalogRuntime(
     .executeTakeFirst();
   if (!row) return null;
   const recorded = parseJsonObject(row.evidence).catalog as
-    | { namespace?: unknown; canonicalId?: unknown; runtimeMinutes?: unknown }
+    | { namespace?: unknown; canonicalId?: unknown; runtimeMinutes?: unknown; aliases?: unknown }
     | undefined;
   const minutes = recorded?.runtimeMinutes;
   if (typeof minutes !== "number" || minutes <= 0) return null;
+  const aliases = Array.isArray(recorded?.aliases)
+    ? recorded.aliases.filter((alias): alias is string => typeof alias === "string")
+    : [];
+  const film = { runtimeMinutes: minutes, ...(aliases.length > 0 ? { aliases } : {}) };
   const { namespace, canonicalId } = recorded ?? {};
   if (typeof namespace !== "string" || typeof canonicalId !== "string") return null;
-  if (namespace === catalog.namespace && canonicalId === catalog.canonicalId) return minutes;
+  if (namespace === catalog.namespace && canonicalId === catalog.canonicalId) return film;
   if (namespace !== "douban" && namespace !== "bangumi") return null;
   const entry = await db
     .selectFrom("associations")
@@ -408,15 +423,16 @@ async function recordedCatalogRuntime(
     .where("native_id", "=", canonicalId)
     .where("status", "=", "confirmed")
     .executeTakeFirst();
-  return entry ? minutes : null;
+  return entry ? film : null;
 }
 
+/** Each conflict the current revision was approved over that still stands, by the catalog value it had. */
 async function reviewedConflictCodes(
   db: Db,
   revisionId: string | null,
   collection: Record<string, unknown>,
-): Promise<Set<string>> {
-  const codes = new Set<string>();
+): Promise<Map<string, unknown>> {
+  const codes = new Map<string, unknown>();
   if (!revisionId) return codes;
   const row = await db
     .selectFrom("association_revisions")
@@ -432,14 +448,16 @@ async function reviewedConflictCodes(
   const review = latest?.verdict === "approve" ? latest : (evidence.approvedReview as Review);
   if (review?.verdict !== "approve") return codes;
   const explained = new Set((review.reasons ?? []).map((r) => r.code));
-  const gate = evidence.gate as { conflicts?: Array<{ code?: unknown }> } | undefined;
+  const gate = evidence.gate as
+    | { conflicts?: Array<{ code?: unknown; catalogValue?: unknown }> }
+    | undefined;
   const recorded = (evidence.collection ?? {}) as Record<string, unknown>;
   for (const conflict of gate?.conflicts ?? []) {
     const code = conflict.code;
     if (typeof code !== "string" || !explained.has(code)) continue;
     const fields = REVIEWED_CONFLICT_FIELDS[code];
     if (fields?.every((field) => (recorded[field] ?? null) === (collection[field] ?? null))) {
-      codes.add(code);
+      codes.set(code, conflict.catalogValue);
     }
   }
   return codes;
@@ -577,6 +595,29 @@ export async function loadCatalogEvidenceForMedia(
     year: mediaRow.year,
     seasons: parseSeasonsSnapshot(mediaRow.seasons),
     externalIds,
+  };
+}
+
+/** How the media numbers its seasons, for `alignedCatalogSeasons`; null without the media. */
+export async function loadMediaNumbering(db: Db, mediaId: string): Promise<MediaNumbering | null> {
+  const media = await resolveCanonicalMediaById(db, mediaId);
+  if (!media) return null;
+  const externalIds = await db
+    .selectFrom("associations")
+    .select(["namespace", "native_id", "status"])
+    .where("media_id", "=", media.id)
+    .where("is_external_id", "=", true)
+    .execute();
+  return {
+    baseline: media.baseline,
+    title: media.title,
+    originalTitle: media.original_title,
+    seasons: parseSeasonsSnapshot(media.seasons),
+    externalIds: externalIds.map(({ namespace, native_id, status }) => ({
+      namespace,
+      nativeId: native_id,
+      status,
+    })),
   };
 }
 
@@ -1143,7 +1184,7 @@ export function createInvalidationRecheckJobHandler(
     // Conflicts the review agent approved this revision over stay approved while their evidence holds.
     const reviewed =
       rerun.decision === "pass"
-        ? new Set<string>()
+        ? new Map<string, unknown>()
         : await reviewedConflictCodes(
             ctx.db,
             association.current_revision_id,
@@ -1156,7 +1197,8 @@ export function createInvalidationRecheckJobHandler(
         : { ...rerun, conflicts: unreviewed, reasons: unreviewed.map((c) => c.message) };
     // With segments the episode count is checked against them in Step 2; only that part reruns here,
     // so a collection that lost the positions its segments claim is still caught. An empty one of a
-    // season not yet premiered stays approved, as the evidence job approved it.
+    // season not yet premiered stays approved, as the evidence job approved it, and so does a
+    // miniseries whose other language versions the approval left unmapped (#575).
     const countConflicts =
       step1.decision === "pass"
         ? evaluateEvidenceGateStep2({
@@ -1166,7 +1208,15 @@ export function createInvalidationRecheckJobHandler(
             setDefaultVariant: false,
             variantDescription: null,
             step1,
-          }).conflicts.filter((c) => c.field === "featureEpisodeCount")
+          }).conflicts.filter(
+            (c) =>
+              c.field === "featureEpisodeCount" &&
+              !(
+                reviewed.has("media_type_platform_category") &&
+                reviewed.has(c.code) &&
+                sameSegmentTotal(reviewed.get(c.code), c.catalogValue)
+              ),
+          )
         : [];
     const conflicts = [...step1.conflicts, ...countConflicts];
     if (conflicts.length === 0) {

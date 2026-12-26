@@ -23,7 +23,7 @@ import type {
   SeasonSnapshotRow,
 } from "@media-ref/db";
 import type { Transaction } from "kysely";
-import { normalizeTitleForComparison } from "./evidence-gate.ts";
+import { normalizeTitleForComparison, type CatalogEvidence } from "./evidence-gate.ts";
 import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
 import type { CatalogEntryPremiere } from "./catalog-entry-premiere.ts";
 import type { TmdbMediaFetchResult } from "./tmdb.ts";
@@ -3033,6 +3033,35 @@ function listsHeldTmdbSeasons(
   return !tmdbSeasons.some(
     (s) => s.season > 1 && s.airYear === own.airYear && s.episodeCount === own.episodeCount,
   );
+}
+
+/** What says how a media numbers its seasons: its baseline and season list, and the series it holds. */
+export type MediaNumbering = Pick<
+  CollectionJoinTarget,
+  "baseline" | "title" | "originalTitle" | "externalIds"
+> & { seasons: readonly SeasonSnapshot[] };
+
+/**
+ * The seasons a Douban/Bangumi-baseline media numbers as the TMDB series it holds confirmed, for the
+ * evidence gate to check its segments on them against TMDB's episodes (#573: 《五十公里桃花坞6》 keeps its
+ * Douban baseline and lists TMDB's S1 to S6). The whole list must agree (`listsHeldTmdbSeasons`); of
+ * it, only regular seasons with a known count and year count as proven. Undefined when none does.
+ */
+export function alignedCatalogSeasons(
+  media: MediaNumbering | null | undefined,
+  catalog: Pick<CatalogEvidence, "namespace" | "canonicalId" | "seasons">,
+): CatalogEvidence["alignedSeasons"] {
+  if (!media?.baseline || catalog.namespace !== "tmdb") return undefined;
+  const held = heldTmdbSeasons(media.externalIds, {
+    nativeId: catalog.canonicalId,
+    seasons: catalog.seasons,
+  });
+  const target = { ...media, ownSeasons: media.seasons, entryPlacement: null };
+  if (!listsHeldTmdbSeasons(target, held)) return undefined;
+  const seasons = media.seasons.flatMap((s) =>
+    s.season > 0 && s.episodeCount > 0 && s.airYear != null ? [s.season] : [],
+  );
+  return seasons.length > 0 ? { baseline: media.baseline, seasons } : undefined;
 }
 
 function collectExpandedNormalizedTitles(
