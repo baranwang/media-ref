@@ -1,3 +1,4 @@
+import type { NormalizedSegment } from "@media-ref/client";
 import { describe, expect, test } from "vite-plus/test";
 import {
   evaluateEvidenceGate,
@@ -9,6 +10,9 @@ import {
   type CollectionInfo,
   type EvidenceGateStep2Evaluator,
 } from "../src/index.ts";
+import { alignedCatalogSeasons, type MediaNumbering } from "../src/duplicate-merge-policy.ts";
+import { splitInstallmentConflicts } from "../src/evidence-gate.ts";
+import type { SeasonEpisode } from "../src/season-coverage.ts";
 import tanggongyan from "./fixtures/iqiyi/tanggongyan-210339401.json" with { type: "json" };
 import placeholderTailTmdbSeason from "./fixtures/variety/placeholder-tail-tmdb-season.json" with { type: "json" };
 
@@ -3142,6 +3146,374 @@ describe("Evidence Gate: a work the platform files under the other media type (#
   test("a 豆瓣 film without durations keeps the media_type_mismatch", () => {
     expect(codes(grainRain({ runtimeMinutes: undefined }), grainRainSeries())).toEqual([
       "media_type_mismatch",
+    ]);
+  });
+});
+
+// #574: TMDB movie:960478 runs 122 minutes and is named 「… 新春特别篇」; Bilibili ss37835 lists it as
+// 「逃避虽可耻但有用 特别篇」 in the 电视剧 channel, one 7322-second entry.
+describe("Evidence Gate Step 1: a film whose own name says 特别篇 (#574)", () => {
+  const special = (overrides: Partial<CatalogEvidence> = {}): CatalogEvidence => ({
+    namespace: "tmdb",
+    canonicalId: "movie:960478",
+    mediaType: "movie",
+    title: "逃避虽可耻但有用 新春特别篇",
+    originalTitle: "逃げるは恥だが役に立つ ガンバレ人類！新春スペシャル！！",
+    year: 2021,
+    seasons: [],
+    runtimeMinutes: 122,
+    externalIds: { tmdb: "movie:960478" },
+    ...overrides,
+  });
+  const ss37835 = (overrides: Partial<CollectionInfo> = {}): CollectionInfo => ({
+    namespace: "bilibili",
+    canonicalId: "ss37835",
+    title: "逃避虽可耻但有用 特别篇",
+    aliases: ["逃避虽可耻但有用"],
+    year: 2021,
+    mediaType: "tv",
+    featureEpisodeCount: 1,
+    featureEpisodes: [{ index: 1, title: "1", durationSeconds: 7322, airDate: "2021-04-09" }],
+    ...overrides,
+  });
+  const codes = (catalog: CatalogEvidence, collection: CollectionInfo) =>
+    evaluateEvidenceGateStep1(catalog, collection)
+      .conflicts.filter((c) => c.field === "mediaType")
+      .map((c) => c.code);
+
+  test("ss37835 may be weighed by the review agent, in a series or a genre channel", () => {
+    expect(codes(special(), ss37835())).toEqual(["media_type_platform_category"]);
+    expect(codes(special(), ss37835({ mediaTypeFromGenre: true }))).toEqual([
+      "media_type_genre_channel",
+    ]);
+  });
+
+  test("the marker counts as the film's own in either script, and by an alias", () => {
+    expect(codes(special(), ss37835({ title: "逃避雖可恥但有用 特別篇" }))).toEqual([
+      "media_type_platform_category",
+    ]);
+    expect(codes(special({ title: "逃避雖可恥但有用 新春特別篇" }), ss37835())).toEqual([
+      "media_type_platform_category",
+    ]);
+    const byAlias = special({ title: "月薪娇妻SP", aliases: ["逃避虽可耻但有用 特别篇"] });
+    expect(codes(byAlias, ss37835())).toEqual(["media_type_platform_category"]);
+  });
+
+  test.each([
+    ["the film's name without it", special({ title: "逃避虽可耻但有用" }), ss37835()],
+    ["a commentary on the special", special(), ss37835({ title: "逃避虽可耻但有用 特别篇 解说" })],
+    ["a recap", special(), ss37835({ title: "逃避虽可耻但有用 总集篇" })],
+    ["a TV edit", special(), ss37835({ title: "逃避虽可耻但有用 TV版" })],
+    ["a special of the special", special(), ss37835({ title: "新春特别篇 特别篇" })],
+    [
+      "markers only two names carry together",
+      special({ aliases: ["逃避虽可耻但有用 总集篇"] }),
+      ss37835({ title: "逃避虽可耻但有用 特别篇 总集篇" }),
+    ],
+    [
+      "an entry marked otherwise",
+      special(),
+      ss37835({ featureEpisodes: [{ index: 1, title: "速看", durationSeconds: 7322 }] }),
+    ],
+    [
+      "an entry far off the film's length",
+      special(),
+      ss37835({ featureEpisodes: [{ index: 1, title: "1", durationSeconds: 45 * 60 }] }),
+    ],
+  ])("%s keeps the media_type_mismatch no review overrides", (_name, catalog, collection) => {
+    for (const mediaTypeFromGenre of [false, true]) {
+      expect(codes(catalog, { ...collection, mediaTypeFromGenre })).toEqual([
+        "media_type_mismatch",
+      ]);
+    }
+  });
+});
+
+// #575: TMDB tv:9156 is a 3-episode miniseries of about 88 minutes each; Tencent ijx52i2lw45t21t
+// lists it as a movie, 上 / 中 / 下 in the original audio, then the same three dubbed (as listed live).
+describe("Evidence Gate Step 1: a miniseries filed as films in two languages (#575)", () => {
+  const children = (overrides: Partial<CatalogEvidence> = {}): CatalogEvidence => ({
+    namespace: "tmdb",
+    canonicalId: "tv:9156",
+    mediaType: "tv",
+    title: "沙丘之子",
+    originalTitle: "Frank Herbert's Children of Dune",
+    year: 2003,
+    seasons: [{ season: 1, episodeCount: 3, airYear: 2003 }],
+    seasonEpisodes: {
+      1: [1, 2, 3].map((episode) => ({
+        episode,
+        title: `第 ${episode} 集`,
+        airDate: null,
+        runtimeMinutes: 88,
+      })),
+    },
+    externalIds: { tmdb: "tv:9156" },
+    ...overrides,
+  });
+  type Row = [string, number];
+  const original: Row[] = [
+    ["沙丘之子（上）(原声版)", 4990],
+    ["沙丘之子（中）(原声版)", 4968],
+    ["沙丘之子（下）(原声版)", 5008],
+  ];
+  const relabel = (rows: readonly Row[], from: string, to: string): Row[] =>
+    rows.map(([label, seconds]) => [label.replace(from, to), seconds]);
+  const mandarin = relabel(original, "原声版", "普通话版");
+  const films = (rows: readonly Row[], title = "沙丘之子"): CollectionInfo => ({
+    namespace: "tencent",
+    canonicalId: "ijx52i2lw45t21t",
+    title,
+    year: 2003,
+    mediaType: "movie",
+    featureEpisodeCount: rows.length,
+    featureEpisodes: rows.map(([label, durationSeconds], i) => ({
+      index: i + 1,
+      title: label,
+      longTitle: label,
+      durationSeconds,
+      airDate: "2010-01-01",
+    })),
+  });
+  const segment = (overrides: Partial<NormalizedSegment> = {}): NormalizedSegment => ({
+    season: 1,
+    episodeStart: 1,
+    episodeEnd: 3,
+    targetEpisodeStart: 1,
+    baseline: "tmdb",
+    nonLinear: false,
+    needsReview: false,
+    ...overrides,
+  });
+  const codes = (collection: CollectionInfo, segments = [segment()], catalog = children()) =>
+    evaluateEvidenceGateStep1(catalog, collection, { segments })
+      .conflicts.filter((c) => c.field === "mediaType")
+      .map((c) => c.code);
+
+  test("沙丘之子: one of the two versions mapped whole may be weighed by the review agent", () => {
+    const both = films([...original, ...mandarin]);
+    expect(codes(both)).toEqual(["media_type_platform_category"]);
+    expect(codes(both, [segment({ episodeEnd: null })])).toEqual(["media_type_platform_category"]);
+    expect(codes(both, [segment({ targetEpisodeStart: 4 })])).toEqual([
+      "media_type_platform_category",
+    ]);
+    const cantonese = relabel(original, "原声版", "粵語版");
+    expect(codes(films([...original, ...mandarin, ...cantonese]))).toEqual([
+      "media_type_platform_category",
+    ]);
+    // It still never passes on its own.
+    const gate = evaluateEvidenceGate({
+      catalog: children(),
+      collection: both,
+      segments: [segment()],
+    });
+    expect(gate.decision).toBe("needs_review");
+  });
+
+  const sixFilms: Row[] = [1, 2, 3, 4, 5, 6].map((n) => [`沙丘${n}(原声版)`, 5000]);
+  test.each<[string, CollectionInfo, NormalizedSegment[]?, CatalogEvidence?]>([
+    ["six films of a series", films(sixFilms)],
+    [
+      "a sequel's three parts dubbed",
+      films([...original, ...relabel(mandarin, "沙丘之子", "沙丘")]),
+    ],
+    ["the same language twice", films([...mandarin, ...relabel(original, "原声版", "国语版")])],
+    ["versions without a language", films([...original, ...relabel(original, "(原声版)", "")])],
+    ["a version named only 配音", films([...original, ...relabel(original, "原声版", "配音版")])],
+    ["a version short of a part", films([...original, ...mandarin.slice(0, 2)])],
+    [
+      "a version whose parts are out of order",
+      films([...original, mandarin[1]!, mandarin[0]!, mandarin[2]!]),
+    ],
+    ["versions entry by entry", films(original.flatMap((row, i) => [row, mandarin[i]!]))],
+    [
+      "a version cut to other lengths",
+      films([...original, ...mandarin.map(([label]): Row => [label, 4500])]),
+    ],
+    [
+      "a version of unknown lengths",
+      films([...original, ...mandarin.map(([label]): Row => [label, 0])]),
+    ],
+    [
+      "four versions",
+      films(
+        ["原声版", "普通话版", "粤语版", "日语版"].flatMap((l) => relabel(original, "原声版", l)),
+      ),
+    ],
+    ["a film edit", films([...original, ...mandarin], "沙丘之子 电影版")],
+    [
+      "both versions mapped across the season",
+      films([...original, ...mandarin]),
+      [segment({ targetEpisodeStart: 3 })],
+    ],
+    [
+      "part of a longer season",
+      films([...original, ...mandarin]),
+      [segment()],
+      children({ seasons: [{ season: 1, episodeCount: 8, airYear: 2003 }] }),
+    ],
+    [
+      "entries mapped one by one out of order",
+      films([...original, ...mandarin]),
+      [3, 2, 1].map((position, i) =>
+        segment({ episodeStart: i + 1, episodeEnd: i + 1, targetEpisodeStart: position }),
+      ),
+    ],
+    [
+      "episodes far shorter than the entries",
+      films([...original, ...mandarin]),
+      [segment()],
+      children({
+        seasonEpisodes: {
+          1: [1, 2, 3].map((episode) => ({
+            episode,
+            title: null,
+            airDate: null,
+            runtimeMinutes: 45,
+          })),
+        },
+      }),
+    ],
+  ])("%s keeps the media_type_mismatch no review overrides", (_name, info, segments, catalog) => {
+    expect(codes(info, segments, catalog)).toEqual(["media_type_mismatch"]);
+  });
+});
+
+// #573: 《五十公里桃花坞6》 keeps its Douban baseline and lists the seasons of the TMDB series it holds
+// (tv:126398). Tencent mzc00200ljlpzr3 is S2, 13 entries as listed live. TMDB's 13 episodes are given
+// the entries' dates, which the review of change request c033aee3 found equal; titles are generic, so
+// only the dates can show the parts.
+describe("Evidence Gate Step 2: split parts counted in a Douban baseline (#573)", () => {
+  const labels: [string, string][] = [
+    ["第1期：坞民齐聚海岛合睡大通铺，花式抢活内卷", "2022-06-19"],
+    ["第2期上：郭麒麟回归，桃花坞联欢会开启", "2022-06-26"],
+    ["第2期下：孟子义夸张翰版道明寺比王鹤棣演的好", "2022-06-26"],
+    ["第3期：汪苏泷变卷王？坞民集体挑战海上睡觉", "2022-07-03"],
+    ["第4期：沙滩运动会！宋丹丹王传君联手", "2022-07-10"],
+    ["第5期：桃花坞维密秀！宋丹丹携新西游记霸气入场", "2022-07-17"],
+    ["第6期上：王鹤棣为辣目争风吃醋，孟子义宋丹丹起冲突？", "2022-07-24"],
+    ["第6期下：李雪琴徐志胜史上最伤感脱口秀引泪崩", "2022-07-24"],
+    ["第7期上：三傻串吧开业！汪苏泷李雪琴650遇危机", "2022-07-31"],
+    ["第7期下：海边音乐会！汪苏泷催泪新歌首唱", "2022-07-31"],
+    ["第8期：宋丹丹回应尴尬9分钟，坞民水枪战玩儿嗨", "2022-08-07"],
+    ["第9期：王鹤棣吃醋郭麒麟，徐志胜汪苏泷踹开导演门", "2022-08-14"],
+    ["第10期：王鹤棣王传君凌晨大闹桃花坞惹哭宋丹丹", "2022-08-21"],
+  ];
+  const collection: CollectionInfo = {
+    namespace: "tencent",
+    canonicalId: "mzc00200ljlpzr3",
+    title: "五十公里桃花坞 第2季",
+    year: 2022,
+    mediaType: "tv",
+    featureEpisodeCount: 13,
+    featureEpisodes: labels.map(([title, airDate], i) => ({
+      index: i + 1,
+      title,
+      longTitle: title,
+      airDate,
+    })),
+  };
+  const seasons = [10, 13, 20, 20, 23, 24].map((episodeCount, i) => ({
+    season: i + 1,
+    episodeCount,
+    airYear: 2021 + i,
+  }));
+  const media = (overrides: Partial<MediaNumbering> = {}): MediaNumbering => ({
+    baseline: "douban",
+    title: "五十公里桃花坞6",
+    originalTitle: "五十公里桃花坞",
+    seasons,
+    externalIds: [{ namespace: "tmdb", nativeId: "tv:126398", status: "confirmed" }],
+    ...overrides,
+  });
+  const dated = labels.map(([, airDate], i) => ({
+    episode: i + 1,
+    title: `第 ${i + 1} 集`,
+    airDate,
+  }));
+  const catalog = (
+    numbering: MediaNumbering | null = media(),
+    episodes: readonly SeasonEpisode[] = dated,
+  ): CatalogEvidence => {
+    const tmdb: CatalogEvidence = {
+      namespace: "tmdb",
+      canonicalId: "tv:126398",
+      mediaType: "tv",
+      title: "五十公里桃花坞",
+      year: 2021,
+      seasons,
+      seasonEpisodes: { 2: episodes },
+      externalIds: { tmdb: "tv:126398" },
+    };
+    return { ...tmdb, alignedSeasons: alignedCatalogSeasons(numbering, tmdb) };
+  };
+  const split = (from: CatalogEvidence, info = collection) =>
+    splitInstallmentConflicts(from, info, [
+      {
+        season: 2,
+        episodeStart: 1,
+        episodeEnd: 13,
+        targetEpisodeStart: 1,
+        baseline: "douban",
+        nonLinear: false,
+      },
+    ]).map((c) => c.code);
+
+  test("五十公里桃花坞 S2: TMDB's episodes verify the parts on seasons the media numbers alike", () => {
+    expect(catalog().alignedSeasons).toEqual({ baseline: "douban", seasons: [1, 2, 3, 4, 5, 6] });
+    expect(split(catalog())).toEqual([]);
+  });
+
+  test("a season TMDB counts by whole installments is still a misalignment", () => {
+    const whole = [...new Set(labels.map(([, airDate]) => airDate))].map((airDate, i) => ({
+      episode: i + 1,
+      title: `第 ${i + 1} 期`,
+      airDate,
+    }));
+    const padded = [...whole, ...[11, 12, 13].map((episode) => ({ ...whole[9]!, episode }))];
+    expect(split(catalog(media(), padded))).toEqual(["segment_split_installment_entries"]);
+  });
+
+  test.each<[string, MediaNumbering | null]>([
+    ["no media", null],
+    ["TMDB not held", media({ externalIds: [] })],
+    [
+      "TMDB held unconfirmed",
+      media({ externalIds: [{ namespace: "tmdb", nativeId: "tv:126398", status: "delisted" }] }),
+    ],
+    [
+      "another series held",
+      media({ externalIds: [{ namespace: "tmdb", nativeId: "tv:1", status: "confirmed" }] }),
+    ],
+    ["a baseline neither side counts in", media({ baseline: "bangumi" })],
+    ["one entry of its own", media({ seasons: [{ season: 1, episodeCount: 24, airYear: 2026 }] })],
+    [
+      "a season counted otherwise",
+      media({ seasons: seasons.map((s) => (s.season === 5 ? { ...s, episodeCount: 12 } : s)) }),
+    ],
+    [
+      "a season aired in another year",
+      media({ seasons: seasons.map((s) => (s.season === 2 ? { ...s, airYear: 2023 } : s)) }),
+    ],
+    ["the season not listed", media({ seasons: seasons.filter((s) => s.season !== 2) })],
+  ])("%s: the numbering is not proven, so the parts stay unverified", (_name, numbering) => {
+    expect(split(catalog(numbering))).toEqual(["segment_split_installment_unverified"]);
+  });
+
+  test("parts named alike but aired on other days, undated or without episodes stay unverified", () => {
+    const named = dated.map((ep, i) => ({ ...ep, title: labels[i]![0].split("：")[0]! }));
+    expect(split(catalog(media(), named))).toEqual([]);
+    const nextYear = named.map((ep) => ({ ...ep, airDate: ep.airDate.replace("2022", "2023") }));
+    expect(split(catalog(media(), nextYear))).toEqual(["segment_split_installment_unverified"]);
+    const undated = {
+      ...collection,
+      featureEpisodes: collection.featureEpisodes.map((ep) => ({ ...ep, airDate: null })),
+    };
+    expect(split(catalog(media(), named), undated)).toEqual([
+      "segment_split_installment_unverified",
+    ]);
+    expect(split(catalog(media(), dated.slice(0, 2)))).toEqual([
+      "segment_split_installment_unverified",
     ]);
   });
 });

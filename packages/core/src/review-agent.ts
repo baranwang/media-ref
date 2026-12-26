@@ -55,7 +55,11 @@ import {
   mappedPositions,
 } from "./derivative-work.ts";
 import { ensureDemandExplorableNowInTx, reopenDemandsAfterRevokeInTx } from "./demands.ts";
-import type { TmdbSeasonStructure } from "./duplicate-merge-policy.ts";
+import {
+  alignedCatalogSeasons,
+  type MediaNumbering,
+  type TmdbSeasonStructure,
+} from "./duplicate-merge-policy.ts";
 import {
   evaluateEvidenceGateStep1,
   evaluateEvidenceGateStep2,
@@ -85,6 +89,7 @@ import {
   type JobExecutionOutcome,
   type JobHandler,
 } from "./jobs.ts";
+import { loadMediaNumbering } from "./invalidation.ts";
 import { MAX_LEAD_NOTES_LENGTH, recordLead } from "./leads.ts";
 import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
 import {
@@ -1373,6 +1378,9 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
         conclusionStep: 0,
       });
     }
+    // A session reviews one work's requests: they share its media.
+    const mediaNumbering =
+      movie || !members[0]!.mediaId ? null : await loadMediaNumbering(ctx.db, members[0]!.mediaId);
     const single = members.length === 1;
     const modeTools =
       mode === "approved" ? APPROVED_CONCLUSION_TOOL_DEFINITIONS : CONCLUSION_TOOL_DEFINITIONS;
@@ -1454,6 +1462,7 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
         seasonEpisodes,
         lastAired,
         checkedAt: ctx.now.toISOString(),
+        mediaNumbering,
         catalogAliases: catalogEntryAliases
           .filter((entry) => entry.step < conclusionStep)
           .flatMap((entry) => entry.aliases),
@@ -2205,6 +2214,8 @@ interface SessionFetches {
    * stored before its catalog evidence kept aliases still matches a collection by them (#471).
    */
   catalogAliases?: readonly string[];
+  /** How the work's media numbers its seasons, null without a media yet (#573). */
+  mediaNumbering?: MediaNumbering | null;
 }
 
 /** Whether the session fetched the collection and every season of these segments. */
@@ -2229,6 +2240,7 @@ function fetchBlocker(
 function withSessionSeasons(catalog: CatalogEvidence, fetched: SessionFetches): CatalogEvidence {
   return {
     ...withSessionAliases(catalog, fetched),
+    alignedSeasons: alignedCatalogSeasons(fetched.mediaNumbering, catalog),
     seasonEpisodes: fetched.seasonEpisodes,
     seasonsWithoutEpisodeList: [...fetched.seasonsWithoutEpisodeList],
     reviewedSeasons: [...fetched.seasons],
