@@ -641,6 +641,8 @@ function buildSystemPrompt(
     "   The reverse also happens: one entry holding two episodes (titled like 01-02) pulls every later position one back. Map the first of the pair to that entry and leave the second unmapped; two episodes cannot share a position.",
     "   Example: 银魂 on Bilibili opens 01-02, 03, 04 … and ends at 201. For TMDB season 1 (49 episodes) the right segments are episodes 1–1 at position 1 and 3–49 at positions 2–48.",
     "   Platform publication dates and intermediate installments do not verify a whole season. Check the final broadcast installment or its distinctive subtitle; use a finite range for a partial collection.",
+    "   futureCatalogYear (on a request) means the catalog dates the mapped season later than today's date, which it gives. Nothing already released can have that year: either the catalog's year is wrong, or its season is not released yet. So that year against an earlier platform year is not by itself evidence of another work, and a catalog without episode dates (episodesUnavailable) is no reason to keep it as one. Treat it as a catalog error, and explain year_mismatch and segment_year_mismatch that way, only when the collection already holds the whole season as released feature episodes, its title and type match, its feature episode count equals the season's episodeCount (if that is unknown, the cast, directors or synopsis must match instead), and no cast, director or synopsis the two sides show disagrees.",
+    "   It stays a real conflict when the season may simply be unreleased: the catalog title names a later season or part than the collection, the catalog dates its episodes in the future, or the collection is an earlier season, version or same-title work (search_catalog finds an entry of that title from the collection's year). Then, or when the title, type, episode count or people differ, reject as usual.",
     "   For variety shows or collections covering a complete season whose episode count diverges from TMDB because broadcast parts (第N期上/下) and extras/prologues are grouped differently (e.g. 20 broadcast parts covering the whole run while TMDB lists 47 with extras), do NOT truncate episodeEnd to a shorter linear prefix like 1..20; approve or correct with { season, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1, nonLinear: true }.",
     "   A season still airing (get_catalog_season reports stillAiring) is mapped open-ended: episodeEnd: null covers the episodes aired so far and grows with the season. A collection that reaches stillAiring.lastAiredEpisode covers that season: do not reject it for holding fewer positions than episodeCount, and do not cut episodeEnd to the aired count.",
     "   stillAiring.lastAiredEpisode 0 means the season has not premiered. A collection whose title, year and type match, with no episodes yet, covers it with that open end: approve it when the identity holds. A missing or short episode count is then expected, not a conflict that makes the mapping wrong.",
@@ -668,8 +670,9 @@ function buildUserPrompt(
   cr: ChangeRequestRecord,
   conflictCodes: readonly string[],
   comments: readonly PendingComment[],
+  now: Date,
 ): string {
-  return `Review this change request:\n${JSON.stringify(requestPayload(cr, conflictCodes, comments), null, 2)}`;
+  return `Review this change request:\n${JSON.stringify(requestPayload(cr, conflictCodes, comments, now), null, 2)}`;
 }
 
 function buildGroupUserPrompt(
@@ -679,25 +682,54 @@ function buildGroupUserPrompt(
     comments: readonly PendingComment[];
     correctionUsed: boolean;
   }>,
+  now: Date,
 ): string {
   const payload = {
     // The same work: its catalog evidence once, not per request.
     catalog: reviews[0]!.cr.evidence?.catalog ?? null,
     changeRequests: reviews.map((r, i) => {
-      const { catalog: _, ...rest } = requestPayload(r.cr, r.conflictCodes, r.comments);
+      const { catalog: _, ...rest } = requestPayload(r.cr, r.conflictCodes, r.comments, now);
       return { request: i + 1, ...rest, ...(r.correctionUsed ? { correctionUsed: true } : {}) };
     }),
   };
   return `Review these change requests for the same catalog entry:\n${JSON.stringify(payload, null, 2)}`;
 }
 
+/**
+ * The mapped season's catalog year when it is still to come while the platform's is not: the model
+ * has no clock, and took 豆瓣's 2030 on a show fully released in 2026 for another work (#581). Null
+ * when the catalog also lists a season already out: the future one is then a season to come.
+ */
+function futureCatalogYear(
+  cr: ChangeRequestRecord,
+  now: Date,
+): { catalogYear: number; today: string } | null {
+  const catalog = cr.evidence?.catalog as CatalogEvidence | null | undefined;
+  const platformYear = (cr.evidence?.collection as { year?: number | null } | null | undefined)
+    ?.year;
+  const thisYear = now.getUTCFullYear();
+  if (!catalog?.seasons || platformYear == null || platformYear > thisYear) {
+    return null;
+  }
+  if (catalog.seasons.some((s) => s.season >= 1 && s.airYear != null && s.airYear <= thisYear)) {
+    return null;
+  }
+  const years = cr.segments.map((s) => segmentStartYear(catalog, s));
+  const catalogYear = years[0] ?? null;
+  return catalogYear !== null && years.every((y) => y !== null && y > thisYear)
+    ? { catalogYear, today: formatUtcDate(now) }
+    : null;
+}
+
 function requestPayload(
   cr: ChangeRequestRecord,
   conflictCodes: readonly string[],
   comments: readonly PendingComment[],
+  now: Date,
 ) {
   const evidence = cr.evidence ?? {};
   const gate = (evidence.gate ?? {}) as JsonObject;
+  const futureYear = futureCatalogYear(cr, now);
   return {
     changeRequest: {
       targetExternalKey: cr.targetExternalKey,
@@ -712,6 +744,7 @@ function requestPayload(
     conflictCodes,
     conflicts: gate.conflicts ?? [],
     gateReasons: gate.reasons ?? [],
+    ...(futureYear ? { futureCatalogYear: futureYear } : {}),
     catalog: evidence.catalog ?? null,
     collection: evidence.collection ?? null,
     status: cr.status,
@@ -1599,8 +1632,13 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
           {
             role: "user",
             content: single
-              ? buildUserPrompt(members[0]!.cr, members[0]!.conflictCodes, members[0]!.comments)
-              : buildGroupUserPrompt(members),
+              ? buildUserPrompt(
+                  members[0]!.cr,
+                  members[0]!.conflictCodes,
+                  members[0]!.comments,
+                  ctx.now,
+                )
+              : buildGroupUserPrompt(members, ctx.now),
           },
         ],
         tools: [...queryTools, ...conclusionTools],
