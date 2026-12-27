@@ -790,6 +790,67 @@ describe("iQIYI Tier 1 & Tier 2 adapter (#14)", () => {
     });
   });
 
+  test("one film's album takes its release year from publishTime, not the later listing day; a series keeps its first episode's (#582)", async () => {
+    // 名侦探柯南：侦探们的镇魂歌 (212389401) as album/baseinfo and avlistinfo answered on 2026-12-27, trimmed.
+    const read = async (
+      album: Record<string, unknown> = {},
+      episodes: Record<string, unknown>[] = [{}],
+    ) => {
+      const outbound = createFakeOutboundClient({
+        fetchExternal(request) {
+          const data = request.url.includes("/avlistinfo")
+            ? {
+                total: episodes.length,
+                hasMore: false,
+                epsodelist: episodes.map((episode, i) => ({
+                  tvId: 566433700 + i * 100,
+                  order: i + 1,
+                  name: "名侦探柯南：侦探们的镇魂歌",
+                  contentType: 1,
+                  duration: "01:51:04",
+                  period: "2016-11-01",
+                  publishTime: 1478831231000,
+                  ...episode,
+                })),
+              }
+            : {
+                albumId: 212389401,
+                name: "名侦探柯南：侦探们的镇魂歌",
+                channelId: 4,
+                videoCount: 1,
+                latestOrder: 1,
+                period: "2016-11-01",
+                publishTime: 1145030400000, // 2006-04-15T00:00:00+08:00
+                firstVideo: { tvId: 566433700, period: "2016-11-01" },
+                ...album,
+              };
+          return jsonResponse(request.url, { code: "A00000", data });
+        },
+      });
+      const result = await iqiyiAdapter.fetchCollection("212389401", outbound);
+      return result.status === "found" ? result.info : null;
+    };
+
+    expect(await read()).toMatchObject({
+      year: 2006,
+      mediaType: "tv",
+      mediaTypeFromGenre: true,
+      featureEpisodeCount: 1,
+    });
+    expect(await read({ channelId: 1 })).toMatchObject({ year: 2006, mediaType: "movie" });
+
+    // Not one film: several entries, an episode-length one, or a channel that says it is a series.
+    expect(await read({}, [{}, {}])).toMatchObject({ year: 2016, featureEpisodeCount: 2 });
+    expect(await read({}, [{ duration: "52:27" }])).toMatchObject({ year: 2016 });
+    for (const channelId of [2, 6]) {
+      expect(await read({ channelId }), `channel ${channelId}`).toMatchObject({ year: 2016 });
+    }
+    // A film whose album has no earlier date keeps its own year, so another year's work still differs.
+    expect(await read({ publishTime: 1478831231000 })).toMatchObject({ year: 2016 });
+    expect(await read({ publishTime: 1514736000000 })).toMatchObject({ year: 2016 });
+    expect(await read({ publishTime: undefined })).toMatchObject({ year: 2016 });
+  });
+
   test("fetches movie metadata via video/video/baseinfo for 00-suffix IDs and A00001 album fallbacks", async () => {
     const outbound = createFakeOutboundClient({
       fetchExternal(request) {
