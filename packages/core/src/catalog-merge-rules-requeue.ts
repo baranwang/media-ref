@@ -54,8 +54,11 @@ import { sql } from "kysely";
  *   whose own entry is confirmed on a later TMDB season, or one episode over the season its title's
  *   number names, moves there first, so the series' other seasons merge (`ownEntryOnHeldSeries`,
  *   `targetEntryOnTmdb`, #543).
+ * - 13: a season its title names that TMDB lacks, on the season TMDB calls 「Part N」, of its year
+ *   and count (`namedPartSeason`, #596). 9 to 12 are taken by #552, #553, #578 and #589, open when
+ *   this was written: a higher number reaches the demands whichever merges first.
  */
-export const CATALOG_MERGE_RULES_VERSION = 8;
+export const CATALOG_MERGE_RULES_VERSION = 13;
 
 /** Demands moved per sweep. The scheduler's daily budget still bounds how many run. */
 export const CATALOG_MERGE_RULES_REQUEUE_BATCH_SIZE = 100;

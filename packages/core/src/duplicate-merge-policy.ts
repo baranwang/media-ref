@@ -244,6 +244,24 @@ export interface ApprovedCatalogEntry {
   namespace: string;
   nativeId: string;
   segments: readonly NormalizedSegment[];
+  /**
+   * What each side says of the film, when the review agent approved a film and explained its
+   * `year_mismatch` (#594): code then decides whether they are one film (`isApprovedSameFilm`).
+   */
+  filmIdentity?: ApprovedFilmIdentity | null;
+}
+
+/** Who made a film and how long it runs, as one catalog lists it. */
+export interface FilmCredits {
+  directors: readonly string[];
+  cast: readonly string[];
+  runtimeMinutes: number | null;
+}
+
+/** The credits the review agent was shown for the request's collection and its catalog entry. */
+export interface ApprovedFilmIdentity {
+  collection: FilmCredits;
+  catalog: FilmCredits;
 }
 
 /** A placement the approved segments decided, and TMDB's seasons where the target takes them. */
@@ -1542,6 +1560,9 @@ export type PremierePlacementResult =
  * well differ from a start further in: TMDB numbers 「华灯初上」's three parts on in one season, so
  * 「第二季」 is S1 from E9. Null when the rule doesn't apply: not one catalog entry, a start past
  * episode 1, a season TMDB doesn't list, or a count that fits none of the above.
+ *
+ * A title's 「第四季」 is no other season than TMDB's S3 when TMDB has no season 4 and calls S3
+ * 「Part 4」, of the entry's year and count (`namedPartSeason`, #596).
  */
 export function placeCatalogEntryByPremiere(
   entry: SeasonPlacementSide,
@@ -1561,10 +1582,12 @@ export function placeCatalogEntryByPremiere(
   // different seasons contradict at least one of them. A show renamed at a later season numbers
   // its seasons anew from there, as TMDB's season names show (#464): 「中国新说唱 第一季」 is
   // tv:103863's S2 「中国新说唱2018」, after S1 「中国有嘻哈」.
+  const partSeason = namedPartSeason(entry, tmdbSeasons, tmdbNames);
   const titleSeason = [entry.title, entry.originalTitle].flatMap((t) => {
     const n = titleSeasonNumber(t);
     return n === null ||
       n === premiere.season ||
+      partSeason === premiere.season ||
       renamedSeasonNumber(t, premiere.season, tmdbSeasons, tmdbNames) === n
       ? []
       : [n];
@@ -1762,7 +1785,78 @@ export function placeCatalogEntrySeasonWithTmdb(
 ): TmdbCatalogEntryPlacement {
   const placed = placeByCountsWithTmdb(source, target, tmdbSeasons, tmdbNames, premiere);
   if (placed.placement || placed.refused || !tmdbSeasons) return placed;
-  return placeByNearCountWithTmdb(source, target, tmdbSeasons, tmdbNames, premiere) ?? placed;
+  return (
+    placeByNearCountWithTmdb(source, target, tmdbSeasons, tmdbNames, premiere) ??
+    placeByPartNameWithTmdb(source, target, tmdbSeasons, tmdbNames, premiere) ??
+    placed
+  );
+}
+
+/**
+ * The TMDB season a title's 「第N季」 is when TMDB numbers the show's seasons otherwise and names
+ * them by its parts (#596): 「亚森·罗宾 第四季」 (Lupin Season 4, 2026, 8 集) is tv:96677's S3
+ * 「Part 4」 (2026, 8), as TMDB's S1 holds Part 1 and 2. Only when:
+ *
+ * - the title and original title name season N, from 2 on, explicitly, never different ones, and
+ *   end there: not a part of a season (「第四季 Part 2」);
+ * - TMDB lists no regular season N, which would be the one the title names;
+ * - exactly one regular season, numbered below N, is called 「Part N」 or 「第N部分」 and nothing more;
+ * - that season has exactly the entry's air year and episode count.
+ *
+ * It says which season, never whether it is this show: use it on a confirmed series only.
+ */
+export function namedPartSeason(
+  entry: SeasonPlacementSide,
+  tmdbSeasons: readonly SeasonSnapshot[],
+  tmdbNames: TmdbSeasonNames | null,
+): number | null {
+  const only = catalogEntryOwnSeason(entry, { baseline: "tmdb", seasons: tmdbSeasons });
+  if (!tmdbNames || !only || only.airYear == null || only.episodeCount <= 0) return null;
+  const named = entryExplicitSeason(entry);
+  if (named === null || named < 2) return null;
+  const endsInSeason = [entry.title, entry.originalTitle].every(
+    (t) => titleSeasonNumber(t) === null || titleSeasonSuffix(t)?.explicit === true,
+  );
+  if (!endsInSeason) return null;
+  const regular = tmdbSeasons.filter((s) => s.season > 0);
+  if (regular.some((s) => s.season === named)) return null;
+  const parts = regular.filter((s) => partSeasonNumber(tmdbNames.names[s.season]) === named);
+  const part = parts.length === 1 ? parts[0]! : null;
+  return part &&
+    part.season < named &&
+    part.airYear === only.airYear &&
+    part.episodeCount === only.episodeCount
+    ? part.season
+    : null;
+}
+
+/** The part a season name is, whole: 「Part 4」, 「第 4 部分」, 「第四部分」 → 4. */
+function partSeasonNumber(name: string | undefined): number | null {
+  const m = /^(?:part\s*(\d{1,2})|第\s*([0-9一二三四五六七八九十]{1,3})\s*部分)$/iu.exec(
+    name?.trim() ?? "",
+  );
+  return m ? parseSmallNumeral(m[1] ?? m[2]!) : null;
+}
+
+/**
+ * `namedPartSeason` for an entry with no premiere on the series: `placeCatalogEntryByPremiere`
+ * places one that premiered with that season's episode 1, and any other speaks against it.
+ */
+function placeByPartNameWithTmdb(
+  source: SeasonPlacementSide,
+  target: SeasonPlacementSide,
+  tmdbSeasons: readonly SeasonSnapshot[],
+  tmdbNames: TmdbSeasonNames | null,
+  premiere: CatalogEntryPremiere | null,
+): TmdbCatalogEntryPlacement | null {
+  const season = premiere ? null : namedPartSeason(source, tmdbSeasons, tmdbNames);
+  if (season === null) return null;
+  return placeOnTmdbNumbering(
+    { season, rule: "same_year_and_count" },
+    target,
+    tmdbSeasons,
+    tmdbNames,
+  );
 }
 
 /**
@@ -1783,6 +1877,19 @@ function placeByNearCountWithTmdb(
   if (premiere && premiere.season !== placement.season) return null;
   const byName = tmdbNames ? tmdbSeasonNamePlacement(source, tmdbSeasons, tmdbNames, true) : null;
   if (byName && byName.season !== placement.season) return null;
+  return placeOnTmdbNumbering(placement, target, tmdbSeasons, tmdbNames);
+}
+
+/**
+ * `placement` on a target whose season numbers are TMDB's: it lists that season as TMDB does, or
+ * takes TMDB's seasons, which agree with its own once its own entry has moved. Null otherwise.
+ */
+function placeOnTmdbNumbering(
+  placement: CatalogEntrySeasonPlacement,
+  target: SeasonPlacementSide,
+  tmdbSeasons: readonly SeasonSnapshot[],
+  tmdbNames: TmdbSeasonNames | null,
+): TmdbCatalogEntryPlacement | null {
   const listed = target.seasons.find((s) => s.season === placement.season);
   if (listed)
     return tmdbSeasonsExtend([listed], tmdbSeasons)
@@ -3098,6 +3205,84 @@ function areYearsCompatible(
   return false;
 }
 
+/** The most two catalogs may differ on an approved film's year (`isApprovedSameFilm`). */
+const MAX_APPROVED_FILM_YEAR_GAP = 2;
+/** Runtimes this many minutes apart or closer are one cut's, rounded differently. */
+const SAME_FILM_RUNTIME_MINUTES = 3;
+
+/**
+ * Whether an approved request joins two records of one film whose years are up to two apart (#594):
+ * 豆瓣 26101916 「伦敦夜生活」 dates The World Ten Times Over by its US release (1965), TMDB
+ * movie:260305 by its British one (1963). The review agent must have approved the film and explained
+ * the `year_mismatch` (`filmIdentity`); code still wants, beyond every other merge check:
+ *
+ * - two films, one the request's media, the other holding the request's entry, confirmed;
+ * - the same original title, both given: a translated title alone is not enough;
+ * - credits that agree (`filmCreditsAgree`).
+ *
+ * Every other merge keeps the ±1 year (`areYearsCompatible`): only an approval passes `approved`.
+ */
+export function isApprovedSameFilm(
+  source: MergeCandidateMediaSnapshot,
+  target: MergeCandidateMediaSnapshot,
+  approved: ApprovedCatalogEntry | null | undefined,
+): boolean {
+  if (!approved?.filmIdentity || source.type !== "movie" || target.type !== "movie") return false;
+  const holder = [source, target].find((m) => m.id !== approved.mediaId);
+  if (!holder || ![source.id, target.id].includes(approved.mediaId)) return false;
+  const holdsEntry = holder.associations.some(
+    (a) =>
+      a.namespace === approved.namespace &&
+      a.nativeId === approved.nativeId &&
+      a.status === "confirmed",
+  );
+  if (!holdsEntry || source.year === null || target.year === null) return false;
+  if (Math.abs(source.year - target.year) > MAX_APPROVED_FILM_YEAR_GAP) return false;
+  const [a, b] = [source, target].map((m) => normalizeTitleForComparison(m.originalTitle ?? ""));
+  return !!a && a === b && filmCreditsAgree(approved.filmIdentity);
+}
+
+/**
+ * Whether two catalogs credit one film. Names compare only within a script: Douban writes 「沃尔夫·
+ * 里拉」 where TMDB has 「Wolf Rilla」, which says nothing either way. Directors, or casts, that can
+ * be compared and share nobody are another film's, and so is a runtime over a tenth off (a short
+ * its director later remade as a feature). Then a shared director or two shared actors confirm it.
+ * With fewer names comparable, both must still credit someone, for the review agent to have
+ * compared, and list the same runtime to within `SAME_FILM_RUNTIME_MINUTES`.
+ */
+function filmCreditsAgree({ collection, catalog }: ApprovedFilmIdentity): boolean {
+  const directors = sharedNames(collection.directors, catalog.directors);
+  const cast = sharedNames(collection.cast, catalog.cast);
+  if (directors === 0 || cast === 0) return false;
+  const [a, b] = [collection.runtimeMinutes, catalog.runtimeMinutes];
+  const runtimeGap = a !== null && b !== null ? Math.abs(a - b) : null;
+  if (runtimeGap !== null && runtimeGap > Math.max(a!, b!) / 10) return false;
+  if ((directors ?? 0) >= 1 || (cast ?? 0) >= 2) return true;
+  const credited = [collection, catalog].every((c) => c.directors.length + c.cast.length > 0);
+  return credited && runtimeGap !== null && runtimeGap <= SAME_FILM_RUNTIME_MINUTES;
+}
+
+/** How many names two lists share, or null when no name of one is in a script the other uses. */
+function sharedNames(a: readonly string[], b: readonly string[]): number | null {
+  const keys = (names: readonly string[]) =>
+    new Set(
+      names
+        .map((n) =>
+          n
+            .normalize("NFKC")
+            .toLowerCase()
+            .replace(/[\p{P}\p{S}\s]/gu, ""),
+        )
+        .filter((n) => n.length >= 2),
+    );
+  const script = (name: string) =>
+    /\p{Script=Han}/u.test(name) ? "han" : /\p{Script=Latin}/u.test(name) ? "latin" : "other";
+  const [left, right] = [keys(a), keys(b)];
+  const scripts = new Set([...right].map(script));
+  if (![...left].some((n) => scripts.has(script(n)))) return null;
+  return [...left].filter((n) => right.has(n)).length;
+}
+
 /** Checks type, year (±1 including season air years), and normalized title overlap. */
 export function areMediaSnapshotsCompatibleForAutoMerge(
   a: Pick<MergeCandidateMediaSnapshot, "type" | "title" | "originalTitle" | "year" | "seasons">,
@@ -4064,7 +4249,13 @@ export async function verifyAutoMergeEligibilityInTx(
     { extraTitlesA: extraTitlesSource, extraTitlesB: extraTitlesTarget },
   );
 
-  if (!compatibility.compatible) {
+  // An approved film's two dates (#594). Its original titles are equal, so titles agree too.
+  const yearsExplained =
+    !compatibility.compatible &&
+    compatibility.reason === "year_mismatch" &&
+    isApprovedSameFilm(source, target, input.approvedCatalogEntry);
+
+  if (!compatibility.compatible && !yearsExplained) {
     return {
       eligible: false,
       blockReason: compatibility.reason,

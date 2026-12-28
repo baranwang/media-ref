@@ -55,7 +55,7 @@ import {
   mappedPositions,
 } from "./derivative-work.ts";
 import { ensureDemandExplorableNowInTx, reopenDemandsAfterRevokeInTx } from "./demands.ts";
-import type { TmdbSeasonStructure } from "./duplicate-merge-policy.ts";
+import type { FilmCredits, TmdbSeasonStructure } from "./duplicate-merge-policy.ts";
 import {
   evaluateEvidenceGateStep1,
   evaluateEvidenceGateStep2,
@@ -626,7 +626,7 @@ function buildSystemPrompt(
     ...(mode === "approved" ? keepOrRevoke : decide),
     ...(movie
       ? [
-          "   The catalog entry is a movie: the collection's feature is the whole film, so the segments are empty, and that is right. There is no season to fetch or to correct; fetching the collection is enough.",
+          "   The catalog entry is a movie: the collection's feature is the whole film, so the segments are empty, and that is right. There is no season to fetch or to correct; fetching the collection is enough. When the conflict is year_mismatch, also fetch the request's own catalog entry with get_catalog_entry and compare original title, directors, cast and runtime: code merges the film's existing record on approval only when they agree.",
           "   A film's official page often goes up before the film, with only trailers or extras (collection.previewOnly: the platform marks it not released yet). It is still the film's page and plays the film once released, and the site shows it as trailers only until then: judge the identity, and do not reject it for having no feature yet.",
         ]
       : []),
@@ -1419,6 +1419,8 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
     const queries: Array<{ tool: string; arguments: Record<string, unknown> }> = [];
     /** Aliases get_catalog_entry showed for the request's own catalog entry, by turn (#471). */
     const catalogEntryAliases: Array<{ step: number; aliases: string[] }> = [];
+    /** The film credits get_catalog_entry showed for it, by turn (#594). */
+    const catalogFilmCredits: Array<{ step: number; credits: FilmCredits }> = [];
 
     /** Only what the model saw before the turn it concluded in counts. */
     const fetchedBefore = (conclusionStep: number): SessionFetches => {
@@ -1615,6 +1617,15 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
         },
         onQueryReplied: (call, result, step) => {
           const args = call.arguments ?? {};
+          if (
+            movie &&
+            call.name === "get_catalog_entry" &&
+            args.source === catalog.namespace &&
+            args.id === catalog.canonicalId
+          ) {
+            const credits = shownFilmCredits(result);
+            if (credits) catalogFilmCredits.push({ step, credits });
+          }
           // The request's own catalog entry: its aliases name the work as the gate's did (#471).
           if (
             call.name === "get_catalog_entry" &&
@@ -1945,6 +1956,13 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
           opinion,
           ...(rejected ? { correction: correction as unknown as JsonObject } : {}),
           ...(endorsed ? { endorsed: true } : {}),
+          ...(approved && movie
+            ? filmIdentityRecord(
+                memberCr,
+                fetchedBefore(member.conclusionStep),
+                catalogFilmCredits.findLast((c) => c.step < member.conclusionStep)?.credits,
+              )
+            : {}),
         },
       );
       outcomes.set(memberCr.id, { verdict: reviewAgent.verdict as ReviewVerdict, fallback });
@@ -2205,6 +2223,45 @@ interface SessionFetches {
    * stored before its catalog evidence kept aliases still matches a collection by them (#471).
    */
   catalogAliases?: readonly string[];
+}
+
+/**
+ * The people and runtime a catalog entry tool result lists for a film, or null for an error. TMDB
+ * gives `directorsAndCreators`; Douban and Bangumi `directors`.
+ */
+function shownFilmCredits(result: unknown): FilmCredits | null {
+  if (typeof result !== "object" || result === null || "error" in result) return null;
+  const entry = result as Record<string, unknown>;
+  const names = (raw: unknown) =>
+    Array.isArray(raw) ? raw.filter((n): n is string => typeof n === "string") : [];
+  const minutes = entry.runtimeMinutes;
+  return {
+    directors: names(entry.directorsAndCreators ?? entry.directors),
+    cast: names(entry.cast),
+    runtimeMinutes: typeof minutes === "number" && minutes > 0 ? minutes : null,
+  };
+}
+
+/**
+ * What the session was shown of both sides of an approved film whose years differ: the approval
+ * checks them itself before it merges the film's two records (`isApprovedSameFilm`, #594). Kept
+ * with the verdict, as the evidence of that merge. Empty when no year differs, or the model
+ * approved without looking at the catalog entry.
+ */
+function filmIdentityRecord(
+  cr: ChangeRequestRecord,
+  fetched: SessionFetches,
+  catalog: FilmCredits | undefined,
+): JsonObject {
+  const gate = cr.evidence?.gate as { conflicts?: Array<{ code?: unknown }> } | undefined;
+  const info = fetched.fetchedCollections.get(`${cr.namespace}:${cr.nativeId}`);
+  if (!info || !catalog || !gate?.conflicts?.some((c) => c.code === "year_mismatch")) return {};
+  const collection: FilmCredits = {
+    directors: info.directors ?? [],
+    cast: info.cast ?? [],
+    runtimeMinutes: info.runtimeMinutes ?? null,
+  };
+  return { filmIdentity: { collection, catalog } as unknown as JsonObject };
 }
 
 /** Whether the session fetched the collection and every season of these segments. */

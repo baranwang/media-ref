@@ -55,7 +55,9 @@ import {
   parseMediaSeasonsJson,
   resolveCanonicalMediaIdInTx,
   tmdbSeasonStructure,
+  type ApprovedFilmIdentity,
   type CatalogEntrySeasonPlacement,
+  type FilmCredits,
   type MergeCandidateMediaSnapshot,
   type TmdbSeasonStructure,
 } from "./duplicate-merge-policy.ts";
@@ -362,18 +364,43 @@ function reviewAgentApproved(evidence: JsonObject | null): boolean {
 }
 
 /**
- * Whether the review agent approved this request and explained its `title_mismatch` (#445): the
- * request itself then says the collection and the catalog entry are one work under two titles.
+ * Whether the review agent approved this request and explained this conflict. For `title_mismatch`
+ * (#445) the request itself then says the collection and the catalog entry are one work under two
+ * titles.
  */
-function reviewAgentApprovedTitleMismatch(evidence: JsonObject | null): boolean {
+function reviewAgentExplained(
+  evidence: JsonObject | null,
+  code: "title_mismatch" | "year_mismatch",
+): boolean {
   const review = parseJsonObject(evidence?.reviewAgent);
   if (!review || review.verdict !== "approve" || !Array.isArray(review.reasons)) return false;
   return review.reasons.some((raw) => {
     const r = parseJsonObject(raw);
-    return (
-      r?.code === "title_mismatch" && typeof r.reason === "string" && r.reason.trim().length > 0
-    );
+    return r?.code === code && typeof r.reason === "string" && r.reason.trim().length > 0;
   });
+}
+
+/**
+ * The credits the review agent was shown for a film it approved after explaining the
+ * `year_mismatch` (`reviewAgent.filmIdentity`, #594); null for any other request.
+ */
+function approvedFilmIdentity(evidence: JsonObject | null): ApprovedFilmIdentity | null {
+  if (!reviewAgentExplained(evidence, "year_mismatch")) return null;
+  const recorded = parseJsonObject(parseJsonObject(evidence?.reviewAgent)?.filmIdentity);
+  const names = (raw: unknown) =>
+    Array.isArray(raw) ? raw.filter((n): n is string => typeof n === "string") : [];
+  const credits = (raw: unknown): FilmCredits | null => {
+    const side = parseJsonObject(raw);
+    return (
+      side && {
+        directors: names(side.directors),
+        cast: names(side.cast),
+        runtimeMinutes: typeof side.runtimeMinutes === "number" ? side.runtimeMinutes : null,
+      }
+    );
+  };
+  const [collection, catalog] = [credits(recorded?.collection), credits(recorded?.catalog)];
+  return collection && catalog ? { collection, catalog } : null;
 }
 
 /**
@@ -2642,7 +2669,7 @@ export async function approveChangeRequestInTransaction(
       const rawEvidence = input.evidence !== undefined ? input.evidence : cr.evidence;
       const parsedEvidence = parseJsonObject(rawEvidence);
       const collectionEvidenceRaw = parseJsonObject(parsedEvidence?.collection);
-      const bridgesTitles = reviewAgentApprovedTitleMismatch(parsedEvidence);
+      const bridgesTitles = reviewAgentExplained(parsedEvidence, "title_mismatch");
       const collectionTitles = collectionEvidenceRaw
         ? [
             collectionEvidenceRaw.title,
@@ -2744,7 +2771,13 @@ export async function approveChangeRequestInTransaction(
           targetTmdbSeasons,
           // Where the request the review agent approved puts the entry on its media (#540).
           approvedCatalogEntry: reviewAgentApproved(parsedEvidence)
-            ? { mediaId, namespace, nativeId, segments: requestedSegments }
+            ? {
+                mediaId,
+                namespace,
+                nativeId,
+                segments: requestedSegments,
+                filmIdentity: approvedFilmIdentity(parsedEvidence),
+              }
             : null,
           now,
         });
