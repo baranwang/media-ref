@@ -107,6 +107,18 @@ describe("a catalog title joining both halves of an installment (#592)", () => {
     expect(check(listing(youkuS4, youkuS4.featureEpisodes.slice(0, 46)))).toBe(UNVERIFIED);
   });
 
+  test("a clip or preview carrying a half's name is not that half", () => {
+    const { longTitle, title } = youkuS4.featureEpisodes[46]!;
+    for (const change of [
+      { durationSeconds: 60 },
+      { durationSeconds: null },
+      { longTitle: "下：总决赛预告片段" },
+      { title: `${title} 预告` },
+      { longTitle: `${longTitle ?? title} 片段` },
+    ])
+      expect(check(changed(youkuS4, 47, change))).toBe(UNVERIFIED);
+  });
+
   test("halves of different installments, or named otherwise, are refused", () => {
     const upper9 = youkuS4.featureEpisodes[39]!.title!;
     const lower10 = youkuS4.featureEpisodes[46]!.title!;

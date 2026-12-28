@@ -383,7 +383,8 @@ const JOINED_HALVES_PATTERN =
  * (#592): Youku lists 「上：朱松玮来袭 最后的战役」 and 「下：曹芳的嘴 米兰的拼与追梦的心」, among
  * extras. Each pair must be next to each other, 上 then 下, in the catalog's order, both named as the
  * catalog names them (punctuation aside, no typo allowed), each half's name one of its own. An entry
- * whose labels name another part or another installment is not that half, nor is an extra.
+ * whose labels name another part or another installment is not that half, nor is an extra, a clip or
+ * preview, or an entry of unknown length or under STUB_MIN_BROADCAST_SECONDS.
  */
 function joinedHalvesReachFinale(
   regular: readonly SeasonEpisode[],
@@ -400,6 +401,14 @@ function joinedHalvesReachFinale(
   ) => {
     if (!entry || isVarietyExtraEpisode(entry)) return false;
     const labels = [entry.title, entry.longTitle].filter((label): label is string => !!label);
+    // A clip or preview may carry the half's own name: it is not the broadcast.
+    if (
+      (entry.durationSeconds ?? 0) < STUB_MIN_BROADCAST_SECONDS ||
+      labels.some((label) =>
+        PREVIEW_CLIP_PATTERN.test(withoutCollectionTitle(label, collectionTitle)),
+      )
+    )
+      return false;
     return (
       labels.every((label) => {
         const part = leadingPart(label, collectionTitle);
