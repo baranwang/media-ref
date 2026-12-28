@@ -84,8 +84,10 @@ export const CATALOG_SEASON_RECHECK_JOB_TYPE = "catalog_season_recheck";
  *   are dated a year off the entry's at its count (#433).
  * - 4: on media holding its series' TMDB ID, a Douban entry's premiere date first (ADR 0009), and
  *   Douban-baseline media of one entry that took its series' TMDB ID as candidates too.
+ * - 7: on media holding its series' TMDB ID, an entry whose title numbers a season TMDB lacks but
+ *   names 「Part N」 is placed by its premiere date there (#596). 5 and 6 belong to #552 and #553.
  */
-export const CATALOG_SEASON_RULES_VERSION = 4;
+export const CATALOG_SEASON_RULES_VERSION = 7;
 
 /** Entries queued per sweep. */
 export const CATALOG_SEASON_RECHECK_BATCH_SIZE = 25;
