@@ -60,6 +60,7 @@ export default defineConfig({
       // Change requests the review agent reviews with a model per UTC day (ADR 0003). Beyond it they
       // wait for the next day; nothing is left for a person (CONSTITUTION.md).
       REVIEW_AGENT_DAILY_BUDGET: bindings.text("1000"),
+      DOCKER_AGENT_JOBS: bindings.text(""),
       ENABLE_DAILY_TMDB_EXPORTS_SYNC: bindings.text("false"),
       // Bilibili answers HTTP 412 and Youku its CAPTCHA to Cloudflare egress IPs; send them out of
       // greencloud-hk instead.

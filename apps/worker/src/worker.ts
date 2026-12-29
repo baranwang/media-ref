@@ -2,8 +2,9 @@ import type {
   ExecutionContext,
   MessageBatch,
   ScheduledController,
+  Tracing,
 } from "@cloudflare/workers-types";
-import { tracing } from "cloudflare:workers";
+import type { AgentJobType } from "./config.ts";
 import {
   AVAILABILITY_REFRESH_JOB_TYPE,
   claimDueJobs,
@@ -106,6 +107,7 @@ export interface BackgroundWorkerConfig {
   defaultRetryDelayMs?: number;
   errorWriteRetryDelayMs?: number;
   jobTypes?: readonly string[];
+  dockerAgentJobs?: readonly AgentJobType[];
   catalog?: CatalogGatewayConfig;
   tmdb?: TmdbGatewayConfig;
   enableDailyTmdbSync?: boolean;
@@ -118,6 +120,7 @@ export interface BackgroundWorkerConfig {
 }
 
 export interface BackgroundWorkerDeps {
+  tracing?: Tracing;
   db: Db;
   /**
    * Opens a database handle on a new connection, used once to retry recording a failed run after
@@ -224,19 +227,8 @@ function isValidWriteBack(value: unknown): value is JobWriteBack {
   );
 }
 
-async function runScheduledStep(event: string, jobType: string, step: () => Promise<unknown>) {
-  try {
-    await step();
-  } catch (error) {
-    logJobError(event, null, jobType, error);
-  }
-}
-
-export function logJobError(event: string, jobId: string | null, jobType: string, error: unknown) {
-  logJobEvent("error", event, jobId, jobType, error);
-}
-
-function logJobEvent(
+export function logJobEvent(
+  tracing: Tracing | undefined,
   level: "error" | "warn",
   event: string,
   jobId: string | null,
@@ -256,7 +248,7 @@ function logJobEvent(
   // The step that threw (see inJobPhase), e.g. `commit.decide.approve`: only fixed step names.
   const phase = jobPhaseOf(error);
   // Issues alerts carry only the message, so name the step and job type there; the span gets the jobId.
-  tracing.getActiveSpan()?.setAttributes({
+  tracing?.getActiveSpan()?.setAttributes({
     "job.event": event,
     "job.type": jobType,
     "job.id": jobId ?? undefined,
@@ -281,8 +273,10 @@ function boundWriteBack(writeBack: JobWriteBack): JobWriteBack {
 const sleep = (ms: number) =>
   ms > 0 ? new Promise<void>((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
 
-export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWorker {
-  const batchSize = deps.config?.batchSize ?? DEFAULT_JOB_BATCH_SIZE;
+type RunnerDeps = Omit<BackgroundWorkerDeps, "queue">;
+
+function createJobRunner(deps: RunnerDeps, queue?: JobQueueSender) {
+  const logJobError = logJobEvent.bind(null, deps.tracing, "error");
   const leaseDurationMs = deps.config?.leaseDurationMs ?? DEFAULT_LEASE_DURATION_MS;
   const dispatchLeaseDurationMs =
     deps.config?.dispatchLeaseDurationMs ?? DEFAULT_DISPATCH_LEASE_DURATION_MS;
@@ -303,10 +297,6 @@ export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWo
     ),
   };
   const executionLeaseMs = (jobType: string) => leaseDurationMsByType[jobType] ?? leaseDurationMs;
-  // Every job's lease restarts on delivery (#284). Before that only these did; their messages
-  // without a dispatch deadline are dispatched again, while older ones of other types run under
-  // the lease they were claimed with.
-  const sessionJobTypes = new Set<string>([EXPLORATION_JOB_TYPE, REVIEW_AGENT_JOB_TYPE]);
   // A demand must outlive its job's dispatch lease plus its execution lease; otherwise the
   // scheduler supersedes a session that is still queued or running and throws its result away.
   // Claiming or starting the job renews it for as long again (renewDemandLeases).
@@ -385,15 +375,11 @@ export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWo
    * would stay leased, its error lost, until the execution lease expired.
    */
   const recordJobError = async (
-    message: JobQueueMessage,
+    job: JobRef,
     writeBack: JobWriteBack,
     now: Date,
-  ): Promise<"applied" | "stale" | "queued" | "lost"> => {
-    const job = {
-      id: message.jobId,
-      jobType: message.jobType,
-      leaseGeneration: message.leaseGeneration,
-    };
+    message?: JobQueueMessage,
+  ): Promise<"applied" | "stale" | "queued" | "recoverAfterExpiry"> => {
     try {
       return (await writeBackJob(job, writeBack, now)).applied ? "applied" : "stale";
     } catch (error) {
@@ -416,18 +402,18 @@ export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWo
         }
       }
     }
+    if (!queue || !message) return "recoverAfterExpiry";
     try {
-      await deps.queue.send(
+      await queue.send(
         { ...message, writeBack: boundWriteBack(writeBack) },
         { delaySeconds: WRITE_BACK_DELAY_SECONDS },
       );
       return "queued";
     } catch (error) {
       logJobError("job_error_write_back_dispatch_failed", job.id, job.jobType, error);
-      return "lost";
+      return "recoverAfterExpiry";
     }
   };
-  const dispatchFailureRetryDelayMs = deps.config?.dispatchFailureRetryDelayMs ?? 0;
   const defaultRetryDelayMs = deps.config?.defaultRetryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
   const handlers: JobHandlerRegistry = {
     [EVIDENCE_CHECK_JOB_TYPE]: createEvidenceCheckJobHandler({
@@ -494,6 +480,164 @@ export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWo
     ...deps.handlers,
   };
 
+  async function execute(currentJob: BackgroundJob, message?: JobQueueMessage) {
+    const { id, jobType, leaseGeneration, payload, leaseExpiresAt, attempts, maxAttempts } =
+      currentJob;
+    const job = { id, jobType, leaseGeneration, payload, leaseExpiresAt };
+    const exhausted = attempts >= maxAttempts;
+    try {
+      const outcome = await inJobPhase("handler", () =>
+        handlers[jobType]!({
+          db: deps.db,
+          outbound: deps.outbound,
+          job,
+          now: resolveNow(deps.now),
+        }),
+      );
+      const now = resolveNow(deps.now);
+      if (outcome.status === "completed") {
+        const result = await inJobPhase("commit", () =>
+          completeJobWithFencing(deps.db, {
+            jobId: id,
+            leaseGeneration,
+            result: outcome.result,
+            now,
+            lockFirst: outcome.lockFirst,
+            onCommit: outcome.onCommit,
+          }),
+        );
+        return result.applied ? "completed" : "discarded";
+      }
+      if (outcome.status === "retry" && !exhausted) {
+        const result = await writeBackJob(
+          job,
+          {
+            action: "reschedule",
+            runAfter: (
+              outcome.runAfter ?? new Date(now.getTime() + (outcome.delayMs ?? defaultRetryDelayMs))
+            ).toISOString(),
+            errorMessage: outcome.errorMessage,
+          },
+          now,
+        );
+        return result.applied ? "rescheduled" : "discarded";
+      }
+      const result = await writeBackJob(
+        job,
+        { action: "fail", errorMessage: outcome.errorMessage },
+        now,
+      );
+      return result.applied ? "failed" : "discarded";
+    } catch (error) {
+      // A lock wait that hit its lock_timeout (55P03, e.g. the evidence decision's, #242) is
+      // expected contention: the transaction rolled back and the retry normally takes the lock.
+      // Log it as a warning while the job will be rescheduled, so it raises no alert; the run
+      // that exhausts the job's attempts still logs job_execution_failed. The stored message
+      // keeps the SQLSTATE so failure counts can tell contention from real failures.
+      const lockContention = isLockNotAvailableError(error);
+      if (lockContention && !exhausted) {
+        logJobEvent(
+          deps.tracing,
+          "warn",
+          "job_lock_contention_rescheduled",
+          job.id,
+          job.jobType,
+          error,
+        );
+      } else {
+        logJobError("job_execution_failed", job.id, job.jobType, error);
+      }
+      const rawErrorMessage = error instanceof Error ? error.message : String(error);
+      const errorMessage = lockContention
+        ? `${LOCK_CONTENTION_ERROR_PREFIX}${rawErrorMessage}`
+        : rawErrorMessage;
+      const errorNow = resolveNow(deps.now);
+
+      const recorded = await recordJobError(
+        job,
+        exhausted
+          ? { action: "fail", errorMessage }
+          : {
+              action: "reschedule",
+              runAfter: new Date(errorNow.getTime() + defaultRetryDelayMs).toISOString(),
+              errorMessage,
+            },
+        errorNow,
+        message,
+      );
+
+      if (recorded === "applied") return exhausted ? "failed" : "rescheduled";
+      if (recorded === "stale") return "discarded";
+      if (recorded === "queued") return "writeBackQueued";
+      return "errorUnrecorded";
+    }
+  }
+
+  return {
+    execute,
+    executionLeaseMs,
+    explorationConfig,
+    renewDemandLeases,
+    handlers,
+    writeBackJob,
+    dispatchLeaseDurationMs,
+    logJobError,
+  };
+}
+
+export function createAgentRunner(deps: RunnerDeps) {
+  const { execute, executionLeaseMs, renewDemandLeases } = createJobRunner(deps);
+  return async (jobType: AgentJobType) => {
+    const now = resolveNow(deps.now);
+    const [job] = await claimDueJobs(deps.db, {
+      now,
+      batchSize: 1,
+      jobTypes: [jobType],
+      leaseDurationMs: executionLeaseMs(jobType),
+      onClaimed: (trx, jobs) => renewDemandLeases(trx, jobs, now),
+    });
+    if (!job) return null;
+    return { jobId: job.id, jobType, outcome: await execute(job) };
+  };
+}
+
+async function hasDuePendingExploration(db: Db, now: Date) {
+  const pending = await db
+    .selectFrom("background_jobs")
+    .select("id")
+    .where("job_type", "=", EXPLORATION_JOB_TYPE)
+    .where("status", "=", "pending")
+    .where("run_after", "<=", now)
+    .limit(1)
+    .executeTakeFirst();
+  return pending !== undefined;
+}
+
+export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWorker {
+  const batchSize = deps.config?.batchSize ?? DEFAULT_JOB_BATCH_SIZE;
+  const {
+    execute,
+    executionLeaseMs,
+    explorationConfig,
+    renewDemandLeases,
+    handlers,
+    writeBackJob,
+    dispatchLeaseDurationMs,
+    logJobError,
+  } = createJobRunner(deps, deps.queue);
+  const dispatchFailureRetryDelayMs = deps.config?.dispatchFailureRetryDelayMs ?? 0;
+  // Every job's lease restarts on delivery (#284). Before that only these did; their messages
+  // without a dispatch deadline are dispatched again, while older ones of other types run under
+  // the lease they were claimed with.
+  const sessionJobTypes = new Set<string>([EXPLORATION_JOB_TYPE, REVIEW_AGENT_JOB_TYPE]);
+  async function runScheduledStep(event: string, jobType: string, step: () => Promise<unknown>) {
+    try {
+      await step();
+    } catch (error) {
+      logJobError(event, null, jobType, error);
+    }
+  }
+
   return {
     async scheduled(controller) {
       const now = resolveScheduledNow(controller, deps.now);
@@ -545,13 +689,18 @@ export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWo
             requeueCatalogDemandsForMergeRules(deps.db, { now }),
           );
         }
-        await runScheduledStep("exploration_schedule_failed", EXPLORATION_JOB_TYPE, () =>
-          scheduleExplorationJobs(deps.db, {
+        await runScheduledStep("exploration_schedule_failed", EXPLORATION_JOB_TYPE, async () => {
+          if (
+            deps.config?.dockerAgentJobs?.includes(EXPLORATION_JOB_TYPE) &&
+            (await hasDuePendingExploration(deps.db, now))
+          )
+            return;
+          await scheduleExplorationJobs(deps.db, {
             now,
             config: explorationConfig,
             adapterRegistry: deps.adapterRegistry,
-          }),
-        );
+          });
+        });
       }
 
       if (!deps.config?.jobTypes || deps.config.jobTypes.includes(EVIDENCE_CHECK_JOB_TYPE)) {
@@ -622,6 +771,7 @@ export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWo
         batchSize,
         leaseDurationMs: dispatchLeaseDurationMs,
         jobTypes: deps.config?.jobTypes,
+        defer: { jobTypes: deps.config?.dockerAgentJobs ?? [], delayMs: 15 * 60_000 },
         onClaimed: (trx, jobs) => renewDemandLeases(trx, jobs, now),
       });
 
@@ -778,127 +928,9 @@ export function createBackgroundWorker(deps: BackgroundWorkerDeps): BackgroundWo
           continue;
         }
 
-        const jobRef = {
-          id: body.jobId,
-          jobType: body.jobType,
-          leaseGeneration: body.leaseGeneration,
-        };
-        try {
-          const job = {
-            id: body.jobId,
-            jobType: body.jobType,
-            leaseGeneration: body.leaseGeneration,
-            payload: currentJob.payload,
-            leaseExpiresAt: currentJob.leaseExpiresAt,
-          };
-          const outcome = await inJobPhase("handler", () =>
-            handler({ db: deps.db, outbound: deps.outbound, job, now: resolveNow(deps.now) }),
-          );
-
-          const commitNow = resolveNow(deps.now);
-
-          if (outcome.status === "completed") {
-            const writeResult = await inJobPhase("commit", () =>
-              completeJobWithFencing(deps.db, {
-                jobId: body.jobId,
-                leaseGeneration: body.leaseGeneration,
-                result: outcome.result,
-                now: commitNow,
-                lockFirst: outcome.lockFirst,
-                onCommit: outcome.onCommit,
-              }),
-            );
-            if (writeResult.applied) {
-              summary.completed += 1;
-            } else {
-              summary.discarded += 1;
-            }
-            msg.ack();
-            continue;
-          }
-
-          if (outcome.status === "retry") {
-            const exhausted = currentJob.attempts >= currentJob.maxAttempts;
-            const writeResult = await writeBackJob(
-              jobRef,
-              exhausted
-                ? { action: "fail", errorMessage: outcome.errorMessage }
-                : {
-                    action: "reschedule",
-                    runAfter: (
-                      outcome.runAfter ??
-                      new Date(commitNow.getTime() + (outcome.delayMs ?? defaultRetryDelayMs))
-                    ).toISOString(),
-                    errorMessage: outcome.errorMessage,
-                  },
-              commitNow,
-            );
-            if (!writeResult.applied) {
-              summary.discarded += 1;
-            } else if (exhausted) {
-              summary.failed += 1;
-            } else {
-              summary.rescheduled += 1;
-            }
-            msg.ack();
-            continue;
-          }
-
-          const failResult = await writeBackJob(
-            jobRef,
-            { action: "fail", errorMessage: outcome.errorMessage },
-            commitNow,
-          );
-          if (failResult.applied) {
-            summary.failed += 1;
-          } else {
-            summary.discarded += 1;
-          }
-          msg.ack();
-        } catch (error) {
-          const exhausted = currentJob.attempts >= currentJob.maxAttempts;
-          // A lock wait that hit its lock_timeout (55P03, e.g. the evidence decision's, #242) is
-          // expected contention: the transaction rolled back and the retry normally takes the lock.
-          // Log it as a warning while the job will be rescheduled, so it raises no alert; the run
-          // that exhausts the job's attempts still logs job_execution_failed. The stored message
-          // keeps the SQLSTATE so failure counts can tell contention from real failures.
-          const lockContention = isLockNotAvailableError(error);
-          if (lockContention && !exhausted) {
-            logJobEvent("warn", "job_lock_contention_rescheduled", body.jobId, body.jobType, error);
-          } else {
-            logJobError("job_execution_failed", body.jobId, body.jobType, error);
-          }
-          const rawErrorMessage = error instanceof Error ? error.message : String(error);
-          const errorMessage = lockContention
-            ? `${LOCK_CONTENTION_ERROR_PREFIX}${rawErrorMessage}`
-            : rawErrorMessage;
-          const errorNow = resolveNow(deps.now);
-
-          const recorded = await recordJobError(
-            body,
-            exhausted
-              ? { action: "fail", errorMessage }
-              : {
-                  action: "reschedule",
-                  runAfter: new Date(errorNow.getTime() + defaultRetryDelayMs).toISOString(),
-                  errorMessage,
-                },
-            errorNow,
-          );
-          if (recorded === "applied") {
-            summary[exhausted ? "failed" : "rescheduled"] += 1;
-          } else if (recorded === "stale") {
-            summary.discarded += 1;
-          } else if (recorded === "queued") {
-            summary.writeBackQueued += 1;
-          } else {
-            // Nothing could record the failure. Redelivering this message would run the handler
-            // again under the same dispatch (or, for exploration, be fenced out and do nothing), so
-            // the job stays leased and cron reclaims it when the lease expires.
-            summary.errorUnrecorded += 1;
-          }
-          msg.ack();
-        }
+        const outcome = await execute(currentJob, body);
+        summary[outcome] += 1;
+        msg.ack();
       }
 
       return summary;
