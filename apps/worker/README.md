@@ -114,14 +114,17 @@ to public and verify an anonymous pull before starting any replicas.
 
 To opt into automatic updates on Linux, copy [deploy/update.sh](./deploy/update.sh)
 to `deploy/update.sh` under the deployment directory. Run it with Bash from cron as
-a user with Docker access and `flock`. For example, in the host user's crontab use
+a user with Docker access and `flock`. Use Docker with `docker image inspect --platform`
+support. For example, in the host user's crontab use
 
 ```cron
 0,30 * * * * /bin/bash /opt/stacks/media-ref-agent/deploy/update.sh
 ```
 
 Offset the schedule on other hosts, for example at minutes 10 and 40, then 20 and 50.
-Each host updates independently. The script skips stopped agents and unchanged images.
+Each host updates independently. The script skips stopped agents and compares
+the image ID for the running platform so a change to build metadata alone
+doesn't restart the agent.
 It lets the old process drain, checks the new container's database startup and
 restores the previous local image on failure. The failed image ID is skipped until a
 different image arrives or you remove `.failed-image`. Check cron logs for failures.
