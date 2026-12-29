@@ -60,7 +60,8 @@ for this fallback.
 3. On the Hong Kong host, also copy `compose.hk.yaml` and `agent.Caddyfile`. Set
    `DATABASE_NETWORK` and `MAGPIE_NETWORK` to the existing Docker networks. Use the
    internal Postgres address and `MAGPIE_BASE_URL=http://egress-proxy:8080`.
-   Set `HK_TAILSCALE_IP` to this host's Tailscale IPv4 address and `AGENT_PEERS` to a
+   Set `HK_GATEWAY_IP` to the static private IPv4 address of `egress-proxy` on that
+   network. Set `HK_TAILSCALE_IP` to this host's Tailscale IPv4 address and `AGENT_PEERS` to a
    space-separated list of the replica hosts' Tailscale IPv4 addresses.
    Start with `DOCKER_AGENT_JOBS=review_agent`. Run
    `docker compose -f compose.yaml -f compose.hk.yaml up -d --wait`.
@@ -82,8 +83,9 @@ The service stops polling on SIGTERM and allows active attempts to finish.
 
 ### Choose outbound routes
 
-Unlisted namespaces go direct. The Hong Kong relay exposes only port 18080 on the
-Tailscale address. It accepts the model and web tool endpoints plus Bilibili and Youku
+Unlisted namespaces go direct. The Hong Kong relay uses Linux host networking to
+preserve the peer IP and binds only to the Tailscale address on port 18080.
+It accepts the model and web tool endpoints plus Bilibili and Youku
 requests from the listed peers. Keep its target list and `HK_NAMESPACES` in sync.
 
 To enable the optional WARP proxy, run
