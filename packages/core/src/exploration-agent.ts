@@ -3577,6 +3577,66 @@ function createTmdbLookup(
       ? { named, airYear, episodeCount: episodeCount! }
       : null;
   };
+  /**
+   * Whether `rival` is TMDB's second entry of the show `candidate` is, its seasons split and so
+   * numbered otherwise (#614): tv:71446 《纸钞屋》 lists the ten episodes of tv:345514's S5 as its S3.
+   * It has IMDb and TVDB IDs of its own, so `isSameWorkDuplicate` keeps it a rival. Only asked once
+   * the entry is placed on the season its title names on `candidate`, the parent's confirmed
+   * series (`isPlacedSeasonOfConfirmedParent`), and only when all of this holds:
+   * - the entry's title or original title names season N explicitly, from 2 on, the other no other
+   *   season, and `candidate`'s S N has exactly
+   *   its year and count (`MIN_IDENTITY_SEASON_EPISODES` or more);
+   * - both series have the same original title and share two cast members: a remake has neither,
+   *   and an empty cast proves nothing;
+   * - the one regular season of `rival` with that year and count has another number and lists the
+   *   same episode numbers, each dated the same day, none undated or missing.
+   */
+  const isSameWorkSplitOtherwise = async (
+    candidate: TmdbIdentityDetails,
+    rival: TmdbIdentityDetails,
+    signal: AbortSignal,
+  ): Promise<boolean> => {
+    const { title, originalTitle } = ctx.media.snapshot;
+    const named = titleSeasonNumber(title) ?? titleSeasonNumber(originalTitle);
+    if (named === null || named < 2 || (titleSeasonNumber(originalTitle) ?? named) !== named)
+      return false;
+    const own = ctx.media.snapshot.seasons.filter((s) => s.season > 0);
+    const entry = own.length === 1 ? own[0]! : null;
+    if (entry?.airYear == null || entry.episodeCount < MIN_IDENTITY_SEASON_EPISODES) return false;
+    const ofEntry = (d: TmdbIdentityDetails) =>
+      d.snapshot.seasons.filter(
+        (s) => s.season > 0 && s.airYear === entry.airYear && s.episodeCount === entry.episodeCount,
+      );
+    const theirs = ofEntry(rival);
+    if (!ofEntry(candidate).some((s) => s.season === named)) return false;
+    if (theirs.length !== 1 || theirs[0]!.season === named) return false;
+    const original = normalizeTitleForComparison(candidate.snapshot.originalTitle ?? "");
+    if (
+      original.length < 2 ||
+      original !== normalizeTitleForComparison(rival.snapshot.originalTitle ?? "") ||
+      intersectNormalizedNames(rival.cast, candidate.cast) < 2
+    )
+      return false;
+    const airDates = async (d: TmdbIdentityDetails, season: number) => {
+      const parsed = parseTmdbNativeId(d.externalIds.tmdb ?? "");
+      if (!parsed) return null;
+      const episodes = await withinTmdbBudget(taskBudget, () =>
+        gateway.fetchSeasonEpisodes(parsed.id, season, signal),
+      ).catch((error: unknown) => {
+        // Episodes TMDB can't list prove nothing: the rival stays a rival.
+        if (error instanceof Error && error.message === BUDGET_EXCEEDED) throw error;
+        return null;
+      });
+      if (episodes?.length !== entry.episodeCount) return null;
+      const byEpisode = new Map(episodes.map((e) => [e.episode, e.airDate]));
+      return Array.from({ length: entry.episodeCount }, (_, i) => byEpisode.get(i + 1) ?? null);
+    };
+    const [a, b] = await Promise.all([
+      airDates(candidate, named),
+      airDates(rival, theirs[0]!.season),
+    ]);
+    return !!a && !!b && a.every((date, i) => date !== null && date === b[i]);
+  };
   const submit = async (
     candidate: TmdbIdentityDetails,
     budget = taskBudget,
@@ -3628,8 +3688,15 @@ function createTmdbLookup(
       if (byTitle && other === undefined) return { reason: "incomplete_tmdb_search" };
       if (!other || key === candidate.externalIds.tmdb) continue;
       // Another TMDB entry of the same work the parent holds is no rival, unless it matches by an
-      // external ID the submission lacks (#414).
-      if (byTitle && (await isSameWorkDuplicate(candidate, other, budget.signal))) {
+      // external ID the submission lacks (#414). So is one that splits the show into other seasons
+      // (#614).
+      if (
+        byTitle &&
+        ((await isSameWorkDuplicate(candidate, other, budget.signal)) ||
+          (parentPlaced &&
+            entryRange === null &&
+            (await isSameWorkSplitOtherwise(candidate, other, budget.signal))))
+      ) {
         const rival = evaluateTmdbIdentityMatch(ctx.media, source, finds, other);
         if ("matchedBy" in rival && rival.matchedBy !== "title")
           return { reason: "ambiguous_tmdb_find" };
