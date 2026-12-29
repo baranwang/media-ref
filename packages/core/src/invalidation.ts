@@ -344,6 +344,8 @@ const REVIEWED_CONFLICT_FIELDS: Readonly<Record<string, readonly string[]>> = {
   media_type_single_episode: ["mediaType", "featureEpisodeCount"],
   media_type_platform_category: ["mediaType", "featureEpisodeCount"],
   segment_episode_count_mismatch: ["featureEpisodeCount"],
+  // A film in parts (#289, #613): one work in the catalog, several entries on the page.
+  episode_count_mismatch: ["featureEpisodeCount"],
 };
 
 /** Whether two segment totals a count conflict records, a number or an open end's range, are equal. */

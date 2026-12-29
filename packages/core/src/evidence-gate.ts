@@ -218,11 +218,58 @@ const NOT_AN_EPISODE_MARKER = /剧场版|劇場版|电影版|電影版|映画版
 /** Without a catalog episode runtime, a season this short is a one-night or two-night special. */
 const SPECIAL_SEASON_MAX_EPISODES = 2;
 
+/** 「第一集」, 「第1集」: the entry's own episode number. */
+const EPISODE_NUMBER_LABEL = /第\s*(?:0*([1-9]\d*)|([一二三四五六七八九十]))\s*集/u;
+
+/**
+ * Whether a movie collection's entries say themselves which episodes of the catalog's work they
+ * are, for a catalog that lists no episode runtimes to hold them to (豆瓣's 《神话继续》, three parts
+ * of 24 to 32 minutes filed as films, #612): the collection's title carries the catalog's title or
+ * an alias, it is of the mapped season's year, no label marks another cut, and the entry at each
+ * mapped position is labelled 「第N集」 with exactly the episode it is mapped to. A film, its sequels
+ * or a page of another year carries no such labels.
+ */
+function areLabelledEpisodes(
+  catalog: CatalogEvidence,
+  collection: CollectionInfo,
+  season: number,
+  episodeByPosition: ReadonlyMap<number, number>,
+): boolean {
+  const year = catalog.seasons.find((s) => s.season === season)?.airYear ?? catalog.year;
+  if (season < 1 || year === null || collection.year !== year) return false;
+  const title = normalizeTitleForComparison(collection.title);
+  const names = [catalog.title, catalog.originalTitle, ...(catalog.aliases ?? [])];
+  const named = names.some((name) => {
+    const key = normalizeTitleForComparison(name ?? "");
+    return key.length >= 2 && title.includes(key);
+  });
+  const episodes = collection.featureEpisodes;
+  if (
+    !named ||
+    namesAnotherCut(catalog, [
+      collection.title,
+      collection.originalTitle,
+      ...episodes.flatMap((ep) => [ep.title, ep.longTitle]),
+    ])
+  ) {
+    return false;
+  }
+  return [...episodeByPosition].every(([position, episode]) => {
+    const ep = episodes[position - 1]!;
+    const numbers = [ep.title, ep.longTitle].flatMap((label) => {
+      const mark = label?.match(EPISODE_NUMBER_LABEL);
+      return mark ? [mark[1] ? Number(mark[1]) : CHINESE_PART_NUMERALS.indexOf(mark[2]!) + 1] : [];
+    });
+    return numbers.length > 0 && numbers.every((n) => n === episode);
+  });
+}
+
 /**
  * Whether a movie collection is one episode of the tv catalog that the platform files as a film:
  * a single-episode work or one night of a two-night special (#270). It holds one feature entry, the
  * submission maps that entry to one catalog episode, and the entry runs within 15% of that
- * episode's runtime; when the catalog lists no runtime, the season has at most two episodes. Its
+ * episode's runtime; when the catalog lists no runtime, the season has at most two episodes, or the
+ * entry is shorter than a film and labelled as that episode (`areLabelledEpisodes`, #612). Its
  * media type then says nothing against the episode: the review agent decides. A film, a film edit
  * or a recap of a series, or a movie mapped over a whole season keeps the plain media_type_mismatch.
  */
@@ -265,7 +312,18 @@ function isEpisodeFiledAsFilm(
     const runtimeSeconds = runtimeMinutes * 60;
     return Math.abs(duration - runtimeSeconds) <= runtimeSeconds * EPISODE_RUNTIME_TOLERANCE_RATIO;
   }
-  return seasonCount !== null && seasonCount > 0 && seasonCount <= SPECIAL_SEASON_MAX_EPISODES;
+  if (seasonCount === null || seasonCount <= 0) return false;
+  return (
+    seasonCount <= SPECIAL_SEASON_MAX_EPISODES ||
+    (segment.episodeStart <= seasonCount &&
+      duration < FILM_MIN_DURATION_SECONDS &&
+      areLabelledEpisodes(
+        catalog,
+        collection,
+        segment.season,
+        new Map([[1, segment.episodeStart]]),
+      ))
+  );
 }
 
 /**
@@ -365,9 +423,11 @@ function mapsOneLanguageVersion(
  * them to exactly one catalog episode, and every episode they map to one of them; and each entry
  * runs within 15% of the runtime the catalog lists for its episode. The collection may instead hold
  * the whole miniseries in a few languages (`areLanguageVersions`), of which the submission maps
- * exactly one, in order, over a whole season: the other versions' entries stay unmapped (#575). A
+ * exactly one, in order, over a whole season: the other versions' entries stay unmapped (#575). When
+ * the catalog lists no runtime for any mapped episode, the entries must instead be one whole season,
+ * each labelled with its episode's number (`areLabelledEpisodes`, #612). A
  * single entry is media_type_single_episode's. A theatrical film or its sequels, a film edit or a recap of a
- * series, a count that differs from the mapped episodes, an episode without a runtime or an entry
+ * series, a count that differs from the mapped episodes, runtimes for only some of them or an entry
  * out of tolerance keeps the plain media_type_mismatch.
  */
 function isMiniseriesFiledAsFilms(
@@ -396,7 +456,8 @@ function isMiniseriesFiledAsFilms(
   if (segments.length === 0 || segments.some((s) => s.nonLinear)) return false;
 
   // The runtime in seconds of the catalog episode each 1-based platform position is mapped to.
-  const runtimeByPosition = new Map<number, number>();
+  const runtimeByPosition = new Map<number, number | null>();
+  const episodeByPosition = new Map<number, number>();
   const mappedEpisodes = new Set<string>();
   for (const segment of segments) {
     const end =
@@ -414,12 +475,22 @@ function isMiniseriesFiledAsFilms(
       const runtimeMinutes = catalog.seasonEpisodes?.[segment.season]?.find(
         (ep) => ep.episode === episode,
       )?.runtimeMinutes;
-      if (typeof runtimeMinutes !== "number" || runtimeMinutes <= 0) return false;
-      runtimeByPosition.set(position, runtimeMinutes * 60);
+      const listed = typeof runtimeMinutes === "number" && runtimeMinutes > 0;
+      runtimeByPosition.set(position, listed ? runtimeMinutes * 60 : null);
+      episodeByPosition.set(position, episode);
       mappedEpisodes.add(key);
     }
   }
   const parts = runtimeByPosition.size;
+  if ([...runtimeByPosition.values()].every((runtime) => runtime === null)) {
+    const season = segments[0]!.season;
+    return (
+      parts === episodes.length &&
+      segments.every((s) => s.season === season) &&
+      catalog.seasons.find((s) => s.season === season)?.episodeCount === parts &&
+      areLabelledEpisodes(catalog, collection, season, episodeByPosition)
+    );
+  }
   if (parts > MINISERIES_MAX_PARTS) return false;
   if (parts !== episodes.length && !mapsOneLanguageVersion(catalog, episodes, segments, parts)) {
     return false;
@@ -428,6 +499,7 @@ function isMiniseriesFiledAsFilms(
     const ep = episodes[position - 1]!;
     const duration = ep.durationSeconds;
     return (
+      runtimeSeconds !== null &&
       typeof duration === "number" &&
       duration > 0 &&
       Math.abs(duration - runtimeSeconds) <= runtimeSeconds * EPISODE_RUNTIME_TOLERANCE_RATIO
@@ -460,6 +532,77 @@ function isFilmInSeriesChannel(catalog: CatalogEvidence, collection: CollectionI
     return false;
   }
   return runsAsLongAsTheFilm(only.durationSeconds, catalogRuntimeMinutes);
+}
+
+/** A one-night stage event a catalog lists as one work: 「2026年北京卫视春节联欢晚会」, 「…演唱会」. */
+const STAGE_EVENT_NAME = /晚会|春晚|演唱会|音乐会/u;
+/** "北京春晚(上)", "上： 肖战…": a part of the event, its own title after the mark. */
+const EVENT_PART_PATTERN = /(?:^|[\s（(【])([上中下])(?:集|部|篇)?\s*(?:[)）】:：]|$)/u;
+/** Extras a platform lists after the event: cuts of its acts, interviews, footage. */
+const EVENT_EXTRA_MARKER = /纯享|群访|采访|花絮|特辑|彩排|幕后/u;
+
+/**
+ * Whether a tv collection is the one-night stage event the catalog lists as a movie, cut into parts
+ * in the platform's variety channel (《2026年北京卫视春节联欢晚会》, TMDB 252 minutes: 爱奇艺 上 / 中 /
+ * 下 of 252 together, 优酷 上 / 下 of 270) (#613). Both names say it is such an event; the page is of
+ * the catalog's year and names no other; its first two or three entries are 上 / 下 or 上 / 中 / 下,
+ * all of one air date, and together run within the tolerance of the catalog runtime. Whatever
+ * follows them must be labelled an extra (纯享, 群访 …). Another year's event, a show over several
+ * broadcasts, extras alone, or a page or catalog without the lengths keeps the plain
+ * media_type_mismatch; which broadcaster's event it is, the title conflict leaves to the review.
+ */
+function isStageEventInVarietyChannel(
+  catalog: CatalogEvidence,
+  collection: CollectionInfo,
+): boolean {
+  const runtimeMinutes = catalog.runtimeMinutes;
+  if (collection.mediaType !== "tv" || collection.mediaTypeFromGenre === true) return false;
+  if (typeof runtimeMinutes !== "number" || runtimeMinutes <= 0) return false;
+  if (catalog.year === null || collection.year !== catalog.year) return false;
+  const entries = collection.featureEpisodes;
+  if (collection.featureEpisodeCount !== entries.length) return false;
+  const fold = (label: string | null | undefined) =>
+    foldCjkVariants((label ?? "").normalize("NFKC"));
+  const pageNames = [collection.title, collection.originalTitle, ...(collection.aliases ?? [])].map(
+    fold,
+  );
+  const catalogNames = [catalog.title, catalog.originalTitle, ...(catalog.aliases ?? [])].map(fold);
+  if (
+    !pageNames.some((name) => STAGE_EVENT_NAME.test(name)) ||
+    !catalogNames.some((name) => STAGE_EVENT_NAME.test(name))
+  ) {
+    return false;
+  }
+  const years = pageNames.flatMap((name) => name.match(/(?<!\d)(?:19|20)\d{2}(?!\d)/gu) ?? []);
+  if (years.some((year) => Number(year) !== catalog.year)) return false;
+
+  const labels = entries.map((ep) => [ep.title, ep.longTitle].map(fold));
+  const marks = labels.map(
+    (own) => own.map((label) => label.match(EVENT_PART_PATTERN)?.[1]).find(Boolean) ?? null,
+  );
+  const isExtra = labels.map((own) => own.some((label) => EVENT_EXTRA_MARKER.test(label)));
+  const firstOther = marks.findIndex((mark, i) => mark === null || isExtra[i]);
+  const parts = entries.slice(0, firstOther === -1 ? entries.length : firstOther);
+  const expected = PART_HALVES[parts.length];
+  if (!expected || !expected.every((mark, i) => marks[i] === mark)) return false;
+  if (!isExtra.slice(parts.length).every(Boolean)) return false;
+  if (
+    namesAnotherCut(catalog, [
+      collection.title,
+      collection.originalTitle,
+      ...parts.flatMap((ep) => [ep.title, ep.longTitle]),
+    ])
+  ) {
+    return false;
+  }
+  const airDate = parts[0]!.airDate;
+  if (!airDate || parts.some((ep) => ep.airDate !== airDate)) return false;
+  let total = 0;
+  for (const { durationSeconds } of parts) {
+    if (typeof durationSeconds !== "number" || durationSeconds <= 0) return false;
+    total += durationSeconds;
+  }
+  return runsAsLongAsTheFilm(total, runtimeMinutes);
 }
 
 export interface CatalogEvidence {
@@ -1387,7 +1530,7 @@ export function evaluateEvidenceGateStep1(
         step: 1,
         code: "media_type_single_episode",
         field: "mediaType",
-        message: `Media type unverified: catalog=tv; ${collection.namespace}:${collection.canonicalId} is a movie of one entry, mapped to one catalog episode it runs as long as. Check it is that episode (a single-episode work or one night of a special), not a theatrical film, a film edit or a recap.`,
+        message: `Media type unverified: catalog=tv; ${collection.namespace}:${collection.canonicalId} is a movie of one entry, mapped to one catalog episode it runs as long as or is labelled as. Check it is that episode (a single-episode work or one night of a special), not a theatrical film, a film edit or a recap.`,
         ...values,
       });
     } else if (isMiniseriesFiledAsFilms(catalog, collection, segments)) {
@@ -1395,7 +1538,7 @@ export function evaluateEvidenceGateStep1(
         step: 1,
         code: "media_type_platform_category",
         field: "mediaType",
-        message: `Media type unverified: catalog=tv; ${collection.namespace}:${collection.canonicalId} is a movie of ${collection.featureEpisodes.length} entries, each mapped to one catalog episode it runs as long as, or the whole miniseries in several labelled languages with one of them mapped. Check it is the miniseries filed as films, one entry per episode, not a theatrical film, its sequels, a film edit or a recap, and that the mapped entries are in the submitted variant's language.`,
+        message: `Media type unverified: catalog=tv; ${collection.namespace}:${collection.canonicalId} is a movie of ${collection.featureEpisodes.length} entries, each mapped to one catalog episode it runs as long as (or, where the catalog lists no runtimes, is labelled as), or the whole miniseries in several labelled languages with one of them mapped. Check it is the miniseries filed as films, one entry per episode, not a theatrical film, its sequels, a film edit or a recap, and that the mapped entries are in the submitted variant's language.`,
         ...values,
       });
     } else if (catalog.mediaType === "movie" && isFilmInSeriesChannel(catalog, collection)) {
@@ -1404,6 +1547,14 @@ export function evaluateEvidenceGateStep1(
         code: "media_type_platform_category",
         field: "mediaType",
         message: `Media type unverified: catalog=movie; ${collection.namespace}:${collection.canonicalId} is tv in a series channel and holds one entry of the film's runtime. Check it is the film (a TV film), not a series, a TV edit or a recap.`,
+        ...values,
+      });
+    } else if (catalog.mediaType === "movie" && isStageEventInVarietyChannel(catalog, collection)) {
+      conflicts.push({
+        step: 1,
+        code: "media_type_platform_category",
+        field: "mediaType",
+        message: `Media type unverified: catalog=movie; ${collection.namespace}:${collection.canonicalId} is tv in a variety channel and holds a one-night stage event in parts that together run the catalog's runtime, any other entries labelled as extras. Check it is this event: the same broadcaster or performer and the same year, whole, not a selection of its acts.`,
         ...values,
       });
     } else {

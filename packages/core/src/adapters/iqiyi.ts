@@ -832,6 +832,37 @@ async function varietySelectorEpisodes(
   return { status: "ok", episodes };
 }
 
+/** A variety album this short may be one event in parts, whose lengths tell it from a series. */
+const IQIYI_MAX_EVENT_ENTRIES = 4;
+
+/**
+ * The entries with their lengths from each video's baseinfo: the variety selector lists none, and
+ * a one-night event in 上 / 中 / 下 is checked against the catalog's runtime (#613). Only for a list
+ * of at most IQIYI_MAX_EVENT_ENTRIES. A video iQIYI answers for without a length keeps none.
+ */
+async function withVideoDurations(
+  episodes: FeatureEpisode[],
+  outbound: OutboundClient,
+): Promise<
+  { status: "ok"; episodes: FeatureEpisode[] } | { status: "transient_error"; reason: string }
+> {
+  if (episodes.length < 2 || episodes.length > IQIYI_MAX_EVENT_ENTRIES) {
+    return { status: "ok", episodes };
+  }
+  const pages = await Promise.all(
+    episodes.map((ep) =>
+      fetchIqiyiJson(`${IQIYI_VIDEO_BASEINFO_API}/${ep.nativeEpisodeId}`, outbound),
+    ),
+  );
+  const timed: FeatureEpisode[] = [];
+  for (const [i, page] of pages.entries()) {
+    if (!page.ok) return { status: "transient_error", reason: page.reason };
+    const durationSeconds = parseDurationSeconds(asRecord(page.data.data)?.duration);
+    timed.push({ ...episodes[i]!, ...(durationSeconds === null ? {} : { durationSeconds }) });
+  }
+  return { status: "ok", episodes: timed };
+}
+
 /**
  * Episode list of a drama-like album from the lw page's `selector_bk` block (the web player's
  * 选集): the album's group holds `feature_paged`, its episodes paged by range ("1-50", "51-100",
@@ -1128,7 +1159,11 @@ async function fetchAlbumCollection(
     if (variety.status === "transient_error") {
       return { status: "transient_error", reason: variety.reason };
     }
-    featureEpisodes = variety.episodes;
+    const timed = await withVideoDurations(variety.episodes, outbound);
+    if (timed.status === "transient_error") {
+      return { status: "transient_error", reason: timed.reason };
+    }
+    featureEpisodes = timed.episodes;
   }
   featureEpisodes = selectBroadcastEpisodes(featureEpisodes);
   const featureEpisodeCount =
