@@ -1,7 +1,8 @@
 import { writeFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createAgentOutbound } from "./agent-outbound.ts";
-import { parseWorkerConfig, type AgentJobType } from "./config.ts";
+import { parseWorkerConfig } from "./config.ts";
+import type { AgentJobType } from "./agent-jobs.ts";
 import { createWorkerDb } from "./invocation.ts";
 import { createAgentRunner, logJobEvent } from "./worker.ts";
 

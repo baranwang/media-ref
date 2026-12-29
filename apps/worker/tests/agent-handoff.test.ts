@@ -10,7 +10,7 @@ import { createDb } from "@media-ref/db";
 import { createTestDb } from "@media-ref/db/testing";
 import { expect, test } from "vite-plus/test";
 import { createAgentRunner, createBackgroundWorker } from "../src/worker.ts";
-import { parseDockerAgentJobs } from "../src/config.ts";
+import { parseDockerAgentJobs } from "../src/agent-jobs.ts";
 
 test("only agent jobs can change owner", () => {
   expect(parseDockerAgentJobs(undefined)).toEqual([]);
@@ -18,6 +18,7 @@ test("only agent jobs can change owner", () => {
     "review_agent",
     "exploration",
   ]);
+  expect(() => parseDockerAgentJobs("review_agent,")).toThrow();
   expect(() => parseDockerAgentJobs("evidence_check")).toThrow();
   expect(() => parseDockerAgentJobs("exploration,exploration")).toThrow();
 });

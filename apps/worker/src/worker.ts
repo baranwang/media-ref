@@ -4,7 +4,7 @@ import type {
   ScheduledController,
   Tracing,
 } from "@cloudflare/workers-types";
-import type { AgentJobType } from "./config.ts";
+import type { AgentJobType } from "./agent-jobs.ts";
 import {
   AVAILABILITY_REFRESH_JOB_TYPE,
   claimDueJobs,

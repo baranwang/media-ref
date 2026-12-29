@@ -1,6 +1,4 @@
 import {
-  EXPLORATION_JOB_TYPE,
-  REVIEW_AGENT_JOB_TYPE,
   DEFAULT_AI_MODEL,
   DEFAULT_EXPLORATION_BATCH_SIZE,
   DEFAULT_EXPLORATION_DAILY_BUDGET,
@@ -15,27 +13,13 @@ import {
   DEFAULT_REVIEW_AGENT_MAX_TASK_TOKENS,
   parseExplorationBackoffSeconds,
 } from "@media-ref/core";
+import { parseDockerAgentJobs } from "./agent-jobs.ts";
 import {
   DEFAULT_CATALOG_TIMEOUT_MS,
   DEFAULT_JOB_BATCH_SIZE,
   DEFAULT_LEASE_DURATION_MS,
   type BackgroundWorkerConfig,
 } from "./worker.ts";
-
-export type AgentJobType = typeof EXPLORATION_JOB_TYPE | typeof REVIEW_AGENT_JOB_TYPE;
-
-export function parseDockerAgentJobs(raw?: string): AgentJobType[] {
-  if (!raw?.trim()) return [];
-  const jobs: AgentJobType[] = [];
-  for (const item of raw.split(",")) {
-    const name = item.trim();
-    if ((name !== EXPLORATION_JOB_TYPE && name !== REVIEW_AGENT_JOB_TYPE) || jobs.includes(name)) {
-      throw new Error("DOCKER_AGENT_JOBS accepts exploration and review_agent once each");
-    }
-    jobs.push(name);
-  }
-  return jobs;
-}
 
 export interface JobSettings {
   DOCKER_AGENT_JOBS?: string;

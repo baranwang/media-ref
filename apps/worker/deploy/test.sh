@@ -16,7 +16,9 @@ case "$*" in
   'compose -f compose.yaml ps -q agent') echo "${CONTAINER-running}" ;;
   'compose -f compose.yaml config --images agent') echo ghcr.io/baranwang/media-ref-agent:latest ;;
   'inspect --format {{.Image}} running') cat current ;;
-  'pull --quiet ghcr.io/baranwang/media-ref-agent:latest') [[ $NEXT != offline ]] ;;
+  'pull --quiet ghcr.io/baranwang/media-ref-agent:latest')
+    cmp current rollback
+    [[ $NEXT != offline ]] ;;
   'image inspect --format {{.Id}} ghcr.io/baranwang/media-ref-agent:latest') echo "$NEXT" ;;
   'tag '*' media-ref-agent:rollback') echo "$2" > rollback ;;
   'compose -f compose.yaml up -d --no-deps --pull never --wait --wait-timeout 90 agent')

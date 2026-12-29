@@ -10,12 +10,13 @@ container=$("${compose[@]}" ps -q agent)
 [[ -n "$container" ]] || exit 0
 previous=$(docker inspect --format '{{.Image}}' "$container")
 image=$("${compose[@]}" config --images agent)
+# A pull can replace the only local tag for the running image.
+docker tag "$previous" media-ref-agent:rollback
 docker pull --quiet "$image" >/dev/null
 next=$(docker image inspect --format '{{.Id}}' "$image")
 [[ "$previous" != "$next" ]] || exit 0
 if [[ -f .failed-image && $(<.failed-image) == "$next" ]]; then exit 0; fi
 
-docker tag "$previous" media-ref-agent:rollback
 start=("${compose[@]}" up -d --no-deps --pull never --wait --wait-timeout 90 agent)
 if ! "${start[@]}"; then
   echo "Agent $next failed startup, restoring $previous" >&2
