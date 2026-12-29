@@ -2,7 +2,8 @@
 	admin off
 }
 
-:8080 {
+:18080 {
+	bind {$HK_TAILSCALE_IP}
 	@peer remote_ip {$AGENT_PEERS}
 	handle @peer {
 		@model {
