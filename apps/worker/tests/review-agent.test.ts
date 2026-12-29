@@ -7947,6 +7947,21 @@ describe("review agent: correct mappings a code check refused (#573, #574, #575,
     },
   );
 
+  test("神话继续 under a page title that is only its 豆瓣 alias stays approved on a recheck (#612)", async () => {
+    const ctx = await start("tencent", "mzc00200eud1hc1", { season: 1 });
+    ctx.serve({ ...collections.mzc00200eud1hc1!, title: "《封神第二部》电影幕后纪录片" });
+    const id = await ctx.submit("mzc00200eud1hc1", {
+      targetExternalKey: "douban:37234369",
+      namespace: "tencent",
+      segments: [
+        { season: 1, episodeStart: 1, episodeEnd: 3, targetEpisodeStart: 1, baseline: "douban" },
+      ],
+    });
+    await ctx.drain();
+    expect((await ctx.changeRequest(id)).status).toBe("approved");
+    expect(await recheck(ctx, "mzc00200eud1hc1")).toMatchObject({ outcome: "still_valid" });
+  });
+
   test.each([
     { namespace: "iqiyi" as const, nativeId: "3596610849008001" },
     { namespace: "youku" as const, nativeId: "cadfc3bccbcc45009371" },

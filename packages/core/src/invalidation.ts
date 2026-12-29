@@ -371,7 +371,7 @@ async function withMovieRuntime(
 ): Promise<CatalogEvidence> {
   if (typeof catalog.runtimeMinutes === "number") return catalog;
   const tmdbId = catalog.namespace === "tmdb" && catalog.canonicalId.match(/^movie:(\d+)$/)?.[1];
-  const recorded = await recordedCatalogFilm(db, catalog, association);
+  const recorded = await recordedCatalogEntry(db, catalog, association);
   if (!tmdbId) return { ...catalog, ...recorded };
   // A media approved through its 豆瓣 entry may have gained the TMDB ID since: that entry's aliases
   // still name the film (#574).
@@ -388,12 +388,12 @@ async function withMovieRuntime(
 }
 
 /**
- * The film runtime, and the aliases the gate read beside it (a 特别篇 the film is only known by as an
- * alias, #574), that the association's current revision recorded from its catalog, when that catalog
+ * The film runtime and the aliases (a 特别篇 the film is only known by as an alias, #574; the alias
+ * a page of labelled episodes is titled with, #612) that the association's current revision recorded from its catalog, when that catalog
  * entry is this media's: the catalog the media is checked against, or one of its confirmed 豆瓣 or
  * Bangumi entries. The baseline is chosen apart from the catalog the evidence came from.
  */
-async function recordedCatalogFilm(
+async function recordedCatalogEntry(
   db: Db,
   catalog: CatalogEvidence,
   association: { media_id: string; current_revision_id: string | null },
@@ -410,16 +410,18 @@ async function recordedCatalogFilm(
     | { namespace?: unknown; canonicalId?: unknown; runtimeMinutes?: unknown; aliases?: unknown }
     | undefined;
   const minutes = recorded?.runtimeMinutes;
-  if (typeof minutes !== "number" || minutes <= 0) return null;
   const aliases = Array.isArray(recorded?.aliases)
     ? recorded.aliases.filter((alias): alias is string => typeof alias === "string")
     : [];
-  const film = { runtimeMinutes: minutes, ...(aliases.length > 0 ? { aliases } : {}) };
+  const entry = {
+    ...(typeof minutes === "number" && minutes > 0 ? { runtimeMinutes: minutes } : {}),
+    ...(aliases.length > 0 ? { aliases } : {}),
+  };
   const { namespace, canonicalId } = recorded ?? {};
   if (typeof namespace !== "string" || typeof canonicalId !== "string") return null;
-  if (namespace === catalog.namespace && canonicalId === catalog.canonicalId) return film;
+  if (namespace === catalog.namespace && canonicalId === catalog.canonicalId) return entry;
   if (namespace !== "douban" && namespace !== "bangumi") return null;
-  const entry = await db
+  const confirmed = await db
     .selectFrom("associations")
     .select("id")
     .where("media_id", "=", association.media_id)
@@ -427,7 +429,7 @@ async function recordedCatalogFilm(
     .where("native_id", "=", canonicalId)
     .where("status", "=", "confirmed")
     .executeTakeFirst();
-  return entry ? film : null;
+  return confirmed ? entry : null;
 }
 
 /** Each conflict the current revision was approved over that still stands, by the catalog value it had. */
@@ -1169,12 +1171,20 @@ export function createInvalidationRecheckJobHandler(
     // runtimes, as the evidence job did, so the gate can re-derive that exception (#270, #304). A tv
     // collection of a movie catalog may be the film in a channel: fetch the film's runtime (#304).
     const gateway = options.tmdbGateway ?? createTmdbGateway(ctx.outbound, options.tmdbConfig);
+    // The media snapshot keeps no aliases, which may name such a movie page (#612).
+    const tvCatalog =
+      collectionResult.info.mediaType === "movie" && catalogEvidence.mediaType === "tv"
+        ? {
+            ...catalogEvidence,
+            aliases: (await recordedCatalogEntry(ctx.db, catalogEvidence, association))?.aliases,
+          }
+        : catalogEvidence;
     let gateCatalog;
     try {
       gateCatalog =
         collectionResult.info.mediaType === "tv" && catalogEvidence.mediaType === "movie"
           ? await withMovieRuntime(ctx.db, gateway, catalogEvidence, association)
-          : await createEpisodeEvidence(gateway, catalogEvidence, ctx.now).forCollection(
+          : await createEpisodeEvidence(gateway, tvCatalog, ctx.now).forCollection(
               collectionResult.info,
               segments,
               "invalidation",
