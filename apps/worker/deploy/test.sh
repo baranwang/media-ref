@@ -19,7 +19,10 @@ case "$*" in
   'pull --quiet ghcr.io/baranwang/media-ref-agent:latest')
     cmp current rollback
     [[ $NEXT != offline ]] ;;
-  'image inspect --format {{.Id}} ghcr.io/baranwang/media-ref-agent:latest') echo "$NEXT" ;;
+  'image inspect --format {{.Os}}/{{.Architecture}} '*) echo linux/amd64 ;;
+  'image inspect --platform linux/amd64 --format {{.Id}} ghcr.io/baranwang/media-ref-agent:latest')
+    echo "${NEXT_PLATFORM_ID:-$NEXT}" ;;
+  'image inspect --platform linux/amd64 --format {{.Id}} '*) cat current ;;
   'tag '*' media-ref-agent:rollback') echo "$2" > rollback ;;
   'compose -f compose.yaml up -d --no-deps --pull never --wait --wait-timeout 90 agent')
     if [[ ${AGENT_IMAGE:-} == media-ref-agent:rollback ]]; then
@@ -37,11 +40,13 @@ unset AGENT_IMAGE
 echo old > current
 CONTAINER='' NEXT=new bash deploy/update.sh
 NEXT=old bash deploy/update.sh
+NEXT=rebuilt NEXT_PLATFORM_ID=old bash deploy/update.sh
 if NEXT=offline bash deploy/update.sh; then exit 1; fi
 [[ ! -f starts ]]
 NEXT=good bash deploy/update.sh
 if NEXT=broken bash deploy/update.sh; then exit 1; fi
 NEXT=broken bash deploy/update.sh
+NEXT=republished NEXT_PLATFORM_ID=broken bash deploy/update.sh
 [[ $(cat current) == good && $(wc -l < starts) -eq 3 ]]
 NEXT=fixed bash deploy/update.sh
 [[ $(cat current) == fixed && $(wc -l < starts) -eq 4 ]]
