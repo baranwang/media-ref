@@ -1,0 +1,22 @@
+services:
+  agent:
+    networks: [default, database, gateway]
+
+  agent-relay:
+    image: caddy:2
+    restart: unless-stopped
+    networks: [gateway]
+    environment:
+      AGENT_PEERS: ${AGENT_PEERS:?Set the remote agents' Tailscale IPs}
+    ports:
+      - "${HK_TAILSCALE_IP:?Set the Hong Kong host Tailscale IP}:18080:8080"
+    volumes:
+      - ./agent.Caddyfile:/etc/caddy/Caddyfile:ro
+
+networks:
+  database:
+    external: true
+    name: ${DATABASE_NETWORK:?Set DATABASE_NETWORK in .env}
+  gateway:
+    external: true
+    name: ${MAGPIE_NETWORK:?Set MAGPIE_NETWORK in .env}

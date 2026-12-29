@@ -35,3 +35,5 @@ jobs:
       - run: bunx vp check
       - run: bunx vp run -r test
       - run: bunx vp run -r build
+      - run: bunx vp run @media-ref/worker#build-agent
+      - run: bash apps/worker/deploy/test.sh

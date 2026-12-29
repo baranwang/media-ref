@@ -1,0 +1,31 @@
+name: media-ref-agent
+
+services:
+  agent:
+    build:
+      context: ./dist
+      dockerfile: ../Dockerfile
+    restart: unless-stopped
+    stop_grace_period: 11m
+    env_file: .env
+    tmpfs: [/tmp]
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/media-ref-agent-ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  warp-proxy:
+    profiles: [warp]
+    image: riba2534/warp-proxy:v2.0.0
+    restart: unless-stopped
+    cap_add: [NET_ADMIN]
+    devices: [/dev/net/tun]
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: "0"
+    mem_limit: 128m
+    volumes:
+      - warp-data:/var/lib/cloudflare-warp
+
+volumes:
+  warp-data:

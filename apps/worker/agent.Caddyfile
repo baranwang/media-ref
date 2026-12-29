@@ -1,0 +1,31 @@
+{
+	admin off
+}
+
+:8080 {
+	@peer remote_ip {$AGENT_PEERS}
+	handle @peer {
+		@model {
+			method POST
+			path /v1/responses /mcp/magpie/web-search
+			header X-Hk-Service magpie
+		}
+		handle @model {
+			reverse_proxy egress-proxy:8080 {
+				header_up -X-Egress-Host
+				flush_interval -1
+			}
+		}
+		@platform {
+			method GET HEAD POST
+			header_regexp X-Egress-Host ^(?i)([a-z0-9-]+\.)*(bilibili\.com|youku\.com)$
+		}
+		handle @platform {
+			reverse_proxy egress-proxy:8080 {
+				header_up -X-Hk-Service
+			}
+		}
+		respond 403
+	}
+	respond 403
+}

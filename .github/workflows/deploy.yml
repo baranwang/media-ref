@@ -39,7 +39,7 @@ jobs:
   migrate:
     needs: ci
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -56,6 +56,16 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: bun run migrate
+      - name: Build the agent for all nodes
+        if: vars.AGENT_NODES != ''
+        run: bunx vp run @media-ref/worker#build-agent
+      - name: Roll out the agent over Tailscale
+        if: vars.AGENT_NODES != ''
+        env:
+          AGENT_NODES: ${{ vars.AGENT_NODES }}
+          AGENT_SSH_KEY: ${{ secrets.AGENT_SSH_KEY }}
+          AGENT_KNOWN_HOSTS: ${{ secrets.AGENT_KNOWN_HOSTS }}
+        run: bash apps/worker/deploy/rollout.sh
 
   deploy:
     needs: migrate
@@ -75,6 +85,7 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: 9c578ed9cad837fb4a2564db7b36b483
+          DOCKER_AGENT_JOBS: ${{ vars.DOCKER_AGENT_JOBS }}
           PUBLIC_API_KEY: ${{ secrets.MEDIAREF_PUBLIC_API_KEY }}
         # The API ships the mobile app's shared read key in the same version as its code.
         run: |
