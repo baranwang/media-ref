@@ -50,9 +50,10 @@ If no replica claims a job within 15 minutes of its due time or lease expiry, cr
 can dispatch it to Cloudflare again. Keep the Worker credentials and budgets in place
 for this fallback.
 
-1. Run `vp run @media-ref/worker#build-agent` at the repository root. Use the same revision
-   for all containers and the Worker. On each host, copy `dist/agent.js`, `Dockerfile`,
-   `compose.yaml` and `.env.example` from this directory. Preserve the `dist/` directory.
+1. Copy [compose.yaml](./compose.yaml) and [.env.example](./.env.example) to a
+   deployment directory. The default image is `ghcr.io/baranwang/media-ref-agent:latest`
+   for Linux amd64 and arm64. The image runs the agents only. Use an existing
+   MediaRef database with matching migrations and a single scheduler.
 2. Copy `.env.example` to a private `.env` file next to `compose.yaml`. Set `DATABASE_URL`
    for the Worker runtime role, `MAGPIE_BASE_URL` for the private gateway, the gateway key
    and the catalog credentials. Keep model, token, review and time limits consistent.
@@ -62,10 +63,10 @@ for this fallback.
    Set `HK_TAILSCALE_IP` to this host's Tailscale IPv4 address and `AGENT_PEERS` to a
    space-separated list of the replica hosts' Tailscale IPv4 addresses.
    Start with `DOCKER_AGENT_JOBS=review_agent`. Run
-   `docker compose -f compose.yaml -f compose.hk.yaml up -d --build`.
+   `docker compose -f compose.yaml -f compose.hk.yaml up -d --wait`.
 4. On each remote host use the database's Tailscale address. Set both
    `MAGPIE_BASE_URL` and `HK_EGRESS_URL` to `http://<HK_TAILSCALE_IP>:18080`.
-   Set `HK_NAMESPACES=bilibili,youku`. Run `docker compose up -d --build agent`.
+   Set `HK_NAMESPACES=bilibili,youku`. Run `docker compose up -d --wait agent`.
    Verify reviews in the database and check the logs for `agent_job` and `agent_poll_failed`.
 5. Set the repository variable to `review_agent` and deploy through the normal pipeline.
    Repeat with `review_agent,exploration` on Docker first and then Cloudflare.
@@ -101,24 +102,33 @@ Keep only one cron scheduler. Replicas share the daily budgets and the gateway.
 Remote hosts need private connectivity to both services. Check clock synchronization and database round-trip time before adding
 a cross-region replica.
 
-### Update agent code after a merge
+### Publish and update the image
 
-The production workflow bundles agent code at the same revision as the Worker after
-migrations pass. It sends the bundle to each host in `AGENT_NODES` order over Tailscale.
-Hosts compare the SHA-256 digest, skip unchanged builds, and wait for the database
-startup check before continuing. A failed replacement restores the previous bundle and
-stops the rollout. This updates the JavaScript only. Apply changes to the Dockerfile,
-Compose, relay or receiver separately.
+The deploy workflow publishes `latest` and `sha-<full commit SHA>` to GHCR on main
+after CI, migration and Worker deployment. Only the image job has package write
+access. It uses the workflow token. The image contains Bun and the bundled agent.
+Keep credentials on the host. After the first publication, set the package visibility
+to public and verify an anonymous pull before starting any replicas.
 
-For initial setup, copy `deploy/receive.sh` into the deployment's `deploy/` directory.
-Give the CI key only a forced command on each host. For a deployment at
-`/opt/stacks/media-ref-agent`, the key entry starts with
-`restrict,command="/bin/bash /opt/stacks/media-ref-agent/deploy/receive.sh"`.
-Pin the hosts' SSH public keys in the GitHub Actions secret `AGENT_KNOWN_HOSTS` and
-store the dedicated private key in `AGENT_SSH_KEY`. The CI node must reach the hosts
-over Tailscale on port 22. Keep runtime credentials in each host's private `.env`.
+To opt into automatic updates on Linux, copy [deploy/update.sh](./deploy/update.sh)
+to `deploy/update.sh` under the deployment directory. Run it with Bash from cron as
+a user with Docker access and `flock`. For example, in the host user's crontab use
 
-Set the repository variable `AGENT_NODES` to the space-separated list of prepared
-hosts. Set `DOCKER_AGENT_JOBS` to the job types already running on those hosts.
-Run the deploy workflow on main to apply variable changes. Clear `DOCKER_AGENT_JOBS`
-to restore Worker claims and clear `AGENT_NODES` to suspend bundle updates.
+```cron
+0,30 * * * * /bin/bash /opt/stacks/media-ref-agent/deploy/update.sh
+```
+
+Offset the schedule on other hosts, for example at minutes 10 and 40, then 20 and 50.
+Each host updates independently. The script skips stopped agents and unchanged images.
+It lets the old process drain, checks the new container's database startup and
+restores the previous local image on failure. The failed image ID is skipped until a
+different image arrives or you remove `.failed-image`. Check cron logs for failures.
+A startup check does not verify model calls.
+
+Set `AGENT_IMAGE=ghcr.io/baranwang/media-ref-agent@sha256:<digest>` in `.env` and
+recreate the agent to pin a known release. Apply changes to Compose, relay settings
+and the updater separately. For a local image, run `vp run @media-ref/worker#build-agent`
+from the repository root, then `docker build -f apps/worker/Dockerfile -t media-ref-agent:dev apps/worker/dist`.
+
+Run the deploy workflow on main after changing the repository variable
+`DOCKER_AGENT_JOBS`. Clear it to restore immediate Worker claims.

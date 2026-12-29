@@ -2,9 +2,7 @@ name: media-ref-agent
 
 services:
   agent:
-    build:
-      context: ./dist
-      dockerfile: ../Dockerfile
+    image: ${AGENT_IMAGE:-ghcr.io/baranwang/media-ref-agent:latest}
     restart: unless-stopped
     stop_grace_period: 11m
     env_file: .env

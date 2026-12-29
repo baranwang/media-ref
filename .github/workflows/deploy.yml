@@ -39,7 +39,7 @@ jobs:
   migrate:
     needs: ci
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -56,16 +56,36 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: bun run migrate
-      - name: Build the agent for all nodes
-        if: vars.AGENT_NODES != ''
-        run: bunx vp run @media-ref/worker#build-agent
-      - name: Roll out the agent over Tailscale
-        if: vars.AGENT_NODES != ''
+
+  agent:
+    needs: deploy
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - run: bunx vp run @media-ref/worker#build-agent
+      - name: Publish the agent to GHCR
+        working-directory: apps/worker
         env:
-          AGENT_NODES: ${{ vars.AGENT_NODES }}
-          AGENT_SSH_KEY: ${{ secrets.AGENT_SSH_KEY }}
-          AGENT_KNOWN_HOSTS: ${{ secrets.AGENT_KNOWN_HOSTS }}
-        run: bash apps/worker/deploy/rollout.sh
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-agent"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx create --driver docker-container --use
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --build-arg SOURCE_DATE_EPOCH=0 --output type=image,push=true,rewrite-timestamp=true \
+            --tag "$image:sha-$GITHUB_SHA" --tag "$image:latest" -f Dockerfile dist
 
   deploy:
     needs: migrate
