@@ -12,6 +12,7 @@ import {
 import type { NormalizedSegment, SegmentInput } from "@media-ref/client";
 import { createAdapterRegistry } from "../src/adapters/index.ts";
 import { DOUBAN_API } from "../src/adapters/douban-api.ts";
+import { bilibiliAdapter } from "../src/adapters/bilibili.ts";
 import { tencentAdapter } from "../src/adapters/tencent.ts";
 import { youkuAdapter } from "../src/adapters/youku.ts";
 import { createFakeOutboundClient } from "../src/outbound.ts";
@@ -4716,5 +4717,39 @@ describe("season coverage of three catalog stories per unnamed platform entry (#
     expect(coverage(finaleCollection(keys[0]), { episodes: uneven })).toBe(
       "season_finale_unverified",
     );
+  });
+});
+
+describe("search_platform on Bilibili's region-bound index (#595)", () => {
+  // Searched from outside mainland China, Bilibili answers 侏罗纪世界3 with nothing, though its
+  // licensed collection ss42328 exists.
+  const search = (result: unknown[]) =>
+    runQueryTool(
+      {
+        registry: createAdapterRegistry([bilibiliAdapter]),
+        outbound: createFakeOutboundClient({
+          fetchExternal: async (request) => ({
+            status: 200,
+            headers: {},
+            url: request.url,
+            body: JSON.stringify({ code: 0, data: { result } }),
+          }),
+        }),
+        noteTransient: () => {},
+      } as unknown as ToolContext,
+      "search_platform",
+      { platform: "bilibili", keyword: "侏罗纪世界3" },
+    ) as Promise<{ results: unknown[]; hint?: string }>;
+
+  test("an empty answer says it does not rule the title out", async () => {
+    const empty = await search([]);
+    expect(empty.results).toEqual([]);
+    expect(empty.hint).toContain("licensed for mainland China only");
+  });
+
+  test("an answer with results carries no such hint", async () => {
+    const found = await search([{ season_id: 46585, title: "灵笼 第二季", season_type: 4 }]);
+    expect(found.results).toHaveLength(1);
+    expect(found).not.toHaveProperty("hint");
   });
 });
