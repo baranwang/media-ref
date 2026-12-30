@@ -7942,7 +7942,7 @@ describe("review agent: a catalog year still to come (#581)", () => {
 
 // Collections as listed live on 2026-12-26, for change requests the review agent had to reject
 // after checking them (c033aee3, 94cbf33d, 33145376).
-describe("review agent: correct mappings a code check refused (#573, #574, #575)", () => {
+describe("review agent: correct mappings a code check refused (#573, #574, #575, #612, #613)", () => {
   const handles: TestDbHandle[] = [];
 
   afterEach(async () => {
@@ -8008,6 +8008,61 @@ describe("review agent: correct mappings a code check refused (#573, #574, #575)
         ["第10期：王鹤棣王传君凌晨大闹桃花坞惹哭宋丹丹", 8896, "2022-08-21"],
       ]),
     },
+    // Listed live on 2026-12-29, for 9075185d, eece710f, 69eef0ab and acddf8ea (#612, #613).
+    mzc00200eud1hc1: {
+      namespace: "tencent",
+      canonicalId: "mzc00200eud1hc1",
+      title: "神话继续",
+      year: 2025,
+      mediaType: "movie",
+      ...episodesOf([
+        ["《神话继续》第一集", 1939, "2025-01-31"],
+        ["《神话继续》第二集", 1442, "2025-02-01"],
+        ["《神话继续》第三集", 1714, "2025-02-02"],
+      ]),
+    },
+    "5362980047923600": {
+      namespace: "iqiyi",
+      canonicalId: "5362980047923600",
+      title: "电影幕后纪录片《神话继续》第一集",
+      year: 2025,
+      mediaType: "movie",
+      ...episodesOf([["电影幕后纪录片《神话继续》第一集", 1939, "2025-01-31"]]),
+    },
+    "3596610849008001": {
+      namespace: "iqiyi",
+      canonicalId: "3596610849008001",
+      title: "2026北京春晚",
+      year: 2026,
+      mediaType: "tv",
+      ...episodesOf([
+        ["北京春晚(上)", 5018, "2026-02-17"],
+        ["北京春晚(中)", 5276, "2026-02-17"],
+        ["北京春晚(下)", 4853, "2026-02-17"],
+      ]),
+    },
+    cadfc3bccbcc45009371: {
+      namespace: "youku",
+      canonicalId: "cadfc3bccbcc45009371",
+      title: "北京广播电视台春节联欢晚会 2026",
+      aliases: ["北京台春晚2026", "北京春晚2026"],
+      year: 2026,
+      mediaType: "tv",
+      ...episodesOf([
+        ["上： 肖战《岁岁年年》舞台首唱，刘宇宁檀健次齐聚献声", 7699, "2026-02-17"],
+        ["下：周深唱尽岁月流转，金靖关晓彤王玉雯三美同台", 8496, "2026-02-17"],
+        ["语言纯享：梗王宋小宝笑料十足，老朋友冯巩共贺新春", 7532, "2026-02-18"],
+        ["歌舞纯享：凤凰传奇迎春纳福《拜新年》歌舞相声闹新春", 5173, "2026-02-18"],
+        ["群访特辑上：回答你，北京到底有谁在！", 2073, "2026-02-17"],
+        ["群访特辑下：人人从众！舞台快要站不下啦", 2704, "2026-02-17"],
+      ]),
+    },
+  };
+  const ADAPTERS = {
+    bilibili: bilibiliAdapter,
+    tencent: tencentAdapter,
+    iqiyi: iqiyiAdapter,
+    youku: youkuAdapter,
   };
   const SEASONS = [10, 13, 20, 20, 23, 24].map((count, i) => ({
     season: i + 1,
@@ -8032,6 +8087,39 @@ describe("review agent: correct mappings a code check refused (#573, #574, #575)
           subtype: "movie",
           is_tv: false,
           durations: ["122分钟"],
+        });
+      }
+      if (request.namespace === "douban" && url.includes("/37234369")) {
+        return jsonResponse(url, {
+          id: "37234369",
+          title: "神话继续",
+          original_title: "",
+          aka: ["《封神第二部》电影幕后纪录片"],
+          year: "2025",
+          pubdate: ["2025-01-31(中国大陆)"],
+          type: "tv",
+          subtype: "tv",
+          is_tv: true,
+          episodes_count: 3,
+          durations: ["30分钟"],
+        });
+      }
+      // A bare iQIYI video ID is looked up when submitted: a film is its own album.
+      if (url.endsWith("/video/video/baseinfo/5362980047923600")) {
+        const id = 5362980047923600;
+        return jsonResponse(url, {
+          code: "A00000",
+          data: { tvId: id, albumId: id, channelId: 1 },
+        });
+      }
+      if (url.includes("/movie/1638161")) {
+        return jsonResponse(url, {
+          id: 1638161,
+          title: "2026年北京卫视春节联欢晚会",
+          original_title: "2026年北京卫视春节联欢晚会",
+          release_date: "2026-02-17",
+          runtime: 252,
+          external_ids: { imdb_id: null },
         });
       }
       if (url.includes("/movie/960478")) {
@@ -8091,13 +8179,13 @@ describe("review agent: correct mappings a code check refused (#573, #574, #575)
     };
 
   const start = async (
-    namespace: "bilibili" | "tencent",
+    namespace: "bilibili" | "tencent" | "iqiyi" | "youku",
     nativeId: string,
     { season = null as number | null, movieTitle = "逃避虽可耻但有用 新春特别篇", year = 0 } = {},
   ) => {
     let info: CollectionInfo = { ...collections[nativeId]!, ...(year ? { year } : {}) };
     const adapter = {
-      ...(namespace === "bilibili" ? bilibiliAdapter : tencentAdapter),
+      ...ADAPTERS[namespace],
       fetchCollection: async () => ({ status: "found" as const, info }),
     };
     const model: ScriptedModel = (request) => {
@@ -8232,6 +8320,67 @@ describe("review agent: correct mappings a code check refused (#573, #574, #575)
           outcome: "content_mismatch",
         });
       }
+    },
+  );
+
+  test.each([
+    { namespace: "tencent" as const, nativeId: "mzc00200eud1hc1", episodeEnd: 3 },
+    { namespace: "iqiyi" as const, nativeId: "5362980047923600", episodeEnd: 1 },
+  ])(
+    "神话继续 S1 E1–$episodeEnd on $namespace, filed as films, is approved and stays so on a recheck (#612)",
+    async ({ namespace, nativeId, episodeEnd }) => {
+      const ctx = await start(namespace, nativeId, { season: 1 });
+      const id = await ctx.submit(nativeId, {
+        targetExternalKey: "douban:37234369",
+        namespace,
+        segments: [
+          { season: 1, episodeStart: 1, episodeEnd, targetEpisodeStart: 1, baseline: "douban" },
+        ],
+      });
+      await ctx.drain();
+      expect((await ctx.changeRequest(id)).status).toBe("approved");
+      expect(await recheck(ctx, nativeId)).toMatchObject({ outcome: "still_valid" });
+    },
+  );
+
+  test("神话继续 under a page title that is only its 豆瓣 alias stays approved on a recheck (#612)", async () => {
+    const ctx = await start("tencent", "mzc00200eud1hc1", { season: 1 });
+    ctx.serve({ ...collections.mzc00200eud1hc1!, title: "《封神第二部》电影幕后纪录片" });
+    const id = await ctx.submit("mzc00200eud1hc1", {
+      targetExternalKey: "douban:37234369",
+      namespace: "tencent",
+      segments: [
+        { season: 1, episodeStart: 1, episodeEnd: 3, targetEpisodeStart: 1, baseline: "douban" },
+      ],
+    });
+    await ctx.drain();
+    expect((await ctx.changeRequest(id)).status).toBe("approved");
+    expect(await recheck(ctx, "mzc00200eud1hc1")).toMatchObject({ outcome: "still_valid" });
+  });
+
+  test.each([
+    { namespace: "iqiyi" as const, nativeId: "3596610849008001" },
+    { namespace: "youku" as const, nativeId: "cadfc3bccbcc45009371" },
+  ])(
+    "2026北京春晚 in parts on $namespace is approved and stays so on a recheck (#613)",
+    async ({ namespace, nativeId }) => {
+      const ctx = await start(namespace, nativeId);
+      const id = await ctx.submit(nativeId, {
+        targetExternalKey: "tmdb:movie:1638161",
+        namespace,
+        segments: [],
+      });
+      await ctx.drain();
+      expect((await ctx.changeRequest(id)).status).toBe("approved");
+      expect(await recheck(ctx, nativeId)).toMatchObject({ outcome: "still_valid" });
+      // A page that lost a part is no longer the event approved.
+      const page = collections[nativeId]!;
+      ctx.serve({
+        ...page,
+        featureEpisodeCount: page.featureEpisodeCount! - 1,
+        featureEpisodes: page.featureEpisodes.slice(1),
+      });
+      expect(await recheck(ctx, nativeId)).toMatchObject({ outcome: "content_mismatch" });
     },
   );
 
