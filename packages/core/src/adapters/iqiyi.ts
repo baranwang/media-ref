@@ -860,6 +860,11 @@ async function withVideoDurations(
   const timed: FeatureEpisode[] = [];
   for (const [i, page] of pages.entries()) {
     if (!page.ok) return { status: "transient_error", reason: page.reason };
+    // A busy API answers 200 with an error code: that is no answer about the length.
+    const code = nonEmptyString(page.data.code) ?? "missing_code";
+    if (code !== "A00000" && !isIqiyiNotFoundCode(code)) {
+      return { status: "transient_error", reason: `iqiyi_code_${code}` };
+    }
     const durationSeconds = parseDurationSeconds(asRecord(page.data.data)?.duration);
     timed.push({ ...episodes[i]!, ...(durationSeconds === null ? {} : { durationSeconds }) });
   }
