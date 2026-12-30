@@ -50,7 +50,8 @@ import {
  * - TV/series albums:
  *   - `GET https://pcw-api.iqiyi.com/album/album/baseinfo/<id>` for title, `channelId`, and premiere
  *     year from `firstVideo.period` or CST (`UTC+8`) year of `publishTime` (never `data.period`
- *     on TV albums, because `data.period` holds the latest episode air date).
+ *     on TV albums, because `data.period` holds the latest episode air date). An album of one
+ *     film-length feature takes the album's `publishTime` year when that is earlier (#582).
  *   - `GET https://pcw-api.iqiyi.com/albums/album/avlistinfo?aid=<id>&page=<p>&size=50` paginating
  *     `data.epsodelist` and keeping only `contentType === 1` feature episodes. When every episode
  *     has a distinct positive `order` (its episode number) the list is sorted by it, and a gap in
@@ -91,6 +92,8 @@ const IQIYI_AVLIST_PAGE_SIZE = 50;
 const IQIYI_MAX_AVLIST_PAGES = 100;
 const IQIYI_SEARCH_DEFAULT_PAGE_SIZE = 10;
 const IQIYI_SEARCH_MAX_PAGE_SIZE = 20;
+/** Above the 45-55 minutes of a documentary episode, so a series with one episode up is no film. */
+const IQIYI_FILM_MIN_DURATION_SECONDS = 60 * 60;
 const CST_OFFSET_MS = 8 * 60 * 60 * 1000;
 
 const IQIYI_TV_CHANNEL_NAMES = new Set(["电视剧", "纪录片", "动漫", "综艺", "儿童", "少儿"]);
@@ -1031,6 +1034,24 @@ async function fetchAlbumFeatureEpisodes(
   return { status: "ok", ...numberEpisodesByOrder(episodes, orders) };
 }
 
+/**
+ * Whether an album is one film: a single film-length feature in 电影 or a genre channel. Its video's
+ * `period` can be the day iQIYI listed it (名侦探柯南：侦探们的镇魂歌: 2016-11-01), while the album's
+ * `publishTime` holds the release (2006-04-15), so the earlier year is the film's (#582). A series'
+ * `publishTime` can be a placeholder years off its first episode, so it never overrides that one.
+ */
+function isSingleFilmAlbum(
+  rawChannelId: unknown,
+  featureEpisodeCount: number | null,
+  featureEpisodes: readonly FeatureEpisode[],
+): boolean {
+  return (
+    (mapIqiyiMediaType(rawChannelId) === "movie" || isIqiyiGenreChannel(rawChannelId)) &&
+    featureEpisodeCount === 1 &&
+    (featureEpisodes[0]?.durationSeconds ?? 0) >= IQIYI_FILM_MIN_DURATION_SECONDS
+  );
+}
+
 async function fetchAlbumCollection(
   canonicalId: string,
   outbound: OutboundClient,
@@ -1080,10 +1101,11 @@ async function fetchAlbumCollection(
   const firstVideo = asRecord(data.firstVideo);
   // CRITICAL: For TV albums, data.period is the *latest* episode air date, NOT the premiere year!
   // Only use firstVideo.period / publishTime for TV; allow data.period only for movies (channelId === 1).
-  const year =
+  const albumYear = parseTimestampYearCst(data.publishTime);
+  const listedYear =
     parseFourDigitYear(firstVideo?.period) ??
     parseTimestampYearCst(firstVideo?.publishTime) ??
-    parseTimestampYearCst(data.publishTime) ??
+    albumYear ??
     (mediaType === "movie" ? parseFourDigitYear(data.period) : null);
 
   const sampleTvId =
@@ -1133,6 +1155,13 @@ async function fetchAlbumCollection(
   featureEpisodes = selectBroadcastEpisodes(featureEpisodes);
   const featureEpisodeCount =
     featureEpisodes.length > 0 && !avListResult.numberingGap ? featureEpisodes.length : null;
+  const year =
+    albumYear !== null &&
+    listedYear !== null &&
+    albumYear < listedYear &&
+    isSingleFilmAlbum(data.channelId, featureEpisodeCount, featureEpisodes)
+      ? albumYear
+      : listedYear;
   const aliases = collectAliases(data, title);
   const originalTitle = nonEmptyString(data.originName) ?? nonEmptyString(data.originalName);
 

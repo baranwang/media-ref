@@ -1,15 +1,12 @@
 import type { ExternalHttpRequest, ExternalHttpResponse, OutboundClient } from "../outbound.ts";
 
 /**
- * Douban access through the WeChat mini program API (frodo), the way douban-bridge does it,
- * except IMDb lookups (see fetchDoubanImdbLookup).
- * Tests set the delays to 0.
+ * Douban search and subject requests share a pacing window.
  *
- * Douban answers bursts with HTTP 400 (frodo after ~19 quick requests from one IP), so every
- * Douban request in this isolate waits for its slot, and a 400/403/429 is retried once.
+ * Douban answers bursts with HTTP 400, so every request in this isolate waits for its slot.
  * shortcut: per-isolate config and pacing; a shared limiter (Durable Object) if isolates collide.
  */
-// Douban's public mini program apikey. frodo and the v2 IMDb lookup both accept it.
+// Douban's public mini program apikey for Frodo.
 const DOUBAN_PUBLIC_API_KEY = "0ac44ae016490db2204ce0a042db2916";
 
 export const DOUBAN_API: {
@@ -49,7 +46,7 @@ async function paced(outbound: OutboundClient, request: ExternalHttpRequest) {
   return outbound.fetchExternal(request);
 }
 
-/** Any Douban request, paced and retried once on a rate-limit answer. */
+/** Subject reads are retried once on a rate-limit answer. */
 export async function fetchDoubanPaced(
   outbound: OutboundClient,
   request: ExternalHttpRequest,
@@ -80,26 +77,22 @@ export function fetchDoubanFrodo(
   });
 }
 
-// frodo search needs a login after ~18 queries, so IMDb lookups use the older v2 endpoint. It
-// rejects the mini program referer, so it sends a mobile UA, and always the public key: tests and
-// config may point `DOUBAN_API.apiKey` elsewhere.
-const DOUBAN_IMDB_API = "https://api.douban.com/v2/movie/imdb";
-const MOBILE_UA =
-  "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
-
-/** POST the IMDb lookup (`tt…` → `{ id: "https://api.douban.com/movie/<subject>" }`), paced. */
-export function fetchDoubanImdbLookup(
-  outbound: OutboundClient,
-  imdbId: string,
-  options: { kind: ExternalHttpRequest["kind"]; timeoutMs?: number },
-): Promise<ExternalHttpResponse> {
-  return fetchDoubanPaced(outbound, {
-    kind: options.kind,
+export function searchDoubanByImdb(outbound: OutboundClient, imdbId: string) {
+  const params = new URLSearchParams({
+    alt: "json",
+    apikey: requireApiKey(),
+    count: "20",
+    need_types: "0",
+    q: imdbId,
+    start: "0",
+    type: "movie",
+  });
+  // Search can require login. Leave a refusal to the scheduler instead of repeating it immediately.
+  return paced(outbound, {
+    kind: "platform",
     namespace: "douban",
-    url: `${DOUBAN_IMDB_API}/${encodeURIComponent(imdbId)}`,
-    method: "POST",
-    headers: { "content-type": "application/json", "user-agent": MOBILE_UA },
-    body: JSON.stringify({ apikey: DOUBAN_PUBLIC_API_KEY }),
-    ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    method: "GET",
+    url: `${DOUBAN_FRODO_BASE_URL}/search/subjects?${params.toString()}`,
+    headers: { ...MINI_PROGRAM_HEADERS },
   });
 }
