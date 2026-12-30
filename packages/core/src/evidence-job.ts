@@ -25,7 +25,9 @@ import {
   type EvidenceGateStep2Evaluator,
 } from "./evidence-gate.ts";
 import { reopenDemandAfterRejectionInTx } from "./demands.ts";
+import { alignedCatalogSeasons } from "./duplicate-merge-policy.ts";
 import { createEpisodeEvidence, EpisodeFetchError } from "./episode-evidence.ts";
+import { loadMediaNumbering } from "./invalidation.ts";
 import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
 import {
   enqueueJob,
@@ -595,11 +597,22 @@ function createUnguardedEvidenceCheck(options: EvidenceCheckJobOptions): JobHand
       inJobPhase("fetch_tmdb_seasons", () =>
         fetchApprovalTargetTmdbSeasons(ctx.db, changeRequest, tmdbGateway, ctx.outbound),
       );
-    const episodes = createEpisodeEvidence(tmdbGateway, catalogResult.target.evidence, ctx.now);
+    // Segments counted in Douban or Bangumi are checked against TMDB's episodes only on seasons the
+    // media numbers as TMDB does (#573).
+    const mediaId = changeRequest.mediaId;
+    const numbering =
+      mediaId !== null && catalogResult.target.evidence.mediaType === "tv"
+        ? await inJobPhase("read_media", () => loadMediaNumbering(ctx.db, mediaId))
+        : null;
+    const alignedSeasons = alignedCatalogSeasons(numbering, catalogResult.target.evidence);
+    const freshCatalog = alignedSeasons
+      ? { ...catalogResult.target.evidence, alignedSeasons }
+      : catalogResult.target.evidence;
+    const episodes = createEpisodeEvidence(tmdbGateway, freshCatalog, ctx.now);
     catalogEvidence =
       collectionResult.status === "found"
         ? await episodes.forCollection(collectionResult.info, changeRequest.segments)
-        : catalogResult.target.evidence;
+        : freshCatalog;
 
     if (conflictingAssociations.length > 0) {
       const conflictInput = {
