@@ -132,8 +132,11 @@ export const CATALOG_SEASON_RECHECK_JOB_TYPE = "catalog_season_recheck";
  * - 8: an entry on Douban-baseline media that premiered with episode 2 of the season its title names,
  *   after an opening special Douban files apart, moves off S1 to its episodes there
  *   (`placeRecordedEntryAfterOpener`, #626).
+ * - 9: on media holding its series' TMDB ID, the first of two seasons TMDB folds into one, numbered
+ *   higher by its title, goes on that season's first year's run by its premiere date
+ *   (`isFirstRunOfRenumberedSeason`, #627).
  */
-export const CATALOG_SEASON_RULES_VERSION = 8;
+export const CATALOG_SEASON_RULES_VERSION = 9;
 
 /** Entries queued per sweep. */
 export const CATALOG_SEASON_RECHECK_BATCH_SIZE = 25;
