@@ -149,6 +149,10 @@
 判定在 `season-coverage.ts` 的 `continuesStubSeason`，只有审核会话会给出 `finaleReviewedSeasons`；探索、种子和证据门的结论不变。
 这是放宽，`review_rules_recheck` 也不核对收官，所以 `REVIEW_RULES_VERSION` 不变。
 
+反过来，目录只列一集正片、合集却不止一期时，对上那一集（两边都是「第1期」，或同名）不算到达收官（#557，`runsPastLoneEpisode`），
+照旧报 `season_finale_unverified`。同一期的上下或（一）（二）算一期，加更、花絮、预告不算；真正只有一期的特别节目不受影响。
+`review_rules_recheck` 不核对收官，线上也没有因此误放行的平台关联（2026-12-25 查），`REVIEW_RULES_VERSION` 不变。
+
 批准走现有的 `approveChangeRequestInTransaction`，`enforceUnlockedCheck` 照旧。
 
 ### 4. 驳回并改正
