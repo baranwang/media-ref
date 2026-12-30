@@ -38,7 +38,7 @@ const VARIETY_ALBUM_ID = "2657274641350501";
  * A variety album with no list episodes, so the adapter falls back to the signed source selector.
  * `albumVideos` is the selector entry's `videos`: a list of groups, or a page URL to follow.
  */
-function varietyAlbumStub(albumVideos: unknown) {
+function varietyAlbumStub(albumVideos: unknown, durations: Record<string, string> = {}) {
   let signed: URLSearchParams | null = null;
   const outbound = createFakeOutboundClient({
     fetchExternal(request) {
@@ -53,6 +53,17 @@ function varietyAlbumStub(albumVideos: unknown) {
             firstVideo: { tvId: 1920084229702900, period: "2025-06-07" },
           },
         });
+      }
+      const videoId = url.pathname.match(/^\/video\/video\/baseinfo\/(\d+)$/)?.[1];
+      if (videoId && videoId in durations) {
+        if (durations[videoId]!.startsWith("code:")) {
+          return jsonResponse(request.url, { code: durations[videoId]!.slice(5), errMsg: "busy" });
+        }
+        return jsonResponse(
+          request.url,
+          { code: "A00000", data: { tvId: Number(videoId), duration: durations[videoId] } },
+          durations[videoId] === "down" ? 502 : 200,
+        );
       }
       if (url.pathname === "/albums/album/avlistinfo") {
         return jsonResponse(request.url, {
@@ -1561,6 +1572,40 @@ describe("iQIYI Tier 3 search (#30)", () => {
     ]);
     expect(signed()!.get("entity_id")).toBe("1920084229702900");
     expect(signed()!.get("sign")).toMatch(/^[0-9A-F]{32}$/);
+  });
+
+  test("reads each video's length for a variety album of a few parts, as the selector lists none (#613)", async () => {
+    const videos = [
+      {
+        data: [
+          { qipu_id: 2844179286609600, phase_title: "北京春晚(上)", publish_date: "20260217" },
+          { qipu_id: 4164544271946500, phase_title: "北京春晚(中)", publish_date: "20260217" },
+          { qipu_id: 8641431867950600, phase_title: "北京春晚(下)", publish_date: "20260217" },
+        ],
+      },
+    ];
+    const durations = {
+      "2844179286609600": "01:23:38",
+      "4164544271946500": "01:27:56",
+      "8641431867950600": "01:20:53",
+    };
+    const seconds = async (stub: ReturnType<typeof varietyAlbumStub>) => {
+      const result = await iqiyiAdapter.fetchCollection(VARIETY_ALBUM_ID, stub.outbound);
+      return result.status === "found"
+        ? result.info.featureEpisodes.map((ep) => ep.durationSeconds)
+        : result.status;
+    };
+    expect(await seconds(varietyAlbumStub(videos, durations))).toEqual([5018, 5276, 4853]);
+    // A length iQIYI doesn't give stays unknown; a failed request is retried.
+    const unknown = { ...durations, "4164544271946500": "" };
+    expect(await seconds(varietyAlbumStub(videos, unknown))).toEqual([5018, undefined, 4853]);
+    const down = { ...durations, "4164544271946500": "down" };
+    expect(await seconds(varietyAlbumStub(videos, down))).toBe("transient_error");
+    // An API error comes with HTTP 200; only a video iQIYI says is gone has no length to give.
+    const busy = { ...durations, "4164544271946500": "code:Q00304" };
+    expect(await seconds(varietyAlbumStub(videos, busy))).toBe("transient_error");
+    const gone = { ...durations, "4164544271946500": "code:A00004" };
+    expect(await seconds(varietyAlbumStub(videos, gone))).toEqual([5018, undefined, 4853]);
   });
 
   test("variety: a source-selector page URL off iQIYI is not fetched", async () => {
