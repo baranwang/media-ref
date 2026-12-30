@@ -3900,7 +3900,10 @@ function filmCreditsAgree({ collection, catalog }: ApprovedFilmIdentity): boolea
   const cast = sharedNames(collection.cast, catalog.cast);
   if (directors === 0 || cast === 0) return false;
   const [a, b] = [collection.runtimeMinutes, catalog.runtimeMinutes];
-  const runtimeGap = a !== null && b !== null ? Math.abs(a - b) : null;
+  // One side's seconds against the other's whole minutes (4分31秒, 4分钟) differ by rounding (#623).
+  const rounded =
+    a !== null && b !== null && Number.isInteger(a) !== Number.isInteger(b) && Math.abs(a - b) < 1;
+  const runtimeGap = a === null || b === null ? null : rounded ? 0 : Math.abs(a - b);
   if (runtimeGap !== null && runtimeGap > Math.max(a!, b!) / 10) return false;
   if ((directors ?? 0) >= 1 || (cast ?? 0) >= 2) return true;
   const credited = [collection, catalog].every((c) => c.directors.length + c.cast.length > 0);
