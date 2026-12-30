@@ -90,14 +90,17 @@ import {
   firstSeriesSeasonTitle,
   isSplitEpisodeCount,
   isTrailingExtraEpisodeCount,
+  loadMediaMergeCandidateSnapshotInTx,
   placeCatalogEntryByPremiere,
   placeCatalogEntrySeason,
+  placeNamedArcPart,
   type PremierePlacementResult,
   placeTargetCatalogEntryOnTmdb,
   placesOnUndatedNamedSeason,
   renamedSeasonOfEntry,
   resolveCanonicalMediaIdInTx,
   namedPartSeason,
+  titlesWithoutPlacedArcPart,
   titleBeforeBareSeasonNumber,
   titleSeasonNumber,
   titleSeasonSuffix,
@@ -2613,6 +2616,12 @@ function buildTmdbSearchQueries(
   return queries;
 }
 
+/** A later part of a TMDB-named arc on the series' holder, or why it goes nowhere (#629). */
+interface ArcPartPlacement {
+  result: NonNullable<ReturnType<typeof placeNamedArcPart>>;
+  seriesTitle: string;
+}
+
 type TmdbExplorationStepResult = PlatformExplorationOutcome & { mergedIntoMediaId?: string };
 type ExternalIdClaim = Pick<
   Selectable<Database["associations"]>,
@@ -3054,6 +3063,38 @@ function createTmdbLookup(
    * TMDB can't be read; the other rules then decide.
    */
   const premierePlacements = new Map<string, Promise<PremierePlacementResult>>();
+  const premieres = new Map<string, ReturnType<typeof findCatalogEntryPremiere>>();
+  /** The episode of `candidate` that aired on this Douban entry's premiere date, looked up once. */
+  const locatePremiere = (candidate: TmdbIdentityDetails, signal: AbortSignal) => {
+    const key = candidate.externalIds.tmdb ?? "";
+    const parsed = parseTmdbNativeId(key);
+    const doubanSources = source.catalogSources.filter((c) => c.namespace === "douban");
+    const dates = source.premiereDates ?? [];
+    if (parsed?.type !== "tv" || doubanSources.length !== 1 || dates.length === 0) return null;
+    const cached = premieres.get(key);
+    if (cached) return cached;
+    const located = withinTmdbBudget(taskBudget, async () => {
+      const episodes = await fetchSeriesEpisodeAirDates(
+        gateway,
+        parsed.id,
+        candidate.snapshot.seasons.map((s) => s.season),
+        signal,
+      );
+      return episodes
+        ? findCatalogEntryPremiere(
+            {
+              doubanId: doubanSources[0]!.id,
+              dates,
+              titles: [ctx.media.snapshot.title, ctx.media.snapshot.originalTitle],
+            },
+            { tvId: parsed.id, episodes, seasons: candidate.snapshot.seasons },
+            { tmdb: gateway, outbound: ctx.outbound, signal, db: ctx.db },
+          )
+        : null;
+    });
+    premieres.set(key, located);
+    return located;
+  };
   const placeEntryByPremiere = (
     candidate: TmdbIdentityDetails,
     confirmedSeries: boolean,
@@ -3076,25 +3117,7 @@ function createTmdbLookup(
     if (cached) return cached;
     const placed = (async (): Promise<PremierePlacementResult> => {
       try {
-        const premiere = await withinTmdbBudget(taskBudget, async () => {
-          const episodes = await fetchSeriesEpisodeAirDates(
-            gateway,
-            parsed.id,
-            candidate.snapshot.seasons.map((s) => s.season),
-            signal,
-          );
-          return episodes
-            ? findCatalogEntryPremiere(
-                {
-                  doubanId: doubanSources[0]!.id,
-                  dates,
-                  titles: [ctx.media.snapshot.title, ctx.media.snapshot.originalTitle],
-                },
-                { tvId: parsed.id, episodes, seasons: candidate.snapshot.seasons },
-                { tmdb: gateway, outbound: ctx.outbound, signal, db: ctx.db },
-              )
-            : null;
-        });
+        const premiere = await locatePremiere(candidate, signal);
         if (!premiere) return null;
         return placeCatalogEntryByPremiere(
           {
@@ -3767,6 +3790,99 @@ function createTmdbLookup(
       listed.airYear == null || entryYear === null || Math.abs(listed.airYear - entryYear) <= 1
     );
   };
+  const arcParts = new Map<string, Promise<ArcPartPlacement | null>>();
+  /**
+   * Where this entry goes on `candidate` when its title names a later part of the arc TMDB calls
+   * one season, as the merge into the series' confirmed holder will place it (`placeNamedArcPart`,
+   * #629): 「JOJO的奇妙冒险 石之海 Part.3」 on tv:45790's S5 「石之海篇」, E25–38 after Part.2. The
+   * parent's link, the season's own name and its one open range of the entry's count are identity
+   * evidence, with `seriesTitle`, the title before the arc, for the title check. Null when the
+   * entry is no such part or no one media holds the series.
+   */
+  const placeArcPart = (
+    candidate: TmdbIdentityDetails,
+    signal: AbortSignal,
+  ): Promise<ArcPartPlacement | null> => {
+    const key = candidate.externalIds.tmdb ?? "";
+    const cached = arcParts.get(key);
+    if (cached) return cached;
+    const placed = (async () => {
+      const names = candidate.seasonNames && {
+        names: candidate.seasonNames,
+        seriesTitles: [candidate.snapshot.title, candidate.snapshot.originalTitle],
+      };
+      if (ctx.media.type !== "tv" || !names) return null;
+      const arcSeason = candidate.snapshot.seasons.find(
+        (s) => titlesWithoutPlacedArcPart([ctx.media.snapshot.title], s.season, names).length > 0,
+      );
+      if (!arcSeason) return null;
+      const holders = await ctx.db
+        .selectFrom("associations")
+        .innerJoin("media", "media.id", "associations.media_id")
+        .select("media.id")
+        .where("associations.is_external_id", "=", true)
+        .where("associations.namespace", "=", "tmdb")
+        .where("associations.native_id", "=", key)
+        .where("associations.status", "=", "confirmed")
+        .where("associations.media_id", "!=", ctx.media.id)
+        .where("media.merged_into_media_id", "is", null)
+        .where("media.type", "=", ctx.media.type)
+        .execute();
+      const holder =
+        holders.length === 1
+          ? await loadMediaMergeCandidateSnapshotInTx(ctx.db, holders[0]!.id)
+          : null;
+      if (!holder) return null;
+      // TMDB unread: the open range decides, as in the merge.
+      const unread = (error: unknown) => {
+        if (error instanceof Error && error.message === BUDGET_EXCEEDED) throw error;
+        return null;
+      };
+      const premiereOrNull = async () => {
+        try {
+          return await locatePremiere(candidate, signal);
+        } catch (error) {
+          return unread(error);
+        }
+      };
+      const place = async (withEpisodes: boolean) => {
+        const parsed = withEpisodes ? parseTmdbNativeId(key) : null;
+        const episodes = parsed
+          ? await withinTmdbBudget(taskBudget, () =>
+              gateway.fetchSeasonEpisodes(parsed.id, arcSeason.season, signal),
+            ).catch(unread)
+          : null;
+        return placeNamedArcPart(
+          { ...entrySide, matchedSeriesId: true },
+          holder,
+          candidate.snapshot.seasons,
+          names,
+          await premiereOrNull(),
+          episodes && { season: arcSeason.season, episodes },
+        );
+      };
+      const first = await place(false);
+      const result =
+        first && !first.ok && first.reason === "episode_gap_unverified" ? await place(true) : first;
+      const [seriesTitle] = titlesWithoutPlacedArcPart(
+        [ctx.media.snapshot.title],
+        arcSeason.season,
+        names,
+      );
+      return result && { result, seriesTitle: seriesTitle! };
+    })();
+    arcParts.set(key, placed);
+    return placed;
+  };
+  /** The title before the arc when the entry is a part placed on `season` (`placeArcPart`). */
+  const arcPartSeriesTitle = async (
+    candidate: TmdbIdentityDetails,
+    season: number,
+    signal: AbortSignal,
+  ) => {
+    const arc = await placeArcPart(candidate, signal);
+    return arc?.result.ok && arc.result.season === season ? arc.seriesTitle : null;
+  };
   const submit = async (
     candidate: TmdbIdentityDetails,
     budget = taskBudget,
@@ -3776,10 +3892,13 @@ function createTmdbLookup(
     season: number | null = null,
   ) => {
     if (budget.expired()) throw new Error(BUDGET_EXCEEDED);
-    // The entry's title without the number its placement on the parent explains (#584, #586).
+    // The entry's title without the number its placement on the parent explains (#584, #586), or
+    // without the arc and part it does (#629).
     const seriesPart = entryRange
       ? await firstSeriesPartBase(candidate, entryRange, budget.signal)
-      : null;
+      : placedSeason && season !== null
+        ? await arcPartSeriesTitle(candidate, season, budget.signal)
+        : null;
     const numbered =
       placedSeason && season !== null && (await namedSeasonPlacesEntry(candidate))
         ? bareNumberedSeason(candidate)
@@ -3961,6 +4080,7 @@ function createTmdbLookup(
     submit,
     placeEntrySeason,
     placeEntryByPremiere,
+    placeArcPart,
     countPlacesEntry,
     namedSeasonPlacesEntry,
     isStaleAnnouncedSeason,
@@ -4048,6 +4168,7 @@ async function runTmdbAgentFallback(
           "Verify a reciprocal external ID or a title from the linked catalogs (including TMDB translations and aliases) supported by independent titles, credits or a matching season's air year and episode count. Inspect competing hits before relying on titles. If uncertain, call `mark_not_found`.",
           "A target that is one season of a series (a Douban/Bangumi entry such as 「X 第二季」 with a single season) belongs to the TMDB series when TMDB has no separate entry for it: submit the series ID with `season` set to the matching TMDB season. That season must air the same year and either have the same episode count or a count TMDB's splitting explains: each episode listed in parts (上/下), so an integer multiple of the target's count or about twice it ±1 (12 期 listed as 23 parts). An episode count of 0 means Douban doesn't list the count yet (a season just started), not a mismatch: when the title names the season (「第3季」, 「第三季」, a trailing 「3」) and that TMDB season airs in the same year, submit it with `season`; code accepts it when the TMDB series is already linked to another media in the library. A target not released yet (this year or a later one; an episode count of 0, or the count Douban expects while TMDB lists the season with 0 episodes) whose title names the season (「第二季」, 「Season 2」) and whose TMDB series, the same work by its titles or credits, lists that season without an air date (0 or placeholder episodes) as its last one is that season too: TMDB has not dated it, so there is no year to match and the earlier seasons' years are no mismatch. Submit it with `season`; do not call `mark_not_found` because TMDB can't confirm the year. Code checks that the series is already linked to another media in the library and that no earlier season aired after the target's year. The target's premiere date (Douban's 首播) is evidence too: when the TMDB series is already linked to another media in the library and the first episode of one of its seasons aired on that date, submit that season with `season` even if the counts differ, as when TMDB lists each 期 in parts (「第1期（上）」「第1期（下）」…, 10 期 as 19 episodes) or names the season by its year (「2026」) while Douban's count is still 0; code checks the date, and refuses it when the title names another season. Never submit a series for a spin-off or special (特别篇, 衍生), for a season 0 special, or for a same-title show from another year.",
           "A yearly part (年番2, 年番3 …) of a show TMDB lists as one long season numbered on across years (牧神记 年番2 is 第53-104集 of TMDB S1, 115 episodes from 2024) is that show, not a show TMDB lacks: when titles, credits and story confirm the same work, submit the series ID with `season` and `episodeStart` set to the TMDB episode the part starts at (53), found from its aliases (第53-104集), the earlier parts' episode counts or web search. Code checks that TMDB's episode episodeStart of that season first aired in the part's year. Do not call `mark_not_found` because the TMDB season's year or episode count differs from the part's. A spin-off with its own title (牧神记之延康变法) is still another work.",
+          "A later part of an arc (「某剧 某篇 Part.3」, 「第3クール」) whose TMDB series numbers the whole arc on in one season named after it (「某篇」) is that season, though its count is smaller and its year may differ from the later episodes': submit the series ID with `season`. Code places it on the one range of its episode count that the earlier parts already in the library leave open.",
           "A target titled as the series and a bare number (「某剧10」 for 「某剧」) whose TMDB season of that number has the target's exact episode count but no air date is that season: submit the series ID with `season`; do not call `mark_not_found` because TMDB lists no date for it. Code checks that the series is already linked to another media in the library and that no other season has that count.",
           PARALLEL_LOOKUPS_RULE,
         ].join("\n"),
@@ -4121,7 +4242,27 @@ async function runTmdbAgentFallback(
       const namedSeason = args.season !== undefined && args.season !== null;
       const episodeStart =
         args.episodeStart !== undefined && args.episodeStart !== null ? args.episodeStart : null;
-      if (episodeStart !== null && episodeStart !== 1) {
+      // A later part of the arc TMDB names a season by goes on that season's one open range, or
+      // nowhere (#629): the merge derives the range again, so `episodeStart` only has to agree.
+      const arc = namedSeason ? await lookup.placeArcPart(candidate, budget.signal) : null;
+      if (budget.expired())
+        return { ok: false, error: "TIME_UP", message: "Session budget expired." };
+      if (arc) {
+        const { result } = arc;
+        if (
+          !result.ok ||
+          result.season !== args.season ||
+          (episodeStart !== null && episodeStart !== result.firstEpisode)
+        )
+          return {
+            ok: false,
+            error: "SEASON_NOT_PLACEABLE",
+            message: result.ok
+              ? `The target's title names a later part of the arc that is TMDB season ${result.season}, whose one open range of its episodes starts at episode ${result.firstEpisode}. If that is not the target, call \`mark_not_found\`.`
+              : "The target's title names a later part of the arc one TMDB season is named after, but the media that holds the series leaves no unique range of the target's episode count there in that part's place. Call `mark_not_found`.",
+            ...(result.ok ? {} : { reason: result.reason }),
+          };
+      } else if (episodeStart !== null && episodeStart !== 1) {
         // A 年番 numbered on in one TMDB season (#241): code checks the range, the merge places it.
         if (
           !namedSeason ||
@@ -4153,8 +4294,8 @@ async function runTmdbAgentFallback(
         outcome = result;
         return { ok: true };
       }
-      let placedSeason = false;
-      if (namedSeason) {
+      let placedSeason = arc !== null;
+      if (namedSeason && !arc) {
         // The merge places the target's season by these rules; a season they don't reach is a guess.
         // An entry of unknown episode count places by its title's season only on a series another
         // media already holds (#394): the merge into that media checks it again.

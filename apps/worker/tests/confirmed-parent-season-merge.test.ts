@@ -342,3 +342,143 @@ describe("a season TMDB has only announced, counted by Douban already (#628)", (
     expect(open.mergedInto).toBeNull();
   });
 });
+
+describe("a part of an arc TMDB numbers on in the season it names after it (#629)", () => {
+  const explore = orphanSeasonExploration();
+
+  const SEASONS: TmdbSeason[] = [
+    { season: 0, name: "特别篇", count: 7, from: "2017-12-24" },
+    { season: 1, name: "幻影之血和战斗潮流篇", count: 26, from: "2012-10-06" },
+    { season: 2, name: "星尘斗士篇", count: 48, from: "2014-04-05" },
+    { season: 3, name: "不灭钻石篇", count: 39, from: "2016-04-02" },
+    { season: 4, name: "黄金之风篇", count: 39, from: "2018-10-06" },
+    {
+      season: 5,
+      name: "石之海篇",
+      count: 38,
+      from: "2022-01-08",
+      dates: Object.fromEntries(
+        Array.from({ length: 26 }, (_, i) => [
+          13 + i,
+          new Date(
+            (i < 12 ? Date.parse("2022-10-08") : Date.parse("2023-01-07") - 12 * 7 * 86_400_000) +
+              i * 7 * 86_400_000,
+          )
+            .toISOString()
+            .slice(0, 10),
+        ]),
+      ),
+    },
+    { season: 6, name: "飙马野郎篇", count: 24, from: "2026-03-19" },
+  ];
+  const PART_2 = {
+    doubanId: "35819151",
+    title: null,
+    count: 12,
+    season: 5,
+    start: 13,
+    end: 24,
+  } as const;
+  const JOJO: Case = {
+    entry: {
+      doubanId: "36056267",
+      title: "JOJO的奇妙冒险 石之海 Part.3",
+      originalTitle: "ジョジョの奇妙な冒険 ストーンオーシャン 第3クール",
+      year: 2022,
+      episodes: 14,
+      pubdate: ["2022-12-01(日本)"],
+    },
+    parent: {
+      baseline: "tmdb",
+      entries: [
+        { doubanId: "11498785", title: "JOJO的奇妙冒险", count: 26, season: 1, end: null },
+        { doubanId: "25984031", title: null, count: null, season: 2, start: 25, end: 48 },
+        { doubanId: "26650051", title: null, count: null, season: 3, end: 39 },
+        { doubanId: "27666505", title: null, count: null, season: 4, end: 39 },
+        PART_2,
+        { doubanId: "36449242", title: null, count: 12, season: 6, end: 12, needsReview: true },
+      ],
+    },
+    series: [
+      {
+        id: 45790,
+        name: "JOJO的奇妙冒险",
+        originalName: "ジョジョの奇妙な冒険",
+        imdb: "tt2359704",
+        seasons: SEASONS,
+      },
+    ],
+    submit: { season: 5 },
+  };
+  const onS5 = [{ season: 5, episode_start: 25, episode_end: 38, needs_review: false }];
+  const entry = (over: Partial<Case["entry"]>) => ({ entry: { ...JOJO.entry, ...over } });
+  const parent = (...entries: NonNullable<Case["parent"]>["entries"]): Pick<Case, "parent"> => ({
+    parent: { baseline: "tmdb", entries },
+  });
+  const seasons = (edit: (s: TmdbSeason) => TmdbSeason): Pick<Case, "series"> => ({
+    series: [{ ...JOJO.series[0], seasons: SEASONS.map(edit) }],
+  });
+
+  test("石之海 Part.3 merges into the parent's S5 E25–38, search cut short or not", async () => {
+    for (const over of [{}, { truncated: true }, { submit: { season: 5, episodeStart: 25 } }]) {
+      const result = await explore({ ...JOJO, ...over });
+      expect(result.refusal).toBeUndefined();
+      expect(result.merged).toBe(true);
+      expect(result.segments).toEqual(onS5);
+    }
+  }, 20_000);
+
+  test("the same-name OVA series doesn't stand in its way", async () => {
+    const result = await explore({
+      ...JOJO,
+      series: [
+        ...JOJO.series,
+        {
+          id: 60862,
+          name: "JOJO的奇妙冒险OVA",
+          originalName: "ジョジョの奇妙な冒険",
+          seasons: [{ season: 1, count: 13, from: "1993-11-19" }],
+        },
+      ],
+    });
+    expect(result.merged).toBe(true);
+    expect(result.segments).toEqual(onS5);
+  });
+
+  test("another arc, part, count or season, or no unique range, is refused", async () => {
+    const cases: Array<[string, Partial<Case>]> = [
+      ["submitted as a special", { submit: { season: 0 } }],
+      ["submitted as another season", { submit: { season: 4 } }],
+      ["submitted from another episode", { submit: { season: 5, episodeStart: 13 } }],
+      ["an arc TMDB names no season after", entry({ title: "JOJO的奇妙冒险 石之森 Part.3" })],
+      ["a spin-off of the arc", entry({ title: "JOJO的奇妙冒险 石之海外传 Part.3" })],
+      ["another show's arc of that name", entry({ title: "某某的冒险 石之海 Part.3" })],
+      ["no arc in the title", entry({ title: "JOJO的奇妙冒险 Part.3" })],
+      ["the arc as a whole", entry({ title: "JOJO的奇妙冒险 石之海" })],
+      ["Part.2 again", entry({ title: "JOJO的奇妙冒险 石之海 Part.2", originalTitle: undefined })],
+      ["Part.4", entry({ title: "JOJO的奇妙冒险 石之海 Part.4", originalTitle: undefined })],
+      ["titles naming two parts", entry({ originalTitle: "ストーンオーシャン 第2クール" })],
+      ["one episode fewer", entry({ episodes: 13 })],
+      ["one episode more", entry({ episodes: 15 })],
+      ["a year before the season", entry({ year: 2021, pubdate: [] })],
+      ["a premiere on the season's start", entry({ pubdate: ["2022-01-08(日本)"] })],
+      [
+        "TMDB names two seasons after the arc",
+        seasons((s) => (s.season === 6 ? { ...s, name: "石之海" } : s)),
+      ],
+      ["TMDB names the season by its number", seasons((s) => ({ ...s, name: undefined }))],
+      ["Part.2 isn't mapped", parent()],
+      ["Part.2 is flagged", parent({ ...PART_2, needsReview: true })],
+      ["Part.2 is a seed", parent({ ...PART_2, status: "seed_unconfirmed" })],
+      ["its episodes are held", parent(PART_2, { ...PART_2, doubanId: "1", start: 25, end: 38 })],
+      ["some of them are held", parent(PART_2, { ...PART_2, doubanId: "1", start: 38, end: 38 })],
+      ["Part.2 is titled as Part.1", parent({ ...PART_2, title: "JOJO的奇妙冒险 石之海 Part.1" })],
+      ["no media holds the series", { parent: null }],
+    ];
+    for (const [name, over] of cases) {
+      const result = await explore({ ...JOJO, ...over });
+      expect(result.refusal, name).toMatchObject({ ok: false });
+      expect(result.mergedInto, name).toBeNull();
+    }
+  }, 120_000);
+});

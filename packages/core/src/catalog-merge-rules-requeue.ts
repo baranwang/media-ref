@@ -89,7 +89,9 @@ import { sql } from "kysely";
  *   the first of two seasons TMDB folds into one, numbered higher by its title, is that season's
  *   first year's run, not `premiere_title_season_conflict` (`isFirstRunOfRenumberedSeason`, #627);
  *   an unreleased entry Douban gives a count already is on the last season its title names, which
- *   TMDB lists with neither date nor episode (`namedSeasonAnnounced`, #628).
+ *   TMDB lists with neither date nor episode (`namedSeasonAnnounced`, #628); a
+ *   later part of an arc goes on the one open range of its count in the season TMDB names after the
+ *   arc (`placeNamedArcPart`, #629).
  */
 export const CATALOG_MERGE_RULES_VERSION = 15;
 
