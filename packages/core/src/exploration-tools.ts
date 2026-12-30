@@ -30,6 +30,15 @@ const UNRESOLVED_LINK_HINT =
   "No collection ID could be read from this link (WeTV IDs are not Tencent cids). It is a lead, not a sign the platform lacks the title: search the platform by title and year (search_platform, 360kan or search_web) before mark_not_found.";
 
 /**
+ * Bilibili's search leaves titles licensed for mainland China only out of what it answers elsewhere,
+ * and we search from Hong Kong: it finds nothing for 侏罗纪世界3 (ss42328), whose collection opens
+ * normally by ID. Of 24 approved films sampled on 2026-12-28, 23 were missing from a search made
+ * outside the mainland (#595).
+ */
+const BILIBILI_SEARCH_REGION_HINT =
+  'Bilibili\'s search hides collections licensed for mainland China only, which most of its films are, so an empty result does not show the platform lacks the title. Before mark_not_found, look for its official page (a bilibili.com/bangumi/play/ss… or ep… or /bangumi/media/md… link) through 360kan, Douban or search_web (e.g. the title with allowed_domains ["bilibili.com"]), and open it with resolve_link and get_collection. A user upload (bilibili.com/video/BV…) is not that page, nor a sign there is none.';
+
+/**
  * Our web tools as the model sees them, and the magpie search MCP tool each one calls. The names
  * differ from the MCP's on purpose: providers register their built-in search as `web_search`
  * (Grok, OpenAI) and fetch as `web_fetch` (Anthropic), and a function tool with the same name as a
@@ -592,7 +601,12 @@ async function searchPlatform(
     ctx.noteTransient(platform, result.reason);
     return { error: "UPSTREAM_UNAVAILABLE", message: result.reason };
   }
-  return { results: result.candidates };
+  return {
+    results: result.candidates,
+    ...(platform === "bilibili" && result.candidates.length === 0
+      ? { hint: BILIBILI_SEARCH_REGION_HINT }
+      : {}),
+  };
 }
 
 /** frodo's mini program search; Douban rate-limits it per IP, so failures are expected. */

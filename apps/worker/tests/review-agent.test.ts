@@ -1551,6 +1551,20 @@ describe("review agent (#75)", () => {
     expect(system).toContain("does not make them the feature");
   });
 
+  test("the review prompt keeps specials the catalog lists in season 0 out of the derivative veto (#591)", async () => {
+    const ctx = track(await setup(approvesLikeLinglong));
+    await ctx.submit();
+    await ctx.drain();
+    const system = ctx.outbound.modelRequests[0]!.messages.find(
+      (m) => m.role === "system",
+    )!.content;
+    expect(system).toContain("A special the catalog itself lists in season 0 is part of the work");
+    expect(system).toContain("向往的生活老友记");
+    // Fan works stay vetoed, and such a collection covers no regular season.
+    expect(system).toContain("The vetoes above on 同人, 导看, 解说");
+    expect(system).toContain("never covers a regular season");
+  });
+
   test("a model outage puts the review back for an hour instead of rejecting", async () => {
     const failing: ScriptedModel = () => {
       throw new Error("upstream 503");
@@ -4127,6 +4141,10 @@ describe("review agent: people comment, the agent verifies and replies (amendmen
     const system = ctx.outbound.modelRequests[0]!.messages.find((m) => m.role === "system")!;
     expect(system.content).toMatch(/comment/i);
     expect(system.content).toMatch(/verify/i);
+    // Lookups go out side by side, so a session does not spend a turn on each (#566).
+    expect(system.content).toMatch(
+      /lookups that do not depend on each other's results in the same turn/,
+    );
   });
 
   test("「这是第 8 季」 on a rejected request: the agent rejects with the correction, writes the lead and replies", async () => {
@@ -7719,5 +7737,156 @@ describe("review agent: 吉伊卡哇「第二季」corrected to season 1 from ep
       fallback: expect.stringMatching(/^correction_failed_step2: .*segment_year_mismatch/),
     });
     expect(leads).toEqual([]);
+  });
+});
+
+// 炫卡斗士之虫族危机 (#581): Douban 37468733 has 26 episodes and the year 2030, still to come; the
+// platforms released all 26 in 2026. The review rejected them for the year alone, not knowing today.
+function xuankaStub(collectionYear = 2026, catalogYear = "2030") {
+  return (request: ExternalHttpRequest): ExternalHttpResponse => {
+    if (request.namespace === "douban" && new URL(request.url).pathname.endsWith("/37468733")) {
+      return jsonResponse(request.url, {
+        id: "37468733",
+        title: "炫卡斗士之虫族危机",
+        original_title: "",
+        year: catalogYear,
+        type: "tv",
+        is_tv: true,
+        episodes_count: 26,
+      });
+    }
+    if (request.namespace === "bilibili" && request.url.includes("season_id=58100")) {
+      return jsonResponse(request.url, {
+        code: 0,
+        message: "success",
+        result: {
+          season_id: 58100,
+          title: "炫卡斗士之虫族危机",
+          type: 4,
+          ...premieredOn(`${collectionYear}-06-03 00:00:00`),
+          episodes: Array.from({ length: 26 }, (_, i) => ({
+            id: 5810000 + i,
+            title: String(i + 1),
+            long_title: i === 25 ? "时空旅行者的告别" : "",
+            badge: "",
+            badge_type: 0,
+            section_type: 0,
+            duration: 900000,
+          })),
+        },
+      });
+    }
+    return httpStub(request);
+  };
+}
+
+describe("review agent: a catalog year still to come (#581)", () => {
+  const handles: TestDbHandle[] = [];
+
+  afterEach(async () => {
+    while (handles.length > 0) {
+      await handles.pop()!.cleanup();
+    }
+  });
+
+  const run = async (
+    conclusion: (request: ModelInvocationRequest) => [string, ModelToolCall["arguments"]],
+    { stub = xuankaStub(), episodeEnd = 26 } = {},
+  ) => {
+    const model: ScriptedModel = (request) => {
+      const turn = turnOf(request);
+      return turn === 0
+        ? reply(turn, [
+            ["get_collection", { namespace: "bilibili", id: "ss58100" }],
+            ["get_catalog_season", { season: 1 }],
+          ])
+        : reply(turn, [conclusion(request)]);
+    };
+    const ctx = await setup(model, {}, createDefaultAdapterRegistry(), {}, stub);
+    handles.push(ctx.testDb);
+    const id = await ctx.submit("ss58100", {
+      targetExternalKey: "douban:37468733",
+      segments: [
+        { season: 1, episodeStart: 1, episodeEnd, targetEpisodeStart: 1, baseline: "douban" },
+      ],
+    });
+    await ctx.drain();
+    const messages = ctx.outbound.modelRequests[0]!.messages;
+    const prompt = messages.find((m) => m.role === "user")!.content;
+    return {
+      system: messages.find((m) => m.role === "system")!.content,
+      payload: JSON.parse(prompt.slice(prompt.indexOf("{"))) as Record<string, unknown>,
+      codes: conflictCodes(ctx.outbound.modelRequests[0]!),
+      cr: await ctx.changeRequest(id),
+    };
+  };
+  const approves = (request: ModelInvocationRequest): [string, ModelToolCall["arguments"]] => [
+    "approve",
+    {
+      reasons: conflictCodes(request).map((code) => ({
+        code,
+        reason: "豆瓣的 2030 年尚未到来，26 集已在 2026 年全部上线，是目录年份错误",
+      })),
+    },
+  ];
+  const rejects = (): [string, ModelToolCall["arguments"]] => [
+    "reject",
+    { opinion: "不是同一部作品" },
+  ];
+
+  test("炫卡斗士之虫族危机: the session is told the catalog's 2030 is still to come, and its approval holds", async () => {
+    const { system, payload, codes, cr } = await run(approves);
+    expect(codes).toEqual(["year_mismatch", "segment_year_mismatch"]);
+    expect(payload.futureCatalogYear).toEqual({ catalogYear: 2030, today: "2026-11-26" });
+    expect(system).toContain("is not by itself evidence of another work");
+    expect(system).toContain("when the title, type, episode count or people differ");
+    expect(cr.status).toBe("approved");
+  });
+
+  test("the future year approves nothing by itself: a session that finds another work still rejects", async () => {
+    const { payload, cr } = await run(rejects);
+    expect(payload.futureCatalogYear).toBeDefined();
+    expect(cr.status).toBe("rejected");
+  });
+
+  test("the future year lifts no code check: episodes the season does not have still cannot be approved", async () => {
+    const { payload, cr } = await run(approves, { episodeEnd: 27 });
+    expect(payload.futureCatalogYear).toBeDefined();
+    expect(cr).toMatchObject({
+      status: "rejected",
+      evidence: {
+        reviewAgent: { fallback: expect.stringContaining("non_overridable_conflict") },
+      },
+    });
+  });
+
+  test("a catalog year already here is an ordinary year conflict", async () => {
+    const { payload, codes } = await run(rejects, { stub: xuankaStub(2020, "2026") });
+    expect(codes).toContain("year_mismatch");
+    expect(payload).not.toHaveProperty("futureCatalogYear");
+  });
+
+  test("a coming season of a show with a season already out is not flagged as a wrong year", async () => {
+    // 妻子的浪漫旅行 with season 8 dated 2030 on TMDB, against a collection of the 2026 season.
+    const model: ScriptedModel = (request) => reply(turnOf(request), [rejects()]);
+    const ctx = await setup(model, {}, createDefaultAdapterRegistry(), {}, (request) => {
+      const response = httpStub(request);
+      return request.namespace === "tmdb"
+        ? { ...response, body: String(response.body).replaceAll("2026-03-01", "2030-03-01") }
+        : response;
+    });
+    handles.push(ctx.testDb);
+    await ctx.submit("ss77777", {
+      targetExternalKey: "tmdb:tv:70001",
+      segments: [
+        { season: 8, episodeStart: 1, episodeEnd: 10, targetEpisodeStart: 1, baseline: "tmdb" },
+      ],
+    });
+    await ctx.drain();
+    const request = ctx.outbound.modelRequests[0]!;
+    expect(conflictCodes(request)).toContain("segment_year_mismatch");
+    expect(request.messages.find((m) => m.role === "user")!.content).not.toContain(
+      "futureCatalogYear",
+    );
   });
 });

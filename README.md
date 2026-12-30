@@ -10,7 +10,7 @@ Project principles are in [`CONSTITUTION.md`](./CONSTITUTION.md).
 - `proto/mediaref/v1/`: Canonical Protobuf v3 schemas for the public API (single source of truth, including the structured `MediaRef` `oneof`, generated into `packages/client/src/gen` via Buf; gitignored, see `vp run gen`).
 - `proto/mediaref/internal/v1/`: Website-only RPCs (session or reviewer auth). Generated alongside the public schemas but exposed only through the workspace-only `@media-ref/client/internal` entry, never packed or published.
 - `apps/api` (`@media-ref/api`): ConnectRPC Protobuf Cloudflare Worker (`api.mediaref.org`) built directly on Web Fetch API (`@connectrpc/connect` + Better Auth + Kysely).
-- `apps/worker` (`@media-ref/worker`): Background Cloudflare Worker (Queues & Cron) for evidence gate checks, exploration agent loops, and TMDB daily sync.
+- `apps/worker` (`@media-ref/worker`): Cloudflare cron and queue consumer for background jobs, with [Docker replicas for exploration and review](./apps/worker/README.md#run-the-agents-in-docker).
 - `apps/website` (`@media-ref/website`): TanStack Start SSR website for browsing media, following exploration and change requests, and managing API keys.
 - `packages/client` (`@media-ref/client`): TypeScript SDK (`@connectrpc/connect-web` + `@bufbuild/protobuf`), generated Protobuf descriptors, and pure episode-resolution / segment-validation utilities.
 - `packages/db` (`@media-ref/db`): Kysely database types, PostgreSQL connection factory, TypeScript migrations, and ephemeral test DB helper.
