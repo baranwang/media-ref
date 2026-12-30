@@ -1,5 +1,6 @@
 import {
   approveChangeRequestInTransaction,
+  DOUBAN_API,
   locateCatalogEntryPremiere,
   CATALOG_SEASON_RECHECK_JOB_TYPE,
   CATALOG_SEASON_STALE_SEGMENT_REASON,
@@ -16,6 +17,10 @@ import {
 import type { Db } from "@media-ref/db";
 import { createTestDb } from "@media-ref/db/testing";
 import { describe, expect, onTestFinished, test } from "vite-plus/test";
+
+DOUBAN_API.apiKey = "test-douban-key";
+DOUBAN_API.minIntervalMs = 0;
+DOUBAN_API.retryDelayMs = 0;
 
 // Production state on 2026-12-23 of the media in #549 and #550, segments included.
 type Baseline = "tmdb" | "douban";
@@ -688,8 +693,10 @@ async function recheck(
     tmdb?: {
       id: string;
       seasons: Media["seasons"];
-      episodes?: Record<number, string[]>;
+      episodes?: Record<number, (string | null)[]>;
     };
+    /** The Douban subject the IMDb ID of the premiere season's episode 1 leads to. */
+    openerSubject?: string;
   } = {},
 ) {
   await enqueueCatalogSeasonRechecks(db, { now: NOW });
@@ -728,7 +735,7 @@ async function recheck(
             title: `${i + 1}`,
             airDate,
           })),
-        fetchEpisodeImdbId: async () => null,
+        fetchEpisodeImdbId: async () => (more.openerSubject ? "tt0000001" : null),
       } as unknown as TmdbGateway,
     }),
     resolveCatalogEntry: async (key) =>
@@ -748,7 +755,19 @@ async function recheck(
         },
       }) as unknown as ResolveCatalogTargetResult,
   });
-  return handler({ db, job, now: NOW, outbound: {} } as unknown as Parameters<typeof handler>[0]);
+  const outbound = {
+    fetchExternal: async ({ url }: { url: string }) => ({
+      status: 200,
+      url,
+      headers: {},
+      body: JSON.stringify(
+        new URL(url).pathname.endsWith("/desc")
+          ? { html: "<td>IMDb</td><td>tt0000001</td>" }
+          : { subjects: { items: [{ target_type: "movie", target_id: more.openerSubject }] } },
+      ),
+    }),
+  };
+  return handler({ db, job, now: NOW, outbound } as unknown as Parameters<typeof handler>[0]);
 }
 
 async function orphanDemand(db: Db, mediaId: string, parentId: string) {
@@ -1184,6 +1203,229 @@ describe("a later season its title and premiere name leaves S1 at a near count (
       errorMessage: expect.stringContaining("catalog_season_recheck_blocked"),
     });
     expect((await entries(db, id))["26995598"]).toBe("confirmed S1 E1-8 @1 douban ?");
+  });
+});
+
+const SENSE8_SEASONS: Media["seasons"] = [
+  [1, 12, 2015],
+  [2, 12, 2016],
+];
+/** tv:61664's S2: 「圣诞特别篇」, ten episodes released at once, the finale a year later. */
+const SENSE8_SECOND = ["2016-12-23", ...days("2017-05-05", 10), "2018-06-08"];
+/** 「超感猎杀」 c16e7428 on 2026-12-30, built from its 第二季. */
+const sense8 = (more: Partial<Media> = {}, ...entries: Assoc[]): Media => ({
+  title: "超感猎杀",
+  originalTitle: "Sense8",
+  baseline: "douban",
+  year: 2015,
+  seasons: SENSE8_SEASONS,
+  ids: { tmdb: "tv:61664", imdb: "tt2431438" },
+  associations: [
+    { namespace: "douban", nativeId: "26588239", segments: [[1, 1, 10, 1, "douban", "?"]] },
+    ...entries,
+  ],
+  ...more,
+});
+
+describe("a later season TMDB opens with a special leaves S1 for its own episodes (#626)", () => {
+  type More = NonNullable<Parameters<typeof recheck>[5]>;
+  const tmdb = (second: (string | null)[] = SENSE8_SECOND, seasons = SENSE8_SEASONS) => ({
+    id: "tv:61664",
+    seasons,
+    episodes: { 1: days("2015-06-05", 12), 2: second },
+  });
+  const SECOND: More = {
+    originalTitle: "Sense8 Season 2",
+    premiereDates: ["2017-05-05"],
+    tmdb: tmdb(),
+    // 「超感猎杀：圣诞特别篇」 (2016), a film on Douban.
+    openerSubject: "26926703",
+  };
+  const TITLE = "超感猎杀 第二季";
+
+  test("超感猎杀 第二季 is S2 E2–11; the first season, due again, merges onto S1", async () => {
+    const db = await setupDb();
+    const parentMedia = sense8();
+    const parent = await create(db, parentMedia);
+    const orphan = await create(db, {
+      title: "超感猎杀 第一季",
+      originalTitle: "Sense8 Season 1",
+      baseline: "douban",
+      year: 2015,
+      seasons: [[1, 12, 2015]],
+      associations: [
+        { namespace: "douban", nativeId: "23011215", segments: [[1, 1, 12, 1, "douban"]] },
+      ],
+    });
+    const nextEligible = await orphanDemand(db, orphan, parent);
+    expect(await merge(db, orphan, parent, parentMedia)).toMatchObject({
+      merged: false,
+      blockReason: "conflicting_catalog_association:douban",
+    });
+    expect(await recheck(db, "26588239", TITLE, 2017, 10, SECOND)).toMatchObject({
+      status: "completed",
+      result: {
+        outcome: "moved",
+        placed: { season: 2, rule: "named_season_after_opener" },
+        premiere: { season: 2, firstEpisode: 2, imdbConflict: "26926703" },
+        requeuedDemands: 1,
+      },
+    });
+    expect((await entries(db, parent))["26588239"]).toBe("confirmed S2 E2-11 @1 douban");
+    expect(await lastReason(db, "26588239")).toContain(
+      "premiered 2017-05-05, TMDB S2 E2 aired 2017-05-05: 「超感猎杀 第二季」 (2017, 10 episodes) is E2–11 of season 2",
+    );
+    expect(await nextEligible()).toEqual(NOW);
+    expect(await merge(db, orphan, parent, parentMedia)).toMatchObject({ merged: true });
+    expect(await entries(db, parent)).toEqual({
+      "23011215": "confirmed S1 E1-12 @1 douban",
+      "26588239": "confirmed S2 E2-11 @1 douban",
+    });
+  });
+
+  test("without a finale after its batch it still ends at the season's last episode", async () => {
+    const db = await setupDb();
+    const seasons: Media["seasons"] = [
+      [1, 12, 2015],
+      [2, 11, 2016],
+    ];
+    const id = await create(db, sense8({ seasons }));
+    await recheck(db, "26588239", TITLE, 2017, 10, {
+      ...SECOND,
+      tmdb: tmdb(SENSE8_SECOND.slice(0, 11), seasons),
+    });
+    expect((await entries(db, id))["26588239"]).toBe("confirmed S2 E2-11 @1 douban");
+  });
+
+  const other = (second: (string | null)[]): More => ({ ...SECOND, tmdb: tmdb(second) });
+  const cases: Array<[string, [string, number, number], More, Media?]> = [
+    ["one episode fewer than the batch", [TITLE, 2017, 9], SECOND],
+    ["one episode more, the finale's", [TITLE, 2017, 11], SECOND],
+    ["another year", [TITLE, 2016, 10], SECOND],
+    ["a title naming another season", ["超感猎杀 第三季", 2017, 10], SECOND],
+    [
+      "an original title naming another season",
+      [TITLE, 2017, 10],
+      { ...SECOND, originalTitle: "Sense8 Season 3" },
+    ],
+    ["only a bare number", ["超感猎杀2", 2017, 10], { ...SECOND, originalTitle: undefined }],
+    ["no premiere date", [TITLE, 2017, 10], { ...SECOND, premiereDates: [] }],
+    [
+      "episodes that run on into the season's rest",
+      [TITLE, 2017, 10],
+      other(["2016-12-23", ...days("2017-05-05", 10), "2017-05-12"]),
+    ],
+    [
+      "an opener right before the batch",
+      [TITLE, 2017, 10],
+      other(["2017-04-28", ...days("2017-05-05", 10), "2018-06-08"]),
+    ],
+    [
+      "a break inside the batch",
+      [TITLE, 2017, 10],
+      other(["2016-12-23", ...days("2017-05-05", 5), ...days("2017-09-05", 5), "2018-06-08"]),
+    ],
+    [
+      "an undated finale",
+      [TITLE, 2017, 10],
+      other(["2016-12-23", ...days("2017-05-05", 10), null]),
+    ],
+    [
+      "an undated opener",
+      [TITLE, 2017, 10],
+      other([null, ...days("2017-05-05", 10), "2018-06-08"]),
+    ],
+    [
+      "a premiere on episode 3",
+      [TITLE, 2017, 10],
+      other(["2016-12-23", "2016-12-24", ...days("2017-05-05", 10)]),
+    ],
+    ["episodes TMDB lists only in part", [TITLE, 2017, 10], other(SENSE8_SECOND.slice(0, 11))],
+    [
+      "another season of the entry's year and count",
+      [TITLE, 2017, 10],
+      { ...SECOND, tmdb: tmdb(SENSE8_SECOND, [...SENSE8_SEASONS, [3, 10, 2017]]) },
+    ],
+    [
+      "seasons that are not TMDB's",
+      [TITLE, 2017, 10],
+      {
+        ...SECOND,
+        tmdb: tmdb(SENSE8_SECOND, [
+          [1, 13, 2015],
+          [2, 12, 2016],
+        ]),
+      },
+    ],
+    [
+      "media without the series' TMDB ID",
+      [TITLE, 2017, 10],
+      SECOND,
+      sense8({ ids: { imdb: "tt2431438" } }),
+    ],
+  ];
+  test.each(cases)("%s leaves it", async (_, [title, year, count], more, media = sense8()) => {
+    const db = await setupDb();
+    const segments: Seg[] = [[1, 1, count, 1, "douban", "?"]];
+    const id = await create(db, {
+      ...media,
+      associations: [{ ...media.associations[0]!, segments }],
+    });
+    expect(await recheck(db, "26588239", title, year, count, more)).toMatchObject({
+      status: "completed",
+      result: { outcome: "kept", reason: "no_single_season" },
+    });
+    expect((await entries(db, id))["26588239"]).toBe(`confirmed S1 E1-${count} @1 douban ?`);
+  });
+
+  test("an entry mapped only in part stays", async () => {
+    const db = await setupDb();
+    const media = sense8();
+    media.associations[0]!.segments = [[1, 1, 8, 1, "douban", "?"]];
+    const id = await create(db, media);
+    expect(await recheck(db, "26588239", TITLE, 2017, 10, SECOND)).toMatchObject({
+      result: { outcome: "kept" },
+    });
+    expect((await entries(db, id))["26588239"]).toBe("confirmed S1 E1-8 @1 douban ?");
+  });
+
+  test.each([undefined, "26588239"])(
+    "an opener Douban isn't known to file apart (%s) waits for the next check",
+    async (openerSubject) => {
+      const db = await setupDb();
+      const id = await create(db, sense8());
+      expect(
+        await recheck(db, "26588239", TITLE, 2017, 10, { ...SECOND, openerSubject }),
+      ).toMatchObject({
+        status: "failed",
+        errorMessage: "catalog_season_recheck_opener_unverified: S2 E1",
+      });
+      expect((await entries(db, id))["26588239"]).toBe("confirmed S1 E1-10 @1 douban ?");
+    },
+  );
+
+  test("another entry on those episodes keeps it out; one on the opener does not", async () => {
+    for (const [segment, moves] of [
+      [[2, 1, 12, 1, "douban"], false],
+      [[2, 1, 1, 1, "douban"], true],
+    ] as [Seg, boolean][]) {
+      const db = await setupDb();
+      const id = await create(
+        db,
+        sense8({}, { namespace: "douban", nativeId: "99999999", segments: [segment] }),
+      );
+      expect(await recheck(db, "26588239", TITLE, 2017, 10, SECOND)).toMatchObject(
+        moves
+          ? { status: "completed", result: { outcome: "moved" } }
+          : {
+              status: "failed",
+              errorMessage: expect.stringContaining("catalog_season_recheck_blocked"),
+            },
+      );
+      expect((await entries(db, id))["26588239"]).toBe(
+        moves ? "confirmed S2 E2-11 @1 douban" : "confirmed S1 E1-10 @1 douban ?",
+      );
+    }
   });
 });
 

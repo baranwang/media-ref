@@ -46,6 +46,10 @@
  * season, non-linear and flagged (`placeRecordedEntryByNamedPremiere`: 「雷蒙·斯尼奇的不幸历险 第二季」).
  * One not released yet, of no episodes, that names the season after TMDB's last moves there though
  * the media doesn't list it (`unlistedNextSeason`: 「鱿鱼游戏：真人挑战赛 第三季」).
+ *
+ * So does one that premiered with episode 2 of the season its title names, when TMDB opens the
+ * season with a special Douban files apart: it goes on its own air batch, from E2
+ * (`placeRecordedEntryAfterOpener`: 「超感猎杀 第二季」 is S2 E2–11, #626).
  */
 import type { BaselineSource, SeasonSnapshot } from "@media-ref/client";
 import type { Database, Db } from "@media-ref/db";
@@ -72,6 +76,7 @@ import {
   placeCatalogEntrySeason,
   placeNamedSeasonPart,
   placeOwnCatalogEntryOnTmdbSeries,
+  placeRecordedEntryAfterOpener,
   placeRecordedEntryByNamedPremiere,
   seasonHolderOf,
   titleSeasonNumber,
@@ -124,8 +129,11 @@ export const CATALOG_SEASON_RECHECK_JOB_TYPE = "catalog_season_recheck";
  *   names right after TMDB's last (#550).
  * - 7: on media holding its series' TMDB ID, an entry whose title numbers a season TMDB lacks but
  *   names 「Part N」 is placed by its premiere date there (#596).
+ * - 8: an entry on Douban-baseline media that premiered with episode 2 of the season its title names,
+ *   after an opening special Douban files apart, moves off S1 to its episodes there
+ *   (`placeRecordedEntryAfterOpener`, #626).
  */
-export const CATALOG_SEASON_RULES_VERSION = 7;
+export const CATALOG_SEASON_RULES_VERSION = 8;
 
 /** Entries queued per sweep. */
 export const CATALOG_SEASON_RECHECK_BATCH_SIZE = 25;
@@ -841,14 +849,21 @@ export function createCatalogSeasonRecheckJobHandler(
           )
         : null;
     };
-    let partRange: (SegmentEpisodeRangeInput & { season: number }) | null = null;
+    // The entry's episodes on a season it starts further into: a named part (#548), or the batch
+    // after an opening special (#626).
+    let partRange:
+      | (SegmentEpisodeRangeInput & {
+          season: number;
+          rule: "named_season_part" | "named_season_after_opener";
+        })
+      | null = null;
+    const only = segments.length === 1 ? segments[0]! : null;
+    const whole =
+      only?.target_episode_start === 1 &&
+      (only.episode_end === null ||
+        only.episode_end - only.episode_start + 1 === entrySeason.episodeCount);
     if (part) {
       const found = await ctx.db.transaction().execute(placePart);
-      const only = segments.length === 1 ? segments[0]! : null;
-      const whole =
-        only?.target_episode_start === 1 &&
-        (only.episode_end === null ||
-          only.episode_end - only.episode_start + 1 === entrySeason.episodeCount);
       // What it waits on (the entries beside it, their titles, TMDB's episodes) isn't in the check
       // key: fail it, so the sweep checks it again in a week.
       if (!found?.ok || !whole)
@@ -861,11 +876,37 @@ export function createCatalogSeasonRecheckJobHandler(
               : "part_entry_partly_mapped"),
         };
       partRange = {
+        rule: "named_season_part",
         season: found.season,
         episodeStart: found.firstEpisode,
         episodeEnd: found.firstEpisode + entrySeason.episodeCount - 1,
         targetEpisodeStart: 1,
       };
+    }
+
+    if (namedLater && series && premiere && whole) {
+      const run = placeRecordedEntryAfterOpener(
+        side,
+        mediaSeasons,
+        series.snapshot.seasons,
+        premiere,
+        seriesEpisodes?.get(premiere.season) ?? [],
+      );
+      // Douban's filing of E1 isn't in the check key, and its lookup may have failed: fail it, so
+      // the sweep checks it again in a week.
+      if (run && !run.openerFiledApart)
+        return {
+          status: "failed",
+          errorMessage: `catalog_season_recheck_opener_unverified: S${run.season} E1`,
+        };
+      if (run)
+        partRange = {
+          rule: "named_season_after_opener",
+          season: run.season,
+          episodeStart: run.episodeStart,
+          episodeEnd: run.episodeEnd,
+          targetEpisodeStart: 1,
+        };
     }
 
     // On TMDB's own seasons, the entry's premiere decides first, a refusal included (ADR 0009).
@@ -946,7 +987,7 @@ export function createCatalogSeasonRecheckJobHandler(
         );
     const placed = {
       season: placement.season,
-      rule: partRange ? "named_season_part" : placement.rule,
+      rule: partRange?.rule ?? placement.rule,
     };
     if (!plan.ok) return done({ outcome: "kept", reason: plan.reason, placed, ...evidence });
 
@@ -994,7 +1035,7 @@ export function createCatalogSeasonRecheckJobHandler(
                   seasonHolderOf(media, namespace, premiere.season, series!.snapshot.seasons);
                 if (holder?.nativeId !== premiere.seasonHolder.doubanId) return false;
               }
-              if (!partRange) return true;
+              if (partRange?.rule !== "named_season_part") return true;
               const again = await placePart(tx);
               return again?.ok === true && again.firstEpisode === partRange.episodeStart;
             },

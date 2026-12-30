@@ -1186,6 +1186,69 @@ export function placeRecordedEntryByNamedPremiere(
 }
 
 /**
+ * Which episodes of the season its title names a recorded entry is, when it premiered with that
+ * season's episode 2 (#626), on media as in `placeRecordedEntryByNamedPremiere`: TMDB opens the
+ * season with a special aired earlier that Douban files as a subject of its own. 「超感猎杀 第二季」
+ * (2017, 10 集) premiered 2017-05-05 with E2 of tv:61664's S2 (2016, 12), whose E1 is 「圣诞特别篇」
+ * (2016-12-23, Douban 26926703) and E12 the finale of 2018-06-08: the entry is E2–11. The season's
+ * year and count are the special's and the finale's too, so the air dates alone decide:
+ *
+ * - `episodes` is TMDB's whole season, and the entry's count, at least four, is exactly the batch
+ *   that starts at E2: `BATCH_BREAK_DAYS` or more after E1, no such break inside it, and a dated
+ *   episode as long after its last, or none;
+ * - E2 aired in the entry's year, and no other regular season of that year has its count.
+ *
+ * `openerFiledApart` is whether Douban is known to file E1 under another subject: without that the
+ * entry may count E1 itself, and the caller must not place it.
+ */
+export function placeRecordedEntryAfterOpener(
+  entry: SeasonPlacementSide,
+  mediaSeasons: readonly SeasonSnapshot[],
+  tmdbSeasons: readonly SeasonSnapshot[],
+  premiere: CatalogEntryPremiere,
+  episodes: SeasonEpisodeAirDates["episodes"],
+): {
+  season: number;
+  episodeStart: number;
+  episodeEnd: number;
+  openerFiledApart: boolean;
+} | null {
+  if (premiere.firstEpisode !== 2 || premiere.leadInDays !== undefined) return null;
+  const only = catalogEntryOwnSeason(entry, { baseline: "tmdb", seasons: tmdbSeasons });
+  if (!only || only.airYear == null || only.episodeCount < MIN_SPLIT_ENTRY_EPISODES) return null;
+  if (entryNamedLaterSeason(entry) !== premiere.season) return null;
+  const regular = mediaSeasons.filter((s) => s.season > 0);
+  const season = regular.find((s) => s.season === premiere.season);
+  if (!season || !tmdbSeasonsExtend(regular, tmdbSeasons)) return null;
+  const rival = (s: SeasonSnapshot) =>
+    s.season > 0 &&
+    s.season !== season.season &&
+    s.airYear === only.airYear &&
+    s.episodeCount === only.episodeCount;
+  if (tmdbSeasons.some(rival)) return null;
+
+  const list = episodes.toSorted((a, b) => a.episode - b.episode);
+  if (list.length !== season.episodeCount || list.some((e, i) => e.episode !== i + 1)) return null;
+  const episodeEnd = only.episodeCount + 1;
+  // E1 to the episode after the entry's last: all dated, breaking only on either side of the run.
+  const around = list.slice(0, episodeEnd + 1);
+  if (around.length < episodeEnd || around.some((e) => !e.airDate)) return null;
+  if (Number(around[1]!.airDate!.slice(0, 4)) !== only.airYear) return null;
+  for (let i = 1; i < around.length; i++) {
+    const gap = daysBetween(around[i - 1]!.airDate!, around[i]!.airDate!);
+    if (gap === null || gap < 0) return null;
+    const outside = i === 1 || i === episodeEnd;
+    if (gap >= BATCH_BREAK_DAYS !== outside) return null;
+  }
+  return {
+    season: season.season,
+    episodeStart: 2,
+    episodeEnd,
+    openerFiledApart: premiere.imdbConflict !== undefined,
+  };
+}
+
+/**
  * The season an unreleased entry is that TMDB doesn't list yet (#550), on media holding
  * `tmdbSeasons`' series, confirmed; null when that is not certain. 「鱿鱼游戏：真人挑战赛 第三季」 (0 集,
  * 2027) on media listing tv:204082's S1–S2 is S3, not the S1 it calls itself. Only when its titles
