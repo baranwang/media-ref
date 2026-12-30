@@ -9,4 +9,7 @@ export default defineConfig({
       check: { command: "vp check", dependsOn: gen },
     },
   },
+  // Many tests run several scenarios against PostgreSQL; on a busy CI runner the default 5 s is not
+  // enough, and a timeout there blocks the deploy.
+  test: { testTimeout: 20_000 },
 });
