@@ -3743,14 +3743,36 @@ function createTmdbLookup(
         ? bareNumberedSeason(candidate)
         : null;
     const seriesTitle = seriesPart ?? (numbered?.season === season ? numbered!.base : null);
+    const asSeriesTitle = (title: string | null) => {
+      if (seriesTitle === null || !title) return title;
+      if (
+        normalizeTitleForComparison(title) === normalizeTitleForComparison(ctx.media.snapshot.title)
+      )
+        return seriesTitle;
+      if (seriesPart !== null) return title;
+      const bare = titleBeforeBareSeasonNumber(title);
+      return bare?.season === season ? bare.base : title;
+    };
     const media: ExplorationTargetMedia =
       seriesTitle === null
         ? ctx.media
-        : { ...ctx.media, snapshot: { ...ctx.media.snapshot, title: seriesTitle } };
+        : {
+            ...ctx.media,
+            snapshot: {
+              ...ctx.media.snapshot,
+              title: seriesTitle,
+              originalTitle: asSeriesTitle(ctx.media.snapshot.originalTitle),
+            },
+          };
+    // The linked catalogs repeat the numbered title: beside the series' own it is one title, not two.
+    const seriesSource: TmdbLookupSourceContext =
+      seriesTitle === null
+        ? source
+        : { ...source, aliases: source.aliases.map((alias) => asSeriesTitle(alias) ?? alias) };
     const evaluate = async (undatedSeason: boolean) =>
       evaluateTmdbIdentityMatch(
         media,
-        source,
+        seriesSource,
         finds,
         candidate,
         placedSeason,
@@ -3811,9 +3833,9 @@ function createTmdbLookup(
         byTitle &&
         numbered &&
         other.type === candidate.type &&
-        countMatchedIndependentTitles(media, source, other) > 0
+        countMatchedIndependentTitles(media, seriesSource, other) > 0
       ) {
-        const rival = evaluateTmdbIdentityMatch(media, source, finds, other);
+        const rival = evaluateTmdbIdentityMatch(media, seriesSource, finds, other);
         if (!("reason" in rival && rival.reason === "external_id_conflict"))
           return { reason: "ambiguous_tmdb_find" };
       }
@@ -3867,7 +3889,7 @@ function createTmdbLookup(
       }
       const rival = evaluateTmdbIdentityMatch(
         media,
-        source,
+        seriesSource,
         finds,
         other,
         rivalPlaced,
