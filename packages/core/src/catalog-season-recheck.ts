@@ -122,8 +122,10 @@ export const CATALOG_SEASON_RECHECK_JOB_TYPE = "catalog_season_recheck";
  *   same episodes on is dropped (#550). So does an entry on Douban-baseline media move off S1 to the
  *   season its title and premiere name at a near count, or, unreleased, to the season its title
  *   names right after TMDB's last (#550).
+ * - 7: on media holding its series' TMDB ID, an entry whose title numbers a season TMDB lacks but
+ *   names 「Part N」 is placed by its premiere date there (#596).
  */
-export const CATALOG_SEASON_RULES_VERSION = 6;
+export const CATALOG_SEASON_RULES_VERSION = 7;
 
 /** Entries queued per sweep. */
 export const CATALOG_SEASON_RECHECK_BATCH_SIZE = 25;

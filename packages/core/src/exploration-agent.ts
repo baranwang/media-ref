@@ -96,6 +96,7 @@ import {
   placeTargetCatalogEntryOnTmdb,
   placesOnUndatedNamedSeason,
   resolveCanonicalMediaIdInTx,
+  namedPartSeason,
   titleBeforeBareSeasonNumber,
   titleSeasonNumber,
   titleSeasonSuffix,
@@ -3018,26 +3019,27 @@ function createTmdbLookup(
    * shares its year and count (#435).
    */
   const placeEntrySeason = (candidate: TmdbIdentityDetails, confirmedSeries = false) => {
-    const byName = candidate.seasonNames
-      ? tmdbSeasonNamePlacement(
-          entrySide,
-          candidate.snapshot.seasons,
-          {
-            names: candidate.seasonNames,
-            seriesTitles: [candidate.snapshot.title, candidate.snapshot.originalTitle],
-          },
-          true,
-        )
+    const names = candidate.seasonNames
+      ? {
+          names: candidate.seasonNames,
+          seriesTitles: [candidate.snapshot.title, candidate.snapshot.originalTitle],
+        }
       : null;
-    return (
+    const byName = names
+      ? tmdbSeasonNamePlacement(entrySide, candidate.snapshot.seasons, names, true)
+      : null;
+    const placed =
       byName ??
       placeCatalogEntrySeason(entrySide, {
         baseline: "tmdb",
         seasons: candidate.snapshot.seasons,
         title: candidate.snapshot.title,
         confirmedSeries,
-      })
-    );
+      });
+    if (placed || !confirmedSeries) return placed;
+    // 「第四季」 is TMDB's S3 「Part 4」 where TMDB has no season 4 (#596).
+    const part = namedPartSeason(entrySide, candidate.snapshot.seasons, names);
+    return part === null ? null : { season: part, rule: "same_year_and_count" as const };
   };
   /**
    * Where this per-season Douban entry's premiere places it on `candidate` (ADR 0009, #463): the
@@ -3499,6 +3501,23 @@ function createTmdbLookup(
     );
   };
   /**
+   * Whether the season this entry's title names is, on `candidate`, the one TMDB calls 「Part N」
+   * (`namedPartSeason`, #596), and another media holds `candidate` confirmed. That link and the
+   * part's own name tell the series apart as a placed season does (`isPlacedSeasonOfConfirmedParent`),
+   * so a search cut short hides no rival: a search for 「Lupin」 runs over many pages.
+   */
+  const isNamedPartOfConfirmedParent = async (candidate: TmdbIdentityDetails) => {
+    if (ctx.media.type !== "tv" || !candidate.externalIds.tmdb || !candidate.seasonNames)
+      return false;
+    const { title, originalTitle, seasons } = ctx.media.snapshot;
+    const part = namedPartSeason(
+      { baseline: ctx.media.baseline, seasons, title, originalTitle },
+      candidate.snapshot.seasons,
+      { names: candidate.seasonNames, seriesTitles: [] },
+    );
+    return part !== null && isConfirmedParentOnce(candidate);
+  };
+  /**
    * The season of `candidate`, undated on TMDB, that the bare number ending the entry's title
    * names after `candidate`'s own title (#586), and that title; null when the rules place it
    * otherwise. Only a candidate another media holds confirmed counts: the caller checks.
@@ -3720,7 +3739,12 @@ function createTmdbLookup(
       await inspectUncheckedCandidates(budget);
       parentPlaced = await isPlacedSeasonOfConfirmedParent(candidate);
       // An earlier part on the parent tells the series apart like a placed season does (#584).
-      if (truncated && !parentPlaced && seriesPart === null)
+      if (
+        truncated &&
+        !parentPlaced &&
+        seriesPart === null &&
+        !(await isNamedPartOfConfirmedParent(candidate))
+      )
         return { reason: "incomplete_tmdb_search" };
       // The submission now rests on its season placement, so rivals are judged on theirs too.
       if (parentPlaced) seasonPlaced = true;

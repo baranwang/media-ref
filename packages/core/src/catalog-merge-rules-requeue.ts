@@ -79,8 +79,10 @@ import { sql } from "kysely";
  *   two or three episodes by the season the title names (#585); the parent's title and a bare
  *   number place on that undated season at a count no other season has (#586), without
  *   `year_mismatch` when another title or name matches too (#590).
+ * - 13: a season its title names that TMDB lacks, on the season TMDB calls 「Part N」, of its year
+ *   and count (`namedPartSeason`, #596).
  */
-export const CATALOG_MERGE_RULES_VERSION = 12;
+export const CATALOG_MERGE_RULES_VERSION = 13;
 
 /** Demands moved per sweep. The scheduler's daily budget still bounds how many run. */
 export const CATALOG_MERGE_RULES_REQUEUE_BATCH_SIZE = 100;

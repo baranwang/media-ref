@@ -2417,6 +2417,8 @@ describe("catalog-group exploration", () => {
     /** TMDB's seasons: number, name, air date, and each episode's name and air date. */
     seasons: Array<{ season: number; name: string; episodes: Array<[string, string | null]> }>;
     submitSeason: number;
+    /** TMDB's searches run over several pages: what they return may hide a rival. */
+    searchCutShort?: boolean;
   }
   const XIAOYOU: PremiereGateCase = {
     doubanId: "39121871",
@@ -2521,7 +2523,11 @@ describe("catalog-group exploration", () => {
             pubdate: [c.holds.pubdate],
           });
         if (request.namespace !== "tmdb") return null;
-        if (url.pathname.endsWith("/search/tv")) return json(request.url, { results: [] });
+        if (url.pathname.endsWith("/search/tv"))
+          return json(request.url, {
+            results: [],
+            ...(c.searchCutShort ? { total_pages: 3 } : {}),
+          });
         const episodeIds = new RegExp(`/tv/${c.tvId}/season/\\d+/episode/\\d+/external_ids$`);
         if (episodeIds.test(url.pathname)) return json(request.url, { imdb_id: null });
         const season = new RegExp(`/tv/${c.tvId}/season/(\\d+)$`).exec(url.pathname);
@@ -3299,6 +3305,122 @@ describe("catalog-group exploration", () => {
     const { testDb, mediaId, runJobs, toolReplies } = await setupPremiereGate(c, options);
     expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
     expect(toolReplies[0]).toMatchObject({ ok: false });
+    const row = await testDb.readDb
+      .selectFrom("media")
+      .select("merged_into_media_id")
+      .where("id", "=", mediaId)
+      .executeTakeFirstOrThrow();
+    expect(row.merged_into_media_id).toBeNull();
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+  });
+
+  // #596: 「亚森·罗宾 第四季」 (37246676, Lupin Season 4, 8 集) is Part 4, which TMDB lists as
+  // tv:96677's S3 「Part 4」: its S1 holds Part 1 and 2, and it has no season 4. Refused as
+  // premiere_title_season_conflict when submitted as season 3.
+  const LUPIN4: PremiereGateCase = {
+    doubanId: "37246676",
+    title: "亚森·罗宾 第四季",
+    originalTitle: "Lupin Season 4",
+    year: 2026,
+    episodes: 8,
+    pubdate: ["2026-10-23(法国)"],
+    cast: ["奥玛·希"],
+    tmdbCast: ["Omar Sy"],
+    tvId: 96677,
+    seriesName: "Lupin",
+    seasons: [
+      { season: 1, name: "第 1 季", episodes: weekly(10, [2021, 1, 8]) },
+      { season: 2, name: "Part 3", episodes: weekly(7, [2023, 10, 5]) },
+      { season: 3, name: "Part 4", episodes: weekly(8, [2026, 10, 23]) },
+    ],
+    submitSeason: 3,
+    // A search for 「Lupin」 runs over many pages.
+    searchCutShort: true,
+  };
+  const lupinSeasons = (part4: Partial<PremiereGateCase["seasons"][number]>) => [
+    ...LUPIN4.seasons.slice(0, 2),
+    { ...LUPIN4.seasons[2]!, ...part4 },
+  ];
+
+  test.each<[string, PremiereGateCase]>([
+    ["premiering with it", LUPIN4],
+    ["with only a year on Douban", { ...LUPIN4, pubdate: ["2026"] }],
+    ["named 「第 4 部分」", { ...LUPIN4, seasons: lupinSeasons({ name: "第 4 部分" }) }],
+  ])("亚森·罗宾 第四季 joins its parent on TMDB's S3 「Part 4」, %s (#596)", async (_title, c) => {
+    const { testDb, mediaId, runJobs, toolReplies, parentId } = await setupPremiereGate(c, {
+      parent: true,
+    });
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies).toEqual([]);
+    const row = await testDb.readDb
+      .selectFrom("media")
+      .select("merged_into_media_id")
+      .where("id", "=", mediaId)
+      .executeTakeFirstOrThrow();
+    expect(row.merged_into_media_id).toBe(parentId);
+    const segments = await testDb.readDb
+      .selectFrom("segments")
+      .innerJoin("associations", "associations.id", "segments.association_id")
+      .select([
+        "segments.season",
+        "segments.episode_start",
+        "segments.episode_end",
+        "segments.baseline",
+        "segments.needs_review",
+      ])
+      .where("associations.native_id", "=", c.doubanId)
+      .execute();
+    expect(segments).toEqual([
+      { season: 3, episode_start: 1, episode_end: 8, baseline: "tmdb", needs_review: false },
+    ]);
+  });
+
+  test.each<[string, PremiereGateCase, { parent: boolean }]>([
+    [
+      "is named for another part",
+      { ...LUPIN4, seasons: lupinSeasons({ name: "Part 5" }) },
+      { parent: true },
+    ],
+    [
+      "has a longer name",
+      { ...LUPIN4, seasons: lupinSeasons({ name: "Part 4: Finale" }) },
+      { parent: true },
+    ],
+    [
+      "has a generic name",
+      { ...LUPIN4, seasons: lupinSeasons({ name: "第 3 季" }) },
+      { parent: true },
+    ],
+    [
+      "counts other episodes",
+      { ...LUPIN4, seasons: lupinSeasons({ episodes: weekly(10, [2026, 10, 23]) }) },
+      { parent: true },
+    ],
+    [
+      "aired in another year",
+      {
+        ...LUPIN4,
+        pubdate: ["2026"],
+        seasons: lupinSeasons({ episodes: weekly(8, [2025, 10, 23]) }),
+      },
+      { parent: true },
+    ],
+    [
+      "stands beside a season 4",
+      {
+        ...LUPIN4,
+        seasons: [
+          ...LUPIN4.seasons,
+          { season: 4, name: "Part 5", episodes: weekly(8, [2026, 12, 23]) },
+        ],
+      },
+      { parent: true },
+    ],
+    ["is on a series no media holds", LUPIN4, { parent: false }],
+  ])("亚森·罗宾 第四季 is still refused when TMDB's S3 %s (#596)", async (_, c, options) => {
+    const { testDb, mediaId, runJobs, toolReplies } = await setupPremiereGate(c, options);
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject({ ok: false, error: "SEASON_NOT_PLACEABLE" });
     const row = await testDb.readDb
       .selectFrom("media")
       .select("merged_into_media_id")
