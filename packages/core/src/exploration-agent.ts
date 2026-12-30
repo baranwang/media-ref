@@ -3717,11 +3717,15 @@ function createTmdbLookup(
       }
       // A season TMDB doesn't date leaves no year to tell a same-title show apart by (#586).
       if (
+        byTitle &&
         numbered &&
         other.type === candidate.type &&
         countMatchedIndependentTitles(media, source, other) > 0
-      )
-        return { reason: "ambiguous_tmdb_find" };
+      ) {
+        const rival = evaluateTmdbIdentityMatch(media, source, finds, other);
+        if (!("reason" in rival && rival.reason === "external_id_conflict"))
+          return { reason: "ambiguous_tmdb_find" };
+      }
       if (shortSeason && shortNamedSeasonRulesOut(other, shortSeason, shortSeason.named)) {
         const rival = evaluateTmdbIdentityMatch(ctx.media, source, finds, other);
         if ("matchedBy" in rival && rival.matchedBy !== "title")
