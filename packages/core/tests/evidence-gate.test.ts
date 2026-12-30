@@ -3150,6 +3150,65 @@ describe("Evidence Gate: a work the platform files under the other media type (#
   });
 });
 
+// #623: 豆瓣 6428116 is a short film of 「4分31秒」; Youku d2b48662521e11e196ac files it under 动漫, one
+// 272-second entry.
+describe("Evidence Gate Step 1: 胆小鬼, a short film whose runtime is given in seconds (#623)", () => {
+  const coward = (overrides: Partial<CatalogEvidence> = {}): CatalogEvidence => ({
+    namespace: "douban",
+    canonicalId: "6428116",
+    mediaType: "movie",
+    title: "胆小鬼",
+    aliases: ["Coward"],
+    year: 2011,
+    seasons: [],
+    episodeCount: 1,
+    runtimeMinutes: 271 / 60,
+    externalIds: { douban: "6428116" },
+    ...overrides,
+  });
+  const youkuPage = (
+    durations: readonly number[] = [272],
+    overrides: Partial<CollectionInfo> = {},
+  ): CollectionInfo => ({
+    namespace: "youku",
+    canonicalId: "d2b48662521e11e196ac",
+    title: "胆小鬼",
+    year: 2011,
+    mediaType: "tv",
+    mediaTypeFromGenre: true,
+    featureEpisodeCount: durations.length,
+    featureEpisodes: durations.map((durationSeconds, i) => ({
+      index: i + 1,
+      title: durations.length > 1 ? `第${i + 1}集` : "胆小鬼",
+      durationSeconds,
+    })),
+    ...overrides,
+  });
+  const codes = (catalog: CatalogEvidence, collection: CollectionInfo) =>
+    evaluateEvidenceGateStep1(catalog, collection).conflicts.map((c) => c.code);
+
+  test("the review agent may weigh the page", () => {
+    expect(codes(coward(), youkuPage())).toEqual(["media_type_genre_channel"]);
+    // Whole minutes round the same film.
+    expect(codes(coward({ runtimeMinutes: 1 }), youkuPage([105]))).toEqual([
+      "media_type_genre_channel",
+    ]);
+  });
+
+  test.each([
+    ["a 60-second clip", youkuPage([60])],
+    ["a 7-minute short", youkuPage([420])],
+    ["a series", youkuPage(Array.from({ length: 12 }, () => 272))],
+    ["a commentary", youkuPage([272], { title: "胆小鬼 解说" })],
+  ])("%s keeps the media_type_mismatch", (_, collection) => {
+    expect(codes(coward(), collection)).toContain("media_type_mismatch");
+  });
+
+  test("a film of the same name but another year stays a year_mismatch", () => {
+    expect(codes(coward(), youkuPage([272], { year: 2018 }))).toContain("year_mismatch");
+  });
+});
+
 // #574: TMDB movie:960478 runs 122 minutes and is named 「… 新春特别篇」; Bilibili ss37835 lists it as
 // 「逃避虽可耻但有用 特别篇」 in the 电视剧 channel, one 7322-second entry.
 describe("Evidence Gate Step 1: a film whose own name says 特别篇 (#574)", () => {

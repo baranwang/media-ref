@@ -28,6 +28,7 @@ import {
   derivativeWorkSignal,
   mappedEpisodeCount,
   mappedPositions,
+  mappedSeasonNames,
 } from "./derivative-work.ts";
 import { reopenDemandsAfterSegmentMoveInTx } from "./demands.ts";
 import { createEpisodeEvidence, EpisodeFetchError } from "./episode-evidence.ts";
@@ -138,7 +139,14 @@ export interface ReviewRulesRecheckJobOptions {
 
 /** What the evidence check recorded on the change request that approved a revision. */
 type ApprovalEvidence = {
-  catalog?: { title?: unknown; originalTitle?: unknown; aliases?: unknown };
+  catalog?: {
+    namespace?: unknown;
+    canonicalId?: unknown;
+    title?: unknown;
+    originalTitle?: unknown;
+    aliases?: unknown;
+    seasonNames?: unknown;
+  };
   gate?: { conflicts?: unknown };
 } | null;
 
@@ -185,6 +193,24 @@ function catalogTitles(
       : []),
   ];
   return titles.filter((t): t is string => typeof t === "string" && t.length > 0);
+}
+
+/**
+ * The season names the approval read, when it read them from the entry the media is checked against
+ * now: a merge onto another media numbers its seasons otherwise.
+ */
+function recordedSeasonNames(
+  catalog: { namespace: string; canonicalId: string },
+  evidence: ApprovalEvidence,
+): Record<number, unknown> | undefined {
+  const recorded = evidence?.catalog;
+  const names = recorded?.seasonNames;
+  return recorded?.namespace === catalog.namespace &&
+    recorded.canonicalId === catalog.canonicalId &&
+    typeof names === "object" &&
+    names !== null
+    ? (names as Record<number, unknown>)
+    : undefined;
 }
 
 /**
@@ -293,11 +319,8 @@ export function createReviewRulesRecheckJobHandler(
     // completed check is not repeated for this revision. Episodes TMDB lists without a runtime leave
     // the duration rule silent; so do segments in another catalog's numbering, whose seasons TMDB's
     // need not match.
-    const episodes = createEpisodeEvidence(
-      options.tmdbGateway ?? createTmdbGateway(ctx.outbound, options.tmdbConfig),
-      catalog,
-      ctx.now,
-    );
+    const gateway = options.tmdbGateway ?? createTmdbGateway(ctx.outbound, options.tmdbConfig);
+    const episodes = createEpisodeEvidence(gateway, catalog, ctx.now);
     let withEpisodes;
     try {
       withEpisodes = await episodes.forCollection(collection.info, segments, "recheck");
@@ -322,13 +345,34 @@ export function createReviewRulesRecheckJobHandler(
       seasonEpisodeCount,
     );
     const evidence = await approvalEvidence(ctx.db, association.current_revision_id);
-    let signal: { code: string; detail: string } | null = derivativeWorkSignal(
-      catalogTitles({ title: catalog.title, originalTitle: catalog.originalTitle }, evidence),
-      collection.info,
-      runtime,
-      positions,
-      mappedEpisodeCount(segments, seasonEpisodeCount),
-    );
+    const derivative = (seasonNames: readonly string[]) =>
+      derivativeWorkSignal(
+        catalogTitles({ title: catalog.title, originalTitle: catalog.originalTitle }, evidence),
+        collection.info,
+        runtime,
+        positions,
+        mappedEpisodeCount(segments, seasonEpisodeCount),
+        seasonNames,
+      );
+    let signal: { code: string; detail: string } | null = derivative([]);
+    // A marker may be the mapped season's own name (带你看中国, #621), as the review agent reads it.
+    if (signal?.code === "derivative_work_title" || signal?.code === "derivative_work_episodes") {
+      let seasonNames = recordedSeasonNames(catalog, evidence);
+      const tvId =
+        catalog.namespace === "tmdb" ? catalog.canonicalId.match(/^tv:(\d+)$/)?.[1] : undefined;
+      if (!seasonNames && tvId && segments.every((s) => s.baseline === "tmdb")) {
+        try {
+          seasonNames = (await gateway.fetchMediaSnapshotAndExternalIds("tv", tvId))?.seasonNames;
+        } catch (error) {
+          return {
+            status: "retry",
+            errorMessage: error instanceof Error ? error.message : "season_names_fetch_failed",
+          };
+        }
+      }
+      const names = mappedSeasonNames({ namespace: catalog.namespace, seasonNames }, segments);
+      if (names.length > 0) signal = derivative(names);
+    }
 
     // Parts of one installment mapped linearly, as the evidence gate now holds them (#359). It reads
     // the TMDB episodes of the linear segments' seasons as the evidence job does, so the catalog's

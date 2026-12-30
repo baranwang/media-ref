@@ -152,15 +152,38 @@ export function personNames(raw: unknown): string[] {
     : [];
 }
 
+/** 「2小时」, 「1小时20分钟」, 「1小时20分30秒」. A half (「1小时半」) is not read. */
+const HOURS_RUNTIME =
+  /(\d+(?:\.\d+)?)\s*个?\s*小[时時](?!\s*半)(?:\s*零?\s*(\d+)\s*分[钟鐘]?)?(?:\s*零?\s*(\d+)\s*秒)?/u;
+/** 「17分钟」, 「80分钟30秒」, 「4分31秒」. A bare 「4分」 may be a score. */
+const MINUTES_RUNTIME =
+  /(\d+(?:\.\d+)?)\s*(?:分[钟鐘](?:\s*零?\s*(\d+)\s*秒)?|分\s*零?\s*(\d+)\s*秒)/u;
+/** 「91秒」. */
+const SECONDS_RUNTIME = /(\d+(?:\.\d+)?)\s*秒/u;
+
 /**
- * The first 「N分钟」 among a catalog's runtime labels (豆瓣 `durations` ["17分钟"], ["120分钟(中国大陆)",
- * "125分钟"]; Bangumi 片长 "约90分钟"), or null when none states one.
+ * The first runtime among a catalog's labels, in minutes (豆瓣 `durations` ["17分钟"],
+ * ["120分钟(中国大陆)", "125分钟"], ["4分31秒"]; Bangumi 片长 "约90分钟"), or null when none states one.
+ * Seconds make it a fraction: 「4分31秒」 is 4.52 (#623). A label of seconds alone counts only when no
+ * label gives minutes or hours, as it may be a trailer's.
  */
 export function parseRuntimeMinutes(labels: readonly unknown[]): number | null {
-  for (const label of labels) {
-    if (typeof label !== "string") continue;
-    const minutes = Number(label.match(/(\d+)\s*分钟/u)?.[1]);
-    if (Number.isSafeInteger(minutes) && minutes > 0) return minutes;
+  const texts = labels.flatMap((l) => (typeof l === "string" ? [l.normalize("NFKC")] : []));
+  const total = (hours = "0", minutes = "0", seconds = "0") =>
+    Number(hours) * 60 + Number(minutes) + Number(seconds) / 60;
+  for (const text of texts) {
+    const hours = text.match(HOURS_RUNTIME);
+    const minutes = text.match(MINUTES_RUNTIME);
+    const runtime = hours
+      ? total(hours[1], hours[2], hours[3])
+      : minutes
+        ? total("0", minutes[1], minutes[2] ?? minutes[3])
+        : 0;
+    if (runtime > 0) return runtime;
+  }
+  for (const text of texts) {
+    const runtime = total("0", "0", text.match(SECONDS_RUNTIME)?.[1]);
+    if (runtime > 0) return runtime;
   }
   return null;
 }

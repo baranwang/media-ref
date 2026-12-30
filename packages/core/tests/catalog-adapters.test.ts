@@ -15,6 +15,7 @@ import {
   type ExternalHttpResponse,
 } from "../src/index.ts";
 import { DOUBAN_API } from "../src/index.ts";
+import { parseRuntimeMinutes } from "../src/adapters/types.ts";
 
 // A test key, and no pacing delays against the fake Douban.
 DOUBAN_API.apiKey = "test-douban-key";
@@ -788,6 +789,16 @@ describe("catalog film runtimes (#328)", () => {
           durations: ["17分钟"],
         });
       }
+      if (request.namespace === "douban" && url.pathname.endsWith("/subject/6428116")) {
+        return jsonResponse(request.url, {
+          id: "6428116",
+          title: "胆小鬼",
+          year: "2011",
+          type: "movie",
+          is_tv: false,
+          durations: ["4分31秒"],
+        });
+      }
       if (request.namespace === "douban" && url.pathname.endsWith("/subject/35465232")) {
         // A series' durations are its episodes' length, not a film's runtime.
         return jsonResponse(request.url, {
@@ -843,6 +854,42 @@ describe("catalog film runtimes (#328)", () => {
     if (series.status === "found") {
       expect(series.target.evidence.runtimeMinutes).toBeUndefined();
     }
+  });
+
+  test("胆小鬼: a 豆瓣 short film's 「4分31秒」 is its runtime (#623)", async () => {
+    const target = await resolveCatalogTargetSnapshot("douban:6428116", outbound);
+    expect(target.status).toBe("found");
+    if (target.status !== "found") return;
+    expect(target.target.evidence.runtimeMinutes! * 60).toBeCloseTo(271);
+  });
+
+  test.each<[string[], number | null]>([
+    [["17分钟"], 17 * 60],
+    [["142 min", "142分钟(中国大陆)", "144分钟"], 142 * 60],
+    [["约105分钟"], 105 * 60],
+    [["4分31秒"], 271],
+    [["4 分 31 秒"], 271],
+    [["４分３１秒"], 271],
+    [["80分钟30秒"], 80 * 60 + 30],
+    [["91秒"], 91],
+    [["1小时20分钟"], 80 * 60],
+    [["2小时"], 120 * 60],
+    [["1小时20分"], 80 * 60],
+    [["1小时20分30秒"], 80 * 60 + 30],
+    [["1.5小时"], 90 * 60],
+    [["120分鐘"], 120 * 60],
+    // A trailer's seconds do not stand for the film's minutes.
+    [["30秒(预告)", "90分钟"], 90 * 60],
+    [["预告30秒 / 正片90分钟"], 90 * 60],
+    [["1小时半"], null],
+    [["4分"], null],
+    [["0分钟"], null],
+    [["142 min"], null],
+    [[], null],
+  ])("runtime labels %j read as %s seconds (#623)", (labels, seconds) => {
+    const minutes = parseRuntimeMinutes(labels);
+    if (seconds === null) expect(minutes).toBeNull();
+    else expect(minutes! * 60).toBeCloseTo(seconds);
   });
 
   test("Bangumi: a film's 片长 becomes the catalog evidence's runtime", async () => {

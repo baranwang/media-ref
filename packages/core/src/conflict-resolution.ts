@@ -936,6 +936,8 @@ function summarizeCatalogEvidence(catalog: CatalogEvidence): JsonObject {
     ...(catalog.aliases && catalog.aliases.length > 0 ? { aliases: [...catalog.aliases] } : {}),
     year: catalog.year,
     seasons: catalog.seasons,
+    // The derivative-work check reads a mapped season's own name (#621).
+    ...(catalog.seasonNames ? { seasonNames: catalog.seasonNames } : {}),
     externalIds: catalog.externalIds,
     ...(catalog.unairedSeasons ? { unairedSeasons: catalog.unairedSeasons } : {}),
   };

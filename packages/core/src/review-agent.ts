@@ -52,6 +52,7 @@ import {
 import {
   catalogRuntimeSeconds,
   derivativeWorkSignal,
+  mappedSeasonNames,
   mappedEpisodeCount,
   mappedPositions,
 } from "./derivative-work.ts";
@@ -642,6 +643,7 @@ function buildSystemPrompt(
       : []),
     "   The collection must be the work's own feature, not a derivative work about it. Each of these is a veto: a title, alias, tag or episode title saying 同人, 导看, 带你看, 解说, 二创, 混剪, 速看, reaction or the like; episodes much shorter than the catalog's (a 3-minute entry against a 20-minute episode); episode titles that are not the feature's episode titles. Do not explain a title_mismatch away as only a guide's or channel's title when the identity still holds: a guide, commentary or fan-made compilation is another work, even when its entries are numbered like the feature's. A platform labelling such entries 正片 does not make them the feature. With a veto, reject (or revoke) and say which signal you found.",
     "   In an episode title such a word is a veto only when it says the entry is about a film or series: 「带你看《牧神记》 第53话」, 「三分钟带你看完全剧」, 「第3集解说」. In a travel, food, documentary or variety show, a presenter who takes the viewer to a place or thing is the show's own content, not a guide to a work: 「第2期：尼格买提月亮姐姐带你看延吉美景」 is episode 2 of 此生要去的100个地方. Pass such a title when the rest fits the feature: the collection's own title names no guide, the entries run as long as the catalog's, and names, dates and counts agree. A collection titled as a guide to the work stays a veto.",
+    "   Such a word inside the mapped season's own name (catalog.seasonNames, by season number) is no veto when the collection's title carries that name whole: 「新大头儿子和小头爸爸——带你看中国」 mapped to season 10, which TMDB names 「带你看中国」, is that season's title. Still check that the entries are that season's episodes; any other such word in the title (「带你看《带你看中国》」, 「带你看中国 解说」) stays a veto.",
     "   Example: Youku 「带你看《牧神记》」 (2025·同人, 610 entries of about 3 minutes, titled 「带你看《牧神记》 第53话 黄金宫余波」) is not 牧神记 (20-minute episodes; episode 53 is 麻翻黄金宫), although Youku marks the entries 正片 and its numbering lines up.",
     "   A special the catalog itself lists in season 0 is part of the work, however it was released. When every segment maps to season 0 and, position by position, the collection's entry titles match the season 0 episode titles get_catalog_season shows (same installment number or subtitle, and an air date that does not contradict it), the collection is that catalog season's feature: do not reject it only because it is a companion show, bonus programme, 加更 or 花絮 released apart from the regular episodes, and explain a title_mismatch from its own name that way. Matching numbers alone are not enough when the season 0 titles name something else. The vetoes above on 同人, 导看, 解说, 二创, 混剪, 速看 and reaction still apply, and such a collection never covers a regular season.",
     "   Example: 芒果TV 「向往的生活老友记」 (25 entries, 第1期 to 第25期) mapped to 向往的生活 season 0 episodes 2–26, which the catalog titles 「第一季 老友记第1期」 to 「第一季 老友记第25期」, is right: approve it.",
@@ -658,6 +660,7 @@ function buildSystemPrompt(
     "   It stays a real conflict when the season may simply be unreleased: the catalog title names a later season or part than the collection, the catalog dates its episodes in the future, or the collection is an earlier season, version or same-title work (search_catalog finds an entry of that title from the collection's year). Then, or when the title, type, episode count or people differ, reject as usual.",
     "   For variety shows or collections covering a complete season whose episode count diverges from TMDB because broadcast parts (第N期上/下) and extras/prologues are grouped differently (e.g. 20 broadcast parts covering the whole run while TMDB lists 47 with extras), do NOT truncate episodeEnd to a shorter linear prefix like 1..20; approve or correct with { season, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1, nonLinear: true }.",
     "   A catalog season that finished more than a year ago but lists only its first episode, or only its first few under bare numbers (第 1 集 … 第 5 集) while the collection airs on those same dates and runs on for weeks after them, is a stub: it does not say where the season ends. When the collection starts on the first episode's date and holds the rest of the run, map the whole season with that same non-linear open end, and verify the finale outside the catalog: open a page with fetch_web_page (a report of the final broadcast, an episode guide) that shows the collection's last entry is the season's last broadcast, and give a reason for season_finale_unverified naming the source and what matches, in a correction too. Without such a page, reject.",
+    "   So is a season with a name of its own (catalog.seasonNames) that premiered more than a year ago and that the catalog lists by its bare first episode alone, when the collection is titled with the series and that whole name (「新大头儿子和小头爸爸——带你看中国 第1季」 for season 10 「带你看中国」; the 第1季 counts the name's own seasons) and holds the season's dozens of episodes: later upload dates and the number 1 do not count against it. Verify the total outside the catalog the same way, on a page stating the season has exactly N episodes, and give a reason for season_finale_unverified naming that page and the total. If a page gives another total, or none does, reject.",
     "   A short drama (短剧) the catalog lists by its bare first episode alone (第 1 集, with its air date) is such a stub too, however recent, and undatedListing not being set does not count against it. When the collection of the same work holds dozens of entries of a few minutes, titled only 第1集 … 第N集 and all released together on that episode's date, the difference between 1 and N is the catalog's lag: approve the whole-season non-linear open end. First verify the finale the same way: fetch_web_page a page (the platform's own page, Douban, a drama database) stating the drama has exactly N episodes or is complete at N, and give a reason for season_finale_unverified naming that page and the total. If a page gives another total, or none does, reject.",
     "   A season still airing (get_catalog_season reports stillAiring) is mapped open-ended: episodeEnd: null covers the episodes aired so far and grows with the season. A collection that reaches stillAiring.lastAiredEpisode covers that season: do not reject it for holding fewer positions than episodeCount, and do not cut episodeEnd to the aired count.",
     "   stillAiring.lastAiredEpisode 0 means the season has not premiered. A collection whose title, year and type match, with no episodes yet, covers it with that open end: approve it when the identity holds. A missing or short episode count is then expected, not a conflict that makes the mapping wrong.",
@@ -2511,10 +2514,10 @@ export function keepsSubmission(
  * it (#241). The catalog runtime comes from the seasons this session fetched. Durations are those
  * of the positions `segments` map, so a variety collection's shorter cuts between its full
  * episodes don't count against them (#290); a non-linear mapping names none, so the longest entries,
- * as many as the catalog episodes it covers, count (#432).
+ * as many as the catalog episodes it covers, count (#432). A mapped season's own catalog name may hold such a word (带你看中国, #621).
  */
 function derivativeWorkBlocker(
-  catalog: Pick<CatalogEvidence, "title" | "originalTitle" | "aliases" | "seasons"> | undefined,
+  catalog: CatalogEvidence | undefined,
   collection: CollectionInfo,
   segments: ReadonlyArray<{
     season: number;
@@ -2522,6 +2525,7 @@ function derivativeWorkBlocker(
     episodeEnd: number | null;
     targetEpisodeStart: number;
     nonLinear?: boolean | null;
+    baseline?: string | null;
   }>,
   fetched: SessionFetches,
 ): string | null {
@@ -2541,6 +2545,7 @@ function derivativeWorkBlocker(
     catalogRuntimeSeconds(episodes),
     positions,
     mappedEpisodeCount(segments, seasonEpisodeCount),
+    catalog ? mappedSeasonNames(catalog, segments) : [],
   );
   return signal ? `${signal.code}: ${signal.detail}` : null;
 }
@@ -2677,7 +2682,12 @@ async function correctionBlocker(
     explained.reasons,
   );
   const collection = fetched.fetchedCollections.get(`${cr.namespace}:${cr.nativeId}`)!;
-  const derivative = derivativeWorkBlocker(catalog, collection, correction.segments, fetched);
+  const derivative = derivativeWorkBlocker(
+    catalog,
+    collection,
+    correction.segments.map((s) => ({ ...s, baseline })),
+    fetched,
+  );
   if (derivative) {
     return derivative;
   }

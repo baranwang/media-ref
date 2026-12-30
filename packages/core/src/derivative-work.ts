@@ -53,6 +53,39 @@ function markersIn(text: string): string[] {
   return DERIVATIVE_MARKERS.filter((marker) => lower.includes(marker));
 }
 
+/** One spelling of a label, whichever width and case it is written in. */
+const foldLabel = (text: string) => text.normalize("NFKC").toLowerCase().trim();
+/** What a season name says of its number alone: 「第 10 季」, 「Season 10」. */
+const SEASON_NUMBER_NAME =
+  /第\s*[\d零一二三四五六七八九十百]+\s*[季部期]|\bseason\b\s*\d*|\bs\d+\b/gu;
+
+/**
+ * The catalog names of the seasons `segments` map, for `derivativeWorkSignal`: 带你看中国, TMDB's name
+ * of 新大头儿子和小头爸爸 S10, holds a marker that is the season's own (#621). Only names that hold a
+ * marker and say more than it and the season's number count: a season called 「解说」 or
+ * 「第 2 季 解说」 would let any commentary pass. None unless every segment is numbered as the catalog
+ * numbers its seasons (`baseline` is its namespace) and every mapped season has such a name: the
+ * collection's title stands for all of them.
+ */
+export function mappedSeasonNames(
+  catalog: { namespace: string; seasonNames?: Readonly<Record<number, unknown>> | null },
+  segments: ReadonlyArray<{ season: number; baseline?: string | null }>,
+): string[] {
+  if (segments.some((s) => s.baseline !== catalog.namespace)) return [];
+  const names = [...new Set(segments.map((s) => s.season))].map((season) => {
+    const name = catalog.seasonNames?.[season];
+    if (typeof name !== "string") return null;
+    const folded = foldLabel(name);
+    const own = DERIVATIVE_MARKERS.reduce(
+      (rest, marker) => rest.replaceAll(foldLabel(marker), ""),
+      folded,
+    );
+    if (own === folded) return null;
+    return own.replace(SEASON_NUMBER_NAME, "").replace(/[^\p{L}]/gu, "").length >= 2 ? name : null;
+  });
+  return names.every((name) => name !== null) ? names : [];
+}
+
 export interface DerivativeWorkSignal {
   code:
     | "derivative_work_title"
@@ -65,7 +98,9 @@ export interface DerivativeWorkSignal {
 /**
  * The first sign that `collection` is a derivative work rather than the catalog entry's feature,
  * or null. Checked in this order:
- * - its title, original title or an alias carries a derivative marker the catalog titles don't;
+ * - its title, original title or an alias carries a derivative marker the catalog titles don't. A
+ *   marker standing inside one of `seasonNames` (`mappedSeasonNames`), written whole, is the mapped
+ *   season's own name; another beside it (「带你看《带你看中国》」, 「带你看中国 解说」) still counts (#621);
  * - most of its feature episodes' titles carry one (a plain collection title over 解说 entries);
  * - the other way round, a catalog title names an extra cut (「一年一度喜剧大赛·纯享版」) that
  *   neither the collection's titles nor most of its episode titles name, while most of its
@@ -89,11 +124,18 @@ export function derivativeWorkSignal(
   catalogRuntimeSeconds: number | null = null,
   positions: ReadonlyArray<number> | null = null,
   mappedEpisodes: number | null = null,
+  seasonNames: readonly string[] = [],
 ): DerivativeWorkSignal | null {
   const catalogMarkers = new Set(
     catalogTitles.flatMap((title) => (typeof title === "string" ? markersIn(title) : [])),
   );
-  const foreign = (text: string) => markersIn(text).filter((m) => !catalogMarkers.has(m));
+  const ownNames = seasonNames.map(foldLabel).filter((name) => name.length > 0);
+  const foreign = (text: string) => {
+    const found = markersIn(text).filter((m) => !catalogMarkers.has(m));
+    if (found.length === 0 || ownNames.length === 0) return found;
+    const rest = ownNames.reduce((left, name) => left.replaceAll(name, "\n"), foldLabel(text));
+    return found.filter((m) => rest.includes(foldLabel(m)));
+  };
 
   const titles = [
     collection.title,

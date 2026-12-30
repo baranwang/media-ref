@@ -292,6 +292,10 @@ describe("an approved film whose two catalogs date it two years apart (#594)", (
         tmdb: { directors: [], cast: ["西尔维娅·西姆斯", "爱德华·贾德"], runtime: null },
       },
     ],
+    [
+      "the same director of a short, its seconds listed on one side and whole minutes on the other (#623)",
+      { douban: { directors: ["Wolf Rilla"], cast: [], runtime: 4.52 }, tmdb: { runtime: 4 } },
+    ],
   ])("%s confirm the film too", async (_name, scenario) => {
     expect((await review(scenario)).decided.status).toBe("approved");
   });

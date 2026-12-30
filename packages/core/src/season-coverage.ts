@@ -2560,6 +2560,140 @@ function completesStubShortDrama(
   );
 }
 
+/** Fewest entries of a named season released whole (`completesStubNamedSeason`). */
+const NAMED_SEASON_MIN_ENTRIES = 20;
+
+/** Shortest entry of such a season, in seconds, and how far each may run from the usual length. */
+const NAMED_SEASON_MIN_SECONDS = 5 * 60;
+const NAMED_SEASON_LENGTH_SPREAD = 0.25;
+
+/** Days such a collection must have stood without another entry. */
+const NAMED_SEASON_SETTLED_DAYS = 30;
+
+/** A season name giving its number alone: 「第 10 季」, 「Season 10」. */
+const NUMBERED_SEASON_NAME_PATTERN =
+  /^(?:第[\d零一二三四五六七八九十百]+[季部期]|season\d+|s\d+)$/u;
+
+/** A label's letters and digits alone, in one spelling. */
+const bareLabel = (label: string) =>
+  label
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]/gu, "");
+
+/** The position an entry's label gives itself: 「大头带你看中国 第39集」, 「… 第1季 39」, 「39」. */
+const labelledPosition = (label: string) => {
+  const text = label.normalize("NFKC").trim();
+  const number = text.match(/第\s*(\d+)\s*[集话話回]/u)?.[1] ?? text.match(/(?:^|\s)(\d+)$/u)?.[1];
+  return number ? Number(number) : null;
+};
+
+/**
+ * Whether the catalog lists only the first episode of a long finished season that has a name of
+ * its own, and the collection is titled with that name (#621): TMDB holds 新大头儿子和小头爸爸 S10
+ * 「带你看中国」 as 「第 1 集」, 2024-12-20, alone, each platform its 40 stories of 13 minutes, put up
+ * whole months later. As for a lone first broadcast (`continuesStubSeason`), this only says the
+ * count of 1 is no evidence against the collection; that its last entry closes the season is the
+ * review agent's to verify (`finaleReviewedSeasons`). Everything must hold:
+ * - the only segment maps the whole regular season non-linearly from episode 1, open-ended, in the
+ *   catalog's own numbering;
+ * - the catalog counts and lists exactly one episode, bearing nothing but its number, that aired at
+ *   least FINISHED_SEASON_DAYS before the check;
+ * - the season's name says more than a number, and no other season's name holds it or is held in it;
+ * - the collection's title, and each alias, is a title of the series followed by that name, with at
+ *   most the number of this season or 1 (「…带你看中国 第1季」: the name's own first) after it;
+ * - the collection was read whole and holds at least NAMED_SEASON_MIN_ENTRIES entries, none an
+ *   extra, a trailer, a clip or another version's cut, each labelled with no other position than
+ *   its own, running at least NAMED_SEASON_MIN_SECONDS and about as long as the others and as the
+ *   catalog's episode where listed; no two share a story name;
+ * - no entry is dated before the catalog's episode or within NAMED_SEASON_SETTLED_DAYS of the check.
+ *   Platforms put such a season up at any time, so the dates prove nothing more.
+ */
+function completesStubNamedSeason(
+  info: CollectionInfo,
+  segments: readonly SegmentInput[],
+  catalog: CatalogEvidence,
+): boolean {
+  const season = wholeSeasonClaim(segments, catalog);
+  if (season === null) return false;
+  const regularSeasons = catalog.seasons.filter((s) => s.season > 0);
+  const listed = catalog.seasonEpisodes?.[season] ?? [];
+  const [only] = listed;
+  const bareTitle = only?.title?.normalize("NFKC").trim().match(BARE_EPISODE_TITLE_PATTERN);
+  if (
+    regularSeasons.find((s) => s.season === season)?.episodeCount !== 1 ||
+    listed.length !== 1 ||
+    only?.episode !== 1 ||
+    !only.airDate ||
+    Number(bareTitle?.[1] ?? bareTitle?.[2]) !== 1 ||
+    !finishedLongAgo(only, catalog)
+  )
+    return false;
+  const name = bareLabel(catalog.seasonNames?.[season] ?? "");
+  if (name.length < 2 || !/\p{L}{2}/u.test(name) || NUMBERED_SEASON_NAME_PATTERN.test(name))
+    return false;
+  const series = [catalog.title, catalog.originalTitle, ...(catalog.aliases ?? [])]
+    .flatMap((title) => (title ? [bareLabel(title)] : []))
+    .filter(Boolean);
+  // A series title standing in for the season's name tells it from no other season.
+  if (series.some((title) => title.includes(name))) return false;
+  const others = Object.entries(catalog.seasonNames ?? {}).filter(([n]) => Number(n) !== season);
+  if (
+    others.some(([, other]) => {
+      const own = bareLabel(other);
+      return own !== "" && (own.includes(name) || name.includes(own));
+    })
+  )
+    return false;
+  const titlesSeason = (label: string) => {
+    const title = bareLabel(label);
+    return series.some((own) => {
+      if (!title.startsWith(own + name)) return false;
+      const rest = title.slice(own.length + name.length);
+      const number = titleSeasonNumber(rest);
+      return (
+        rest === "" ||
+        (/^第[\d一二三四五六七八九十]+季$/u.test(rest) && (number === 1 || number === season))
+      );
+    });
+  };
+  if (![info.title, ...(info.aliases ?? [])].every(titlesSeason)) return false;
+  const entries = wholeListing(info);
+  if (
+    !entries ||
+    entries.length < NAMED_SEASON_MIN_ENTRIES ||
+    info.featureEpisodeCount !== entries.length
+  )
+    return false;
+  const usual = median(entries.map((ep) => ep.durationSeconds ?? 0))!;
+  const near = (seconds: number, length: number) =>
+    Math.abs(seconds - length) <= length * NAMED_SEASON_LENGTH_SPREAD;
+  if (only.runtimeMinutes && !near(usual, only.runtimeMinutes * 60)) return false;
+  const day = (date: string) => Date.parse(date.slice(0, 10)) / 86_400_000;
+  const premiere = day(only.airDate);
+  const settled = day(catalog.checkedAt!) - NAMED_SEASON_SETTLED_DAYS;
+  const stories = new Set<string>();
+  return entries.every((ep) => {
+    const seconds = ep.durationSeconds ?? 0;
+    const labels = [ep.title, ep.longTitle].flatMap((label) =>
+      label ? [withoutCollectionTitle(label, info.title)] : [],
+    );
+    const story = labels.map(bareLabel).join("\n");
+    if (labels.length === 0 || stories.has(story)) return false;
+    stories.add(story);
+    return (
+      seconds >= NAMED_SEASON_MIN_SECONDS &&
+      near(seconds, usual) &&
+      !otherVersionCut(ep, info.title) &&
+      labels.every(
+        (label) =>
+          !PREVIEW_CLIP_PATTERN.test(label) && (labelledPosition(label) ?? ep.index) === ep.index,
+      ) &&
+      (!ep.airDate || (day(ep.airDate) >= premiere - 1 && day(ep.airDate) <= settled))
+    );
+  });
+}
+
 /** The days between two broadcasts of a weekly show: a missing week never fits. */
 const WEEKLY_GAP_DAYS = [6, 8] as const;
 
@@ -2743,12 +2877,13 @@ export function seasonCoverageConflict(
   for (let scope of seasonCoverageScopes(catalog, info.namespace, segments)) {
     // A season the catalog counts and lists no episode in has no finale to reach (#495).
     if (scope.count <= 0 && catalog.seasonsListingNoEpisodes?.includes(scope.season)) continue;
-    // Its first broadcast (#555, a short drama's #580) or first few (#593) alone do not say where the season ends either;
+    // Its first broadcast (#555, a short drama's #580, a named season's #621) or first few (#593) alone do not say where the season ends either;
     // the review agent, which read elsewhere that the collection's last entry closes it, does.
     if (
       catalog.finaleReviewedSeasons?.includes(scope.season) &&
       (continuesStubSeason(info, segments, catalog) ||
         completesStubShortDrama(info, segments, catalog) ||
+        completesStubNamedSeason(info, segments, catalog) ||
         continuesTruncatedSeason(info, segments, catalog))
     )
       continue;

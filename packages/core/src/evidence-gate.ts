@@ -21,8 +21,13 @@ const FILM_MIN_DURATION_SECONDS = 40 * 60;
  * 花絮 falls well outside this; a 20-minute 美术片 at 21 minutes does not (#260).
  */
 const FILM_RUNTIME_TOLERANCE_RATIO = 0.15;
-/** The tolerance never drops below this, so a very short film is not held to seconds. */
+/**
+ * The tolerance never drops below this, so a very short film is not held to seconds; nor is it over
+ * half the runtime of a film under six minutes (《胆小鬼》, 4分31秒), which any clip would else match
+ * (#623), but for the minute a whole-minute listing is rounded by.
+ */
 const FILM_RUNTIME_TOLERANCE_MIN_SECONDS = 3 * 60;
+const FILM_RUNTIME_ROUNDING_SECONDS = 60;
 /** How far a platform entry may run from the catalog episode it is mapped to and still be it. */
 const EPISODE_RUNTIME_TOLERANCE_RATIO = 0.15;
 /**
@@ -72,7 +77,8 @@ function runsAsLongAsTheFilm(
   const runtimeSeconds = catalogRuntimeMinutes * 60;
   const tolerance = Math.max(
     runtimeSeconds * FILM_RUNTIME_TOLERANCE_RATIO,
-    FILM_RUNTIME_TOLERANCE_MIN_SECONDS,
+    Math.min(FILM_RUNTIME_TOLERANCE_MIN_SECONDS, runtimeSeconds / 2),
+    FILM_RUNTIME_ROUNDING_SECONDS,
   );
   return Math.abs(durationSeconds - runtimeSeconds) <= tolerance;
 }
@@ -615,6 +621,11 @@ export interface CatalogEvidence {
   year: number | null;
   seasons: readonly SeasonSnapshot[];
   /**
+   * The seasons' own names by number, as TMDB lists them (第 10 季, 带你看中国): a derivative-work marker
+   * in a mapped season's name is no sign of one (`mappedSeasonNames`, #621).
+   */
+  seasonNames?: Readonly<Record<number, string>>;
+  /**
    * Seasons that the media's own baseline (Douban, Bangumi) is proven to number as this TMDB catalog
    * does (`alignedCatalogSeasons`, #573), set by the jobs that read the media: a segment counted in
    * that baseline on one of them may be checked against the catalog's episodes. Without it, segments
@@ -669,7 +680,7 @@ export interface CatalogEvidence {
   episodeCount?: number | null;
   /**
    * A movie's runtime in minutes as the catalog lists it (TMDB `runtime`, 豆瓣 `durations`, Bangumi
-   * 片长), when it does (#328).
+   * 片长), when it does (#328). A fraction where the catalog gives seconds (「4分31秒」, #623).
    */
   runtimeMinutes?: number | null;
   /**
