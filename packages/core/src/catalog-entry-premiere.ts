@@ -8,11 +8,18 @@
  * located premiere travels on `TmdbSeasonStructure.entryPremieres` to the placement rules in
  * `duplicate-merge-policy.ts`, which decide in the transaction.
  */
+import type { SeasonSnapshot } from "@media-ref/client";
 import type { Database, Db } from "@media-ref/db";
 import type { Transaction } from "kysely";
 import { fetchDoubanCollection } from "./adapters/douban.ts";
 import { lookupDoubanSubjectByImdb } from "./discovery/candidates.ts";
-import { parseMediaSeasonsJson, type TmdbSeasonStructure } from "./duplicate-merge-policy.ts";
+import {
+  loadMediaMergeCandidateSnapshotInTx,
+  parseMediaSeasonsJson,
+  seasonHolderOf,
+  titleSeasonNumber,
+  type TmdbSeasonStructure,
+} from "./duplicate-merge-policy.ts";
 import type { OutboundClient } from "./outbound.ts";
 import { isPlaceholderEpisode } from "./season-coverage.ts";
 import type { TmdbGateway } from "./tmdb.ts";
@@ -43,6 +50,14 @@ export interface CatalogEntryPremiere {
    * only 「第 14 集」「第 15 集」 with no air date, so 13. Set only when TMDB lists such placeholders.
    */
   seasonEpisodes?: number;
+  /**
+   * The Douban entry the series' holder has on that season, titled as Douban lists it now, looked
+   * up when the entry's title names the season before or after (#551). It tells whose date is
+   * wrong: 「持械入宋：第四季」 premiered on S3's first day, where 「第三季」 already is
+   * (`exactNamedSeason`). Read outside the merge's transaction, which checks the mapping again
+   * (`heldEntryPremiere`).
+   */
+  seasonHolder?: { doubanId: string; title: string; originalTitle: string | null };
 }
 
 /**
@@ -205,6 +220,8 @@ export interface PremiereDeps {
   tmdb: TmdbGateway;
   outbound: OutboundClient;
   signal?: AbortSignal;
+  /** For the entry the series' holder has on the premiere's season (`seasonHolder`, #551). */
+  db?: Db | Transaction<Database>;
 }
 
 /**
@@ -235,15 +252,21 @@ export async function fetchSeriesEpisodeAirDates(
  * against Douban's own filing: Douban files a later season's subject under the IMDb ID of its
  * first episode, so when TMDB's first episode of the located season leads to another subject,
  * the premiere is marked `imdbConflict`. No IMDb ID, no subject for it, or a failed lookup leave
- * the premiere as it is.
+ * the premiere as it is. With `deps.db` and the entry's `titles`, it carries `seasonHolder` too.
  */
 export async function findCatalogEntryPremiere(
-  entry: { doubanId: string; dates: readonly string[] },
-  series: { tvId: string; episodes: SeriesEpisodeAirDates },
+  entry: {
+    doubanId: string;
+    dates: readonly string[];
+    titles?: readonly (string | null | undefined)[];
+  },
+  series: { tvId: string; episodes: SeriesEpisodeAirDates; seasons?: readonly SeasonSnapshot[] },
   deps: PremiereDeps,
 ): Promise<CatalogEntryPremiere | null> {
-  const located = locateCatalogEntryPremiere(entry.dates, series.episodes);
-  if (!located) return null;
+  const found = locateCatalogEntryPremiere(entry.dates, series.episodes);
+  if (!found) return null;
+  const seasonHolder = await findSeasonHolder(entry, series, found, deps);
+  const located = { ...found, ...(seasonHolder ? { seasonHolder } : {}) };
   try {
     const imdbId = await deps.tmdb.fetchEpisodeImdbId(series.tvId, located.season, 1, deps.signal);
     const subject = imdbId ? await lookupDoubanSubjectByImdb(imdbId, deps.outbound) : null;
@@ -252,6 +275,62 @@ export async function findCatalogEntryPremiere(
     // Unknown is not a conflict.
   }
   return located;
+}
+
+/**
+ * `CatalogEntryPremiere.seasonHolder` for a premiere on episode 1 of the season before or after
+ * the one the entry's title names; null when unknown, or when the show's own numbers may be one off
+ * TMDB's instead of the date being wrong. An entry named season N dated on k would then be one of a
+ * run, each 「第s季」 dated on s + (k - N). So the holder's own dates must not land there, or else
+ * those of the entry holding that season, and so on: 「持械入宋：第五季」 is dated on S4 and
+ * 「第四季」 on S3, but 「第三季」 on no season at all, so the numbers are TMDB's. An entry without a
+ * full date, or no entry on the next season of the run, leaves it open; so does a run back to
+ * season 1, whose entry would be dated on none.
+ */
+async function findSeasonHolder(
+  entry: { titles?: readonly (string | null | undefined)[] },
+  series: { tvId: string; episodes: SeriesEpisodeAirDates; seasons?: readonly SeasonSnapshot[] },
+  located: Omit<CatalogEntryPremiere, "imdbConflict">,
+  { db, outbound }: PremiereDeps,
+): Promise<CatalogEntryPremiere["seasonHolder"] | null> {
+  const { seasons } = series;
+  const named = entry.titles
+    ?.map(titleSeasonNumber)
+    .find((n) => n !== null && Math.abs(n - located.season) === 1);
+  if (!db || !seasons || named == null || located.firstEpisode !== 1) return null;
+  const shift = located.season - named;
+  try {
+    const held = await db
+      .selectFrom("associations as a")
+      .innerJoin("media as m", "m.id", "a.media_id")
+      .select("m.id")
+      .where("a.namespace", "=", "tmdb")
+      .where("a.native_id", "=", `tv:${series.tvId}`)
+      .where("a.is_external_id", "=", true)
+      .where("a.status", "=", "confirmed")
+      .where("m.merged_into_media_id", "is", null)
+      .executeTakeFirst();
+    const media = held ? await loadMediaMergeCandidateSnapshotInTx(db, held.id) : null;
+    if (!media) return null;
+    let first: NonNullable<CatalogEntryPremiere["seasonHolder"]> | null = null;
+    for (let season = located.season; ; season += shift) {
+      const holder = seasonHolderOf(media, "douban", season, seasons);
+      if (!holder) return null;
+      // Production's associations mostly have no stored title: Douban's own is asked for.
+      const fetched = await fetchDoubanCollection(holder.nativeId, outbound);
+      if (fetched.status !== "found") return null;
+      const { title, originalTitle, premiereDates = [] } = fetched.info;
+      if (!title || titleSeasonNumber(title) !== season || premiereDates.length === 0) return null;
+      first ??= { doubanId: holder.nativeId, title, originalTitle: originalTitle ?? null };
+      const dated = locateCatalogEntryPremiere(premiereDates, series.episodes)?.season;
+      if (dated === season) return first;
+      if (season + shift < 1) return null;
+      if (dated !== season + shift) return first;
+    }
+  } catch {
+    // Unknown: the title and the date stay in conflict.
+    return null;
+  }
 }
 
 /**
@@ -282,8 +361,13 @@ export async function withCatalogEntryPremieres(
       );
       if (!episodes) break;
       const premiere = await findCatalogEntryPremiere(
-        { doubanId, dates },
-        { tvId, episodes },
+        {
+          doubanId,
+          dates,
+          titles:
+            fetched.status === "found" ? [fetched.info.title, fetched.info.originalTitle] : [],
+        },
+        { tvId, episodes, seasons: structure.seasons },
         deps,
       );
       if (premiere) premieres[mediaId] = premiere;

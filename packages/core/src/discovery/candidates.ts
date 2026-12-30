@@ -8,7 +8,7 @@ import {
   type PlatformAdapter,
   type Tier3Adapter,
 } from "../adapters/types.ts";
-import { fetchDoubanFrodo, fetchDoubanImdbLookup } from "../adapters/douban-api.ts";
+import { fetchDoubanFrodo, searchDoubanByImdb } from "../adapters/douban-api.ts";
 import { youkuAdapter } from "../adapters/youku.ts";
 import { normalizeTitleForComparison } from "../evidence-gate.ts";
 import type { ExternalHttpRequest, ExternalHttpResponse, OutboundClient } from "../outbound.ts";
@@ -87,6 +87,7 @@ export const DEFAULT_DISCOVERY_TIMEOUT_MS = 10_000;
 
 const KAN360_INDEX_API = "https://api.so.360kan.com/index";
 const MAX_360KAN_ROWS = 6;
+const DOUBAN_IMDB_CANDIDATES = 3;
 
 // Workers keep at most 6 connections open; timeouts start at call time, so queue here instead.
 const MAX_CONCURRENT_RESOLVES = 4;
@@ -430,26 +431,43 @@ export async function lookupDoubanSeasonSubject(
   return fromSeries ? { subjectId: fromSeries, via: "imdb" } : null;
 }
 
-/**
- * Douban subject ID for an IMDb ID (`tt…`), or null when Douban does not know it.
- * Throws on request failures and unexpected payloads, which mean "unknown", not "absent".
- */
+/** Search can return related titles. Only the subject's own IMDb field identifies a match. */
 export async function lookupDoubanSubjectByImdb(
   imdbId: string,
   outbound: OutboundClient,
 ): Promise<string | null> {
-  const lookup = asRecord(
-    parseJsonResponse(await fetchDoubanImdbLookup(outbound, imdbId, { kind: "platform" }), [404]),
-  );
-  // Unknown IMDb IDs come back as HTTP 200 `{"msg":"movie_not_found","code":5000}` (or a 404).
-  const idMatch = stringOrNull(lookup?.id)?.match(/\/(\d+)\/?$/);
-  if (idMatch) {
-    return idMatch[1]!;
+  if (!IMDB_ID.test(imdbId)) throw new Error("invalid_imdb_id");
+  const search = asRecord(parseJsonResponse(await searchDoubanByImdb(outbound, imdbId)));
+  const subjects = asRecord(search?.subjects);
+  const items = subjects?.items;
+  if (search?.banned || search?.code) throw new Error("douban_search_blocked");
+  if (!Array.isArray(items)) throw new Error("unexpected_douban_search_payload");
+
+  let unverified = items.length > DOUBAN_IMDB_CANDIDATES || subjects?.show_more_subjects === true;
+  for (const item of items.slice(0, DOUBAN_IMDB_CANDIDATES)) {
+    const hit = asRecord(item);
+    const id = stringOrNull(hit?.target_id) ?? stringOrNull(asRecord(hit?.target)?.id);
+    if (
+      !id ||
+      !/^[1-9]\d*$/.test(id) ||
+      (hit?.target_type !== "movie" && hit?.target_type !== "tv")
+    ) {
+      unverified = true;
+      continue;
+    }
+    const desc = asRecord(
+      parseJsonResponse(
+        await fetchDoubanFrodo(outbound, `/subject/${id}/desc`, { kind: "platform" }),
+      ),
+    );
+    const listed = stringOrNull(desc?.html)?.match(
+      /<td>\s*IMDb\s*<\/td>\s*<td>\s*(tt\d+)\s*<\/td>/i,
+    )?.[1];
+    if (listed === imdbId) return id;
+    if (!listed) unverified = true;
   }
-  if (lookup === null || lookup.code === 5000 || lookup.msg === "movie_not_found") {
-    return null;
-  }
-  throw new Error("unexpected_imdb_lookup_payload");
+  if (unverified) throw new Error("douban_imdb_unverified");
+  return null;
 }
 
 async function fetchPlatformSearch(

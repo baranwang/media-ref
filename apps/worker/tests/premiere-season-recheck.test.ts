@@ -53,8 +53,12 @@ function httpStub(request: ExternalHttpRequest): ExternalHttpResponse {
       episodes_count: 10,
       pubdate: ["2026-01-02(中国大陆)"],
     });
-  if (url.hostname === "api.douban.com" && url.pathname.startsWith("/v2/movie/imdb/"))
-    return json(request.url, { id: `https://api.douban.com/movie/${imdbSubject}` });
+  if (url.pathname === "/api/v2/search/subjects" && url.searchParams.get("q") === SEASONS[1]!.imdb)
+    return json(request.url, {
+      subjects: { items: [{ target_type: "tv", target_id: imdbSubject }] },
+    });
+  if (url.pathname.endsWith(`/subject/${imdbSubject}/desc`))
+    return json(request.url, { html: `<td>IMDb</td><td>${SEASONS[1]!.imdb}</td>` });
   if (url.hostname === "api.themoviedb.org") {
     const path = url.pathname.replace(/^\/3/, "");
     if (path === `/tv/${SERIES_ID}`)
