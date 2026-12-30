@@ -734,6 +734,15 @@ describe("orphan seasons titled or counted unlike their TMDB season", () => {
     expect(alone.refusal).toMatchObject(refused("year_mismatch"));
     expect(alone.mergedInto).toBeNull();
 
+    // The numbered title TMDB lists as an alias is the same title again, no second one.
+    const repeated = await explore({
+      ...years,
+      entry: { ...years.entry, originalTitle: "觉醒伪神：神明弃我我自为神 10" },
+      series: [{ ...series, seasons, aliases: ["觉醒伪神：神明弃我我自为神10"] }],
+    });
+    expect(repeated.refusal).toMatchObject(refused("year_mismatch"));
+    expect(repeated.mergedInto).toBeNull();
+
     const titled: Case = {
       ...years,
       entry: { ...years.entry, originalTitle: "Forsaken by the Gods" },
