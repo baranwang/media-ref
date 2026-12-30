@@ -4509,6 +4509,8 @@ describe("catalog-group exploration", () => {
     parentTitle?: string;
     /** A film the agent inspects before it submits. */
     inspectedMovie?: { id: number; title: string; originalTitle: string };
+    /** The entry's own IMDb ID, which TMDB's `/find` doesn't know. */
+    imdb?: string;
   }) {
     const toolReplies: unknown[] = [];
     const tmdbSeries = (s: NonNullable<typeof options.others>[number]) => ({
@@ -4534,7 +4536,8 @@ describe("catalog-group exploration", () => {
       originalTitle: options.originalTitle,
       year: options.entry.year,
       seasons: [{ season: 1, episodeCount: options.entry.episodes, airYear: options.entry.year }],
-      externalIds: [],
+      externalIds: options.imdb ? [["imdb", options.imdb]] : [],
+      tmdbFindEmpty: options.imdb !== undefined,
       doubanAssociation: options.douban,
       explorationAgent: { maxDurationMs: 10 * 60_000, clockMs: () => T0.getTime() },
       extraHttpStub(request) {
@@ -5520,6 +5523,27 @@ describe("catalog-group exploration", () => {
     expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
     expect(toolReplies).toEqual([]);
     expect(await mergedInto()).toBe(parentId);
+  });
+
+  test("a same-title show with another IMDb ID than the entry's is no rival (#576)", async () => {
+    // TMDB lists no IMDb ID for the parent, and finds nothing by the entry's.
+    const series = { ...DUNE, externalIds: {} };
+    const rival = (externalIds: { imdb_id?: string }) => ({
+      ...dune2,
+      series,
+      imdb: "tt30000001",
+      others: [{ ...DUNE, id: 90_229, externalIds, seasons: [[1, 10, 2019]] as SeriesSeason[] }],
+    });
+    const other = await setupNumberedSeason(rival({ imdb_id: "tt30000002" }));
+    expect(await other.runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(other.toolReplies).toEqual([]);
+    expect(await other.mergedInto()).toBe(other.parentId);
+
+    // Without an ID of its own it could still be the entry's show.
+    const unknown = await setupNumberedSeason(rival({}));
+    expect(await unknown.runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(unknown.toolReplies[0]).toMatchObject({ reason: "ambiguous_tmdb_find" });
+    expect(await unknown.mergedInto()).toBeNull();
   });
 
   test("a same-title film the agent inspected first is no rival (#576)", async () => {

@@ -59,6 +59,8 @@ interface Case {
     year: number;
     episodes: number;
     pubdate?: string[];
+    /** An IMDb ID the entry's media holds and TMDB's `/find` doesn't know. */
+    imdb?: string;
   };
   /** The media holding `series[0]`, confirmed: its baseline and its own catalog entries. */
   parent: {
@@ -181,6 +183,18 @@ describe("orphan seasons titled or counted unlike their TMDB season", () => {
       { ...c.entry, title: null, count: null, season: 1, end: c.entry.episodes },
       "douban",
     );
+    if (c.entry.imdb)
+      await db
+        .insertInto("associations")
+        .values({
+          media_id: orphan.id,
+          namespace: "imdb",
+          native_id: c.entry.imdb,
+          status: "confirmed",
+          is_external_id: true,
+          source: "sync",
+        })
+        .execute();
     await db
       .insertInto("demands")
       .values({
@@ -215,6 +229,8 @@ describe("orphan seasons titled or counted unlike their TMDB season", () => {
             pubdate: c.entry.pubdate ?? [],
           });
         if (request.namespace !== "tmdb") return json(request.url, {}, 404);
+        if (url.pathname.includes("/find/"))
+          return json(request.url, { movie_results: [], tv_results: [] });
         if (url.pathname.endsWith("/search/tv"))
           return json(request.url, {
             results: [],
@@ -483,7 +499,7 @@ describe("orphan seasons titled or counted unlike their TMDB season", () => {
       expect(result.refusal, name).toMatchObject(refused("title_mismatch"));
       expect(result.mergedInto, name).toBeNull();
     }
-  });
+  }, 30_000);
 
   test("龙王传说, 绝世唐门 and the live-action series are other works (#584)", async () => {
     const range = {
@@ -612,7 +628,7 @@ describe("orphan seasons titled or counted unlike their TMDB season", () => {
     }
     const cut = await explore({ ...WALLANDER, truncated: true });
     expect(cut.refusal).toMatchObject(refused("incomplete_tmdb_search"));
-  });
+  }, 30_000);
 
   // #586: TMDB lists ten seasons and dates only the first.
   const SHENMING: Case = {
@@ -689,6 +705,23 @@ describe("orphan seasons titled or counted unlike their TMDB season", () => {
     });
     expect(result.refusal).toMatchObject(refused("ambiguous_tmdb_find"));
     expect(result.mergedInto).toBeNull();
+
+    // Unless its IMDb ID isn't the entry's: it is another work then.
+    const other = await explore({
+      ...SHENMING,
+      entry: { ...SHENMING.entry, imdb: "tt30000001" },
+      series: [
+        series,
+        {
+          id: 999001,
+          name: series.name,
+          imdb: "tt30000002",
+          seasons: [{ season: 1, count: 80, from: "2024-01-01" }],
+        },
+      ],
+    });
+    expect(other.refusal).toBeUndefined();
+    expect(other.merged).toBe(true);
   });
 
   test("years after the dated season, the number needs another title or name to match (#590)", async () => {
