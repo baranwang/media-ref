@@ -1261,11 +1261,11 @@ const STONE_OCEAN_3: Entry = {
 const STONE_OCEAN_2: Mapped = { id: "35819151", title: null, episodes: 12, segment: [5, 13, 24] };
 
 describe("a conflict exploration left on an arc's part is retried (#629)", () => {
-  const retry = async (entry: Entry, mapped: Mapped[]) => {
+  const retry = async (entry: Entry, mapped: Mapped[], series = JOJO) => {
     const db = await freshDb();
-    const parentId = await addParent(db, JOJO, mapped);
+    const parentId = await addParent(db, series, mapped);
     const orphanId = await addOrphan(db, entry);
-    await converge(db, JOJO, entry, orphanId, parentId, "conflicting_catalog_association:douban");
+    await converge(db, series, entry, orphanId, parentId, "conflicting_catalog_association:douban");
     return { merged: (await mergedInto(db, orphanId)) === parentId, db };
   };
 
@@ -1276,6 +1276,14 @@ describe("a conflict exploration left on an arc's part is retried (#629)", () =>
       expect(await segmentsOf(db, "36056267")).toEqual(["tmdb/S5:25-38@1"]);
       expect(await segmentsOf(db, "35819151")).toEqual(["tmdb/S5:13-24@1"]);
     }
+  }, 20_000);
+
+  test("a part aired two years after the arc began merges by its first episode's year", async () => {
+    const late = { ...STONE_OCEAN_3, year: 2024, premiere: null };
+    const runs = { ...JOJO.runs, 5: [...JOJO.runs[5]!.slice(0, 2), [25, "2024-01-06"]] };
+    const { merged, db } = await retry(late, [STONE_OCEAN_2], { ...JOJO, runs } as Series);
+    expect(merged).toBe(true);
+    expect(await segmentsOf(db, "36056267")).toEqual(["tmdb/S5:25-38@1"]);
   }, 20_000);
 
   test("it stays apart while Part.2 isn't mapped, or in a year its episodes didn't air", async () => {
