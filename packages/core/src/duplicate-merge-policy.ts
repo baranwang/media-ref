@@ -510,7 +510,8 @@ export function titleSeasonSuffix(title: string | null | undefined): TitleSeason
  * the only season of a show its 「年番1」 title names (#317) or its premiere and count prove (#549),
  * or of a season TMDB folds two of the show's into (#627),
  * the season its title names in its air
- * year while its episode count is still unknown, on a series other evidence confirms (#394), the
+ * year while its episode count is still unknown, on Douban (#394) or on TMDB, which has only
+ * announced the season (#628), on a series other evidence confirms, the
  * season its title names with its episode count while TMDB doesn't date that season yet, on a
  * series other evidence confirms (#436), the season TMDB names as the entry is, with its count, a
  * year off the entry's (#433), the season its title names with its exact count a year off the
@@ -700,7 +701,8 @@ function catalogEntryOwnSeason(
  * An entry whose episode count is still unknown (0: Douban lists none while a season airs) places
  * only by the season its title names (`namedSeasonUnknownCount`, #394). One whose title names its
  * season while TMDB lists that season's episodes undated places there at exactly its count, on a
- * confirmed series (`namedSeasonUndatedCount`, #436). One whose title names its season, at exactly
+ * confirmed series (`namedSeasonUndatedCount`, #436), or while TMDB lists no episode of it at all
+ * (`namedSeasonAnnounced`, #628). One whose title names its season, at exactly
  * that season's count while TMDB dates it a year off the entry, places there on a confirmed series
  * when no other season could be it (`namedSeasonAdjacentYear`, #497). One titled as the confirmed
  * series and a bare number places on the undated season of that number, when no other season has
@@ -792,6 +794,7 @@ export function placeCatalogEntrySeason(
     };
   return (
     namedSeasonUndatedCount(only, source, target) ??
+    namedSeasonAnnounced(only, source, target) ??
     namedSeasonAdjacentYear(only, source, target) ??
     namedSeasonInSegments(only, source, target)
   );
@@ -1277,6 +1280,42 @@ function unknownCountSeason(
 }
 
 /**
+ * Where an entry goes whose title names the season TMDB has only announced: listed last, without a
+ * date or a single episode, while Douban already gives the count it expects (#628). 「豺狼的日子
+ * 第二季」 (The Day of the Jackal Season 2, 2027, 10 集) is tv:222766's S2 (undated, 0 episodes) after
+ * S1 of 2024: no count of TMDB's differs from the entry's, it has none yet, so this is an unknown
+ * count too (`named_season_unknown_count`). Only when:
+ *
+ * - the title, and the original title when there is one, end in the same explicit season N, from 2
+ *   on: not a bare number (「X2」), nor a part of a season;
+ * - TMDB's season N is the series' last regular one, with no air year and no episode, not even a
+ *   placeholder: once TMDB counts any, only the entry's exact count places it
+ *   (`namedSeasonUndatedCount`);
+ * - every season from 1 to N - 1 is listed with episodes and a year, all before the entry's;
+ * - the target's series is confirmed by other evidence (`confirmedSeries`).
+ */
+function namedSeasonAnnounced(
+  only: SeasonSnapshot,
+  source: SeasonPlacementSide,
+  target: SeasonPlacementSide,
+): CatalogEntrySeasonPlacement | null {
+  const airYear = only.airYear;
+  if (target.confirmedSeries !== true || airYear == null || only.episodeCount <= 0) return null;
+  const named = entryNamedLaterSeason(source);
+  const titles = [source.title, ...(source.originalTitle?.trim() ? [source.originalTitle] : [])];
+  if (named === null || titles.some((t) => titleSeasonNumber(t) !== named)) return null;
+  const regular = target.seasons.filter((s) => s.season > 0);
+  const season = regular.find((s) => s.season === named);
+  if (!season || season.airYear != null || season.episodeCount !== 0) return null;
+  const earlier = regular.filter((s) => s.season < named);
+  return regular.length === named &&
+    earlier.length === named - 1 &&
+    earlier.every((s) => s.airYear != null && s.airYear < airYear && s.episodeCount > 0)
+    ? { season: named, rule: "named_season_unknown_count" }
+    : null;
+}
+
+/**
  * Whether an entry of unknown episode count sits on a later season of `seasons` that TMDB lists but
  * doesn't date yet (#576): 「沙丘：预言 第二季」 (2027, 0 集) on tv:90228's S2 (undated, 8 placeholder
  * episodes) after S1 of 2024. TMDB then has no year to compare with the entry's, and the years it
@@ -1285,7 +1324,8 @@ function unknownCountSeason(
  * wants a confirmed series, its last regular season, and every season before it dated, none after
  * the entry's year. Beyond that rule, the title and original title must end in that season's
  * explicit number, from 2 on (not 「X2」, nor a part of a season), and an earlier season must have
- * aired. `seasons` are the series' as TMDB lists them now.
+ * aired. `seasons` are the series' as TMDB lists them now. An entry whose count Douban gives already
+ * sits there only while TMDB lists no episode of the season (`namedSeasonAnnounced`, #628).
  */
 export function placesOnUndatedNamedSeason(
   entry: SeasonPlacementSide,
@@ -1295,7 +1335,12 @@ export function placesOnUndatedNamedSeason(
   if (placement?.rule !== "named_season_unknown_count" || placement.season < 2 || !seasons)
     return false;
   const only = catalogEntryOwnSeason(entry, { baseline: "tmdb", seasons });
-  if (!only || only.airYear == null || only.episodeCount > 0) return false;
+  if (!only || only.airYear == null) return false;
+  if (only.episodeCount > 0)
+    return (
+      namedSeasonAnnounced(only, entry, { baseline: "tmdb", seasons, confirmedSeries: true })
+        ?.season === placement.season
+    );
   if (entryExplicitSeason(entry) !== placement.season) return false;
   const titles = [entry.title, entry.originalTitle];
   if (titles.some((t) => titleSeasonNumber(t) !== null && !titleSeasonSuffix(t)?.explicit))

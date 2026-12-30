@@ -87,7 +87,9 @@ import { sql } from "kysely";
  * - 15: on a confirmed parent, a search cut short no longer blocks a season TMDB names by the
  *   entry's title and number after a rename (`renamedSeasonOfEntry`, #625);
  *   the first of two seasons TMDB folds into one, numbered higher by its title, is that season's
- *   first year's run, not `premiere_title_season_conflict` (`isFirstRunOfRenumberedSeason`, #627).
+ *   first year's run, not `premiere_title_season_conflict` (`isFirstRunOfRenumberedSeason`, #627);
+ *   an unreleased entry Douban gives a count already is on the last season its title names, which
+ *   TMDB lists with neither date nor episode (`namedSeasonAnnounced`, #628).
  */
 export const CATALOG_MERGE_RULES_VERSION = 15;
 

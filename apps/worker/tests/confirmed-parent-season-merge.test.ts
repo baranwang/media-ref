@@ -256,3 +256,89 @@ describe("the first of two Douban seasons TMDB folds into one (#627)", () => {
     expect(other.merged).toBe(false);
   }, 20_000);
 });
+
+describe("a season TMDB has only announced, counted by Douban already (#628)", () => {
+  const explore = orphanSeasonExploration();
+
+  const S1: TmdbSeason = { season: 1, count: 10, from: "2024-11-07" };
+  const S2: TmdbSeason = { season: 2, count: 0, from: null };
+  const JACKAL: Case = {
+    entry: {
+      doubanId: "37128129",
+      title: "豺狼的日子 第二季",
+      originalTitle: "The Day of the Jackal Season 2",
+      year: 2027,
+      episodes: 10,
+      cast: ["埃迪·雷德梅恩", "拉什纳·林奇"],
+    },
+    parent: {
+      baseline: "tmdb",
+      entries: [
+        { doubanId: "36323224", title: "豺狼的日子 第一季", count: 10, season: 1, end: 10 },
+      ],
+    },
+    series: [
+      {
+        id: 222766,
+        name: "豺狼的日子",
+        originalName: "The Day of the Jackal",
+        imdb: "tt24053860",
+        seasons: [S1, S2],
+      },
+    ],
+    submit: { season: 2 },
+  };
+  const seasons = (...list: TmdbSeason[]): Pick<Case, "series"> => ({
+    series: [{ ...JACKAL.series[0], seasons: list }],
+  });
+  const entry = (over: Partial<Case["entry"]>) => ({ entry: { ...JACKAL.entry, ...over } });
+
+  test("豺狼的日子 第二季 merges into the parent's undated, empty S2", async () => {
+    const result = await explore(JACKAL);
+    expect(result.refusal).toBeUndefined();
+    expect(result.merged).toBe(true);
+    expect(result.segments).toEqual([
+      { season: 2, episode_start: 1, episode_end: 10, needs_review: false },
+    ]);
+  });
+
+  test("a season TMDB counts otherwise, dates, or doesn't list last is refused", async () => {
+    const cases: Array<[string, Partial<Case>]> = [
+      ["TMDB counts S2 otherwise", seasons(S1, { ...S2, count: 8 })],
+      ["TMDB dates S2 to another year", seasons(S1, { ...S2, count: 8, from: "2026-05-01" })],
+      ["TMDB lists a S3", seasons(S1, S2, { season: 3, count: 0, from: null })],
+      ["TMDB lists no S2", seasons(S1)],
+      ["S1 is of the entry's year", seasons({ ...S1, from: "2027-01-07" }, S2)],
+      ["S1 isn't dated", seasons({ ...S1, from: null }, S2)],
+      ["S1 is empty as well", seasons({ ...S1, count: 0 }, S2)],
+      ["submitted as S1", { submit: { season: 1 } }],
+      ["the title names S3", entry({ title: "豺狼的日子 第三季" })],
+      ["the original title names S3", entry({ originalTitle: "The Day of the Jackal Season 3" })],
+      ["the original title names none", entry({ originalTitle: "The Day of the Jackal" })],
+      ["the title names none", entry({ title: "豺狼的日子" })],
+      ["a part of the season", entry({ title: "豺狼的日子 第二季 Part.2" })],
+      ["an entry of a year gone by", entry({ year: 2025 })],
+      ["another show", entry({ title: "豺狼之夜 第二季", originalTitle: "Jackal Night Season 2" })],
+      ["no media holds the series", { parent: null }],
+    ];
+    for (const [name, over] of cases) {
+      const result = await explore({ ...JACKAL, ...over });
+      expect(result.refusal, name).toMatchObject({ ok: false });
+      expect(result.mergedInto, name).toBeNull();
+    }
+  }, 90_000);
+
+  test("a same-name show whose next season is open too stays ambiguous", async () => {
+    const rival = (list: TmdbSeason[]) =>
+      explore({
+        ...JACKAL,
+        series: [
+          ...JACKAL.series,
+          { id: 999002, name: "豺狼的日子", originalName: "The Day of the Jackal", seasons: list },
+        ],
+      });
+    const open = await rival([{ season: 1, count: 6, from: "2023-01-01" }, S2]);
+    expect(open.refusal).toMatchObject(refused("ambiguous_tmdb_find"));
+    expect(open.mergedInto).toBeNull();
+  });
+});

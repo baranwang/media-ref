@@ -3011,6 +3011,7 @@ function createTmdbLookup(
     title: ctx.media.snapshot.title,
     originalTitle: ctx.media.snapshot.originalTitle,
   };
+  const entryCounted = ctx.media.snapshot.seasons.some((s) => s.season > 0 && s.episodeCount > 0);
   /**
    * The season of `candidate` the merge would place this per-season entry on, if any (#225).
    * `confirmedSeries`: another media already holds `candidate`'s TMDB ID, confirmed, so an entry
@@ -3477,9 +3478,14 @@ function createTmdbLookup(
     if (ctx.media.type !== "tv" || !candidate.externalIds.tmdb) return false;
     // The parent's own title and the number of its undated season (#586), at exactly its count.
     if (bareNumberedSeason(candidate)) return isConfirmedParentOnce(candidate);
-    const rule = placeEntrySeason(candidate, true)?.rule;
+    const placement = placeEntrySeason(candidate, true);
+    const rule = placement?.rule;
     if (rule !== "named_season_unknown_count" && rule !== "named_season_adjacent_year")
       return false;
+    // One of a known count is on a season TMDB has only announced: unreleased, or it is no such
+    // evidence (#628).
+    if (rule === "named_season_unknown_count" && entryCounted)
+      return placesOnUndatedSeason(candidate, placement!.season);
     return isConfirmedParentOnce(candidate);
   };
   /**
@@ -3704,7 +3710,8 @@ function createTmdbLookup(
    * Whether this entry, not released yet, is `season` of `candidate`, which TMDB lists but doesn't
    * date, on a series another media holds confirmed (`placesOnUndatedNamedSeason`, #576): 「证言
    * 第二季」 (2028, 0 集) on tv:287527's S2 after S1 of 2026. Every year and count the linked
-   * catalogs give must agree: none before this year or an earlier season, no episode count known.
+   * catalogs give must agree: none before this year or an earlier season, no episode count known,
+   * or only the entry's own while TMDB lists no episode of the season (#628).
    */
   const placesOnUndatedSeason = async (candidate: TmdbIdentityDetails, season: number | null) => {
     if (season === null || ctx.media.type !== "tv") return false;
@@ -3718,9 +3725,23 @@ function createTmdbLookup(
     );
     const years = [ctx.media.snapshot.year, source.year, ...source.seasons.map((s) => s.airYear)];
     if (years.some((y) => y != null && y < earliest)) return false;
-    if (source.seasons.some((s) => (s.episodeCount ?? 0) > 0)) return false;
+    const own = ctx.media.snapshot.seasons.find((s) => s.season > 0)?.episodeCount ?? 0;
+    if (source.seasons.some((s) => (s.episodeCount ?? 0) > 0 && s.episodeCount !== own))
+      return false;
     return isConfirmedParentOnce(candidate);
   };
+  /**
+   * Whether `placement` puts an entry of a known count on a season TMDB lists no episode of, though
+   * the entry isn't unreleased (`placesOnUndatedSeason`): a season of a year gone by has aired, and
+   * its dates decide once TMDB lists them (#628).
+   */
+  const isStaleAnnouncedSeason = async (
+    candidate: TmdbIdentityDetails,
+    placement: { season: number; rule: string },
+  ) =>
+    placement.rule === "named_season_unknown_count" &&
+    entryCounted &&
+    !(await placesOnUndatedSeason(candidate, placement.season));
   /**
    * Whether a same-title `rival` could be the show of an entry submitted on an undated season
    * (#576). No year tells the two apart then, so a rival far from the entry's year counts too: one
@@ -3811,6 +3832,10 @@ function createTmdbLookup(
       placedSeason &&
       (numbered?.season === season || (await placesOnUndatedSeason(candidate, season)));
     if (undatedSeason) match = await evaluate(true);
+    // On a season TMDB has only announced, a counted entry's rivals can't be told apart by the
+    // season either, whatever the years (#628).
+    const announcedSeason =
+      placedSeason && entryCounted && !numbered && (await placesOnUndatedSeason(candidate, season));
     if ("reason" in match) return match;
     const byTitle = match.matchedBy === "title";
     let seasonPlaced = placedSeason;
@@ -3868,7 +3893,11 @@ function createTmdbLookup(
           return { reason: "ambiguous_tmdb_find" };
         continue;
       }
-      if (byTitle && undatedSeason && couldHoldUndatedSeason(other, candidate, season!))
+      if (
+        byTitle &&
+        (undatedSeason || announcedSeason) &&
+        couldHoldUndatedSeason(other, candidate, season!)
+      )
         return { reason: "ambiguous_tmdb_find" };
       // A rival the same placement rules reach has the same evidence the submission relied on.
       const rivalRange = entryRange !== null && (await couldHoldEntryRange(other, budget.signal));
@@ -3934,6 +3963,7 @@ function createTmdbLookup(
     placeEntryByPremiere,
     countPlacesEntry,
     namedSeasonPlacesEntry,
+    isStaleAnnouncedSeason,
     premierePlacesEntry,
     checkEntryRange,
     isConfirmedParent,
@@ -4016,7 +4046,7 @@ async function runTmdbAgentFallback(
           "You link a media entry in MediaRef to its exact TMDB entry (`tv:<id>` or `movie:<id>`).",
           'Search TMDB (including original title, Traditional/Simplified variants, English aliases), inspect Douban/Bangumi entries or use web search to find the exact TMDB URL/ID, then ALWAYS call `get_catalog_entry(source="tmdb", id=...)` to inspect the candidate before submitting.',
           "Verify a reciprocal external ID or a title from the linked catalogs (including TMDB translations and aliases) supported by independent titles, credits or a matching season's air year and episode count. Inspect competing hits before relying on titles. If uncertain, call `mark_not_found`.",
-          "A target that is one season of a series (a Douban/Bangumi entry such as 「X 第二季」 with a single season) belongs to the TMDB series when TMDB has no separate entry for it: submit the series ID with `season` set to the matching TMDB season. That season must air the same year and either have the same episode count or a count TMDB's splitting explains: each episode listed in parts (上/下), so an integer multiple of the target's count or about twice it ±1 (12 期 listed as 23 parts). An episode count of 0 means Douban doesn't list the count yet (a season just started), not a mismatch: when the title names the season (「第3季」, 「第三季」, a trailing 「3」) and that TMDB season airs in the same year, submit it with `season`; code accepts it when the TMDB series is already linked to another media in the library. A target not released yet (an episode count of 0, this year or a later one) whose title names the season (「第二季」, 「Season 2」) and whose TMDB series, the same work by its titles or credits, lists that season without an air date (0 or placeholder episodes) as its last one is that season too: TMDB has not dated it, so there is no year to match and the earlier seasons' years are no mismatch. Submit it with `season`; do not call `mark_not_found` because TMDB can't confirm the year. Code checks that the series is already linked to another media in the library and that no earlier season aired after the target's year. The target's premiere date (Douban's 首播) is evidence too: when the TMDB series is already linked to another media in the library and the first episode of one of its seasons aired on that date, submit that season with `season` even if the counts differ, as when TMDB lists each 期 in parts (「第1期（上）」「第1期（下）」…, 10 期 as 19 episodes) or names the season by its year (「2026」) while Douban's count is still 0; code checks the date, and refuses it when the title names another season. Never submit a series for a spin-off or special (特别篇, 衍生), for a season 0 special, or for a same-title show from another year.",
+          "A target that is one season of a series (a Douban/Bangumi entry such as 「X 第二季」 with a single season) belongs to the TMDB series when TMDB has no separate entry for it: submit the series ID with `season` set to the matching TMDB season. That season must air the same year and either have the same episode count or a count TMDB's splitting explains: each episode listed in parts (上/下), so an integer multiple of the target's count or about twice it ±1 (12 期 listed as 23 parts). An episode count of 0 means Douban doesn't list the count yet (a season just started), not a mismatch: when the title names the season (「第3季」, 「第三季」, a trailing 「3」) and that TMDB season airs in the same year, submit it with `season`; code accepts it when the TMDB series is already linked to another media in the library. A target not released yet (this year or a later one; an episode count of 0, or the count Douban expects while TMDB lists the season with 0 episodes) whose title names the season (「第二季」, 「Season 2」) and whose TMDB series, the same work by its titles or credits, lists that season without an air date (0 or placeholder episodes) as its last one is that season too: TMDB has not dated it, so there is no year to match and the earlier seasons' years are no mismatch. Submit it with `season`; do not call `mark_not_found` because TMDB can't confirm the year. Code checks that the series is already linked to another media in the library and that no earlier season aired after the target's year. The target's premiere date (Douban's 首播) is evidence too: when the TMDB series is already linked to another media in the library and the first episode of one of its seasons aired on that date, submit that season with `season` even if the counts differ, as when TMDB lists each 期 in parts (「第1期（上）」「第1期（下）」…, 10 期 as 19 episodes) or names the season by its year (「2026」) while Douban's count is still 0; code checks the date, and refuses it when the title names another season. Never submit a series for a spin-off or special (特别篇, 衍生), for a season 0 special, or for a same-title show from another year.",
           "A yearly part (年番2, 年番3 …) of a show TMDB lists as one long season numbered on across years (牧神记 年番2 is 第53-104集 of TMDB S1, 115 episodes from 2024) is that show, not a show TMDB lacks: when titles, credits and story confirm the same work, submit the series ID with `season` and `episodeStart` set to the TMDB episode the part starts at (53), found from its aliases (第53-104集), the earlier parts' episode counts or web search. Code checks that TMDB's episode episodeStart of that season first aired in the part's year. Do not call `mark_not_found` because the TMDB season's year or episode count differs from the part's. A spin-off with its own title (牧神记之延康变法) is still another work.",
           "A target titled as the series and a bare number (「某剧10」 for 「某剧」) whose TMDB season of that number has the target's exact episode count but no air date is that season: submit the series ID with `season`; do not call `mark_not_found` because TMDB lists no date for it. Code checks that the series is already linked to another media in the library and that no other season has that count.",
           PARALLEL_LOOKUPS_RULE,
@@ -4149,12 +4179,16 @@ async function runTmdbAgentFallback(
         const placement = byPremiere
           ? byPremiere.placement
           : lookup.placeEntrySeason(candidate, confirmedSeries);
-        if (placement === null || placement.season !== args.season) {
+        if (
+          placement === null ||
+          placement.season !== args.season ||
+          (await lookup.isStaleAnnouncedSeason(candidate, placement))
+        ) {
           return {
             ok: false,
             error: "SEASON_NOT_PLACEABLE",
             message:
-              "The target's single season does not match that TMDB season by its premiere date (the date that season's episode 1 aired, on a series already in the library), by air year and episode count (the same count, or parts of its episodes in the season its title names), nor, with its episode count still unknown (0), by the season its title names, in the same air year or not dated by TMDB yet as the last season, on a series already in the library. If no season does, call `mark_not_found`.",
+              "The target's single season does not match that TMDB season by its premiere date (the date that season's episode 1 aired, on a series already in the library), by air year and episode count (the same count, or parts of its episodes in the season its title names), nor, with its episode count still unknown (0) or TMDB listing no episode of that season yet, by the season its title names, in the same air year or not dated by TMDB yet as the last season, on a series already in the library. If no season does, call `mark_not_found`.",
           };
         }
         // Only a count match, the season its title names on the parent's confirmed series (#434),
