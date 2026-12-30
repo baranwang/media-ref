@@ -1694,6 +1694,36 @@ describe("review agent (#75)", () => {
     expect((await ctx.changeRequest(id)).status).toBe("approved");
   });
 
+  test.each(["gateway", "1000"])(
+    "a %s token budget preserves review counts and usage",
+    async (limit) => {
+      const { testDb, submit, drain, changeRequest } = track(
+        await setup(approvesLikeLinglong, {}, undefined, {
+          exploration: parseWorkerConfig({ EXPLORATION_DAILY_TOKEN_BUDGET: limit }).exploration,
+        }),
+      );
+      await testDb.writeDb
+        .insertInto("exploration_daily_budget")
+        .values({
+          budget_date: "2026-11-26",
+          consumed: 0,
+          tokens_used: "1000000001",
+          updated_at: T0,
+        })
+        .execute();
+      const id = await submit();
+      await drain();
+      const row = await testDb.readDb
+        .selectFrom("exploration_daily_budget")
+        .select(["review_consumed", "tokens_used"])
+        .executeTakeFirstOrThrow();
+      const approved = limit === "gateway";
+      expect((await changeRequest(id)).status).toBe(approved ? "approved" : "needs_review");
+      expect(row.review_consumed).toBe(approved ? 1 : 0);
+      expect(Number(row.tokens_used)).toBe(1_000_000_001 + (approved ? 2200 : 0));
+    },
+  );
+
   test("with no daily reviews left, the review waits for the next UTC day, without a session", async () => {
     const { testDb, submit, drain, changeRequest, outbound } = track(
       await setup(approvesLikeLinglong, { dailyBudget: 0 }),
