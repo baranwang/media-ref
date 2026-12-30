@@ -21,7 +21,18 @@ export default defineConfig({
   run: {
     tasks: {
       dev: { command: "vp dev", dependsOn: gen, cache: false },
-      build: { command: "vp build", dependsOn: gen },
+      build: {
+        command: "vp build",
+        dependsOn: gen,
+        cache: {
+          env: [
+            "DOCKER_AGENT_JOBS",
+            "EXPLORATION_BATCH_SIZE",
+            "EXPLORATION_DAILY_BUDGET",
+            "EXPLORATION_DAILY_TOKEN_BUDGET",
+          ],
+        },
+      },
       "build-agent": {
         command: "bun build src/agent.ts --target=bun --outfile=dist/agent.js",
         dependsOn: gen,

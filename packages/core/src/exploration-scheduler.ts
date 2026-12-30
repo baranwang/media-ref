@@ -127,7 +127,7 @@ const EXTERNAL_ID_NAMESPACE_SET: ReadonlySet<string> = new Set(EXTERNAL_ID_NAMES
 
 export interface ExplorationSchedulerConfig {
   dailyBudget: number;
-  dailyTokenBudget: number;
+  dailyTokenBudget: number | "gateway";
   batchSize: number;
   leaseDurationMs: number;
   notFoundBackoffSeconds: readonly number[];
@@ -494,9 +494,10 @@ export function resolveExplorationSchedulerConfig(
       : DEFAULT_EXPLORATION_DAILY_BUDGET;
 
   const dailyTokenBudget =
-    partial.dailyTokenBudget !== undefined &&
-    Number.isFinite(partial.dailyTokenBudget) &&
-    partial.dailyTokenBudget >= 0
+    partial.dailyTokenBudget === "gateway" ||
+    (partial.dailyTokenBudget !== undefined &&
+      Number.isFinite(partial.dailyTokenBudget) &&
+      partial.dailyTokenBudget >= 0)
       ? partial.dailyTokenBudget
       : DEFAULT_EXPLORATION_DAILY_TOKEN_BUDGET;
 
@@ -1075,7 +1076,9 @@ export async function scheduleExplorationJobs(
 
     const consumedBefore = budgetRow.consumed;
     const remainingBefore = Math.max(0, config.dailyBudget - consumedBefore);
-    const tokensExhausted = Number(budgetRow.tokens_used) >= config.dailyTokenBudget;
+    const tokensExhausted =
+      config.dailyTokenBudget !== "gateway" &&
+      Number(budgetRow.tokens_used) >= config.dailyTokenBudget;
     if (
       eligibleGroups.length === 0 ||
       remainingBefore <= 0 ||

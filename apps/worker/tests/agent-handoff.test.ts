@@ -10,7 +10,41 @@ import { createDb } from "@media-ref/db";
 import { createTestDb } from "@media-ref/db/testing";
 import { expect, test } from "vite-plus/test";
 import { createAgentRunner, createBackgroundWorker } from "../src/worker.ts";
-import { parseDockerAgentJobs } from "../src/agent-jobs.ts";
+import { agentSlots, parseDockerAgentJobs, explorationLimits } from "../src/agent-jobs.ts";
+
+test("each replica can raise exploration concurrency without starting extra reviews", () => {
+  expect(agentSlots(["exploration"])).toHaveLength(4);
+  expect(agentSlots(["review_agent"], "8")).toEqual(["review_agent", "review_agent"]);
+  const slots = agentSlots(["review_agent", "exploration"], "8");
+  expect(slots.filter((type) => type === "exploration")).toHaveLength(8);
+  expect(slots.filter((type) => type === "review_agent")).toHaveLength(2);
+  for (const bad of ["0", "-1", "2.5", "8x", "9"]) {
+    expect(() => agentSlots(["exploration"], bad)).toThrow("EXPLORATION_CONCURRENCY");
+  }
+});
+
+test("deploys preserve default limits and cap Worker-only exploration during rollback", () => {
+  expect(explorationLimits([], {})).toEqual({ batch: 3, dailyJobs: 5000, tokens: 400_000_000 });
+  const env = {
+    EXPLORATION_BATCH_SIZE: "6",
+    EXPLORATION_DAILY_BUDGET: "12000",
+    EXPLORATION_DAILY_TOKEN_BUDGET: "gateway",
+  };
+  expect(explorationLimits(["exploration"], env)).toEqual({
+    batch: 6,
+    dailyJobs: 12000,
+    tokens: "gateway",
+  });
+  expect(explorationLimits(["review_agent"], env).batch).toBe(3);
+  expect(explorationLimits(["exploration"], { EXPLORATION_BATCH_SIZE: "4" }).batch).toBe(4);
+  expect(explorationLimits([], { EXPLORATION_DAILY_BUDGET: "0" }).dailyJobs).toBe(0);
+  expect(() => explorationLimits([], { EXPLORATION_BATCH_SIZE: "0" })).toThrow(
+    "EXPLORATION_BATCH_SIZE",
+  );
+  expect(() => explorationLimits([], { EXPLORATION_DAILY_TOKEN_BUDGET: "2B" })).toThrow(
+    "EXPLORATION_DAILY_TOKEN_BUDGET",
+  );
+});
 
 test("only agent jobs can change owner", () => {
   expect(parseDockerAgentJobs(undefined)).toEqual([]);
