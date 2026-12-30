@@ -2216,11 +2216,13 @@ const SEASON_PART_TITLE_PATTERN =
 
 /**
  * The season of a mapping that is one segment covering a whole regular season non-linearly from
- * episode 1 at position 1, open-ended, in the catalog's own numbering; null for any other.
+ * episode 1 at position 1, open-ended, in the catalog's own numbering (or, with `anyBaseline`, in
+ * another's); null for any other.
  */
 function wholeSeasonClaim(
   segments: readonly SegmentInput[],
   catalog: CatalogEvidence,
+  anyBaseline = false,
 ): number | null {
   const [segment] = segments;
   return segment &&
@@ -2230,7 +2232,7 @@ function wholeSeasonClaim(
     (segment.episodeStart ?? 1) === 1 &&
     (segment.targetEpisodeStart ?? 1) === 1 &&
     segment.episodeEnd == null &&
-    segment.baseline === catalog.namespace
+    (anyBaseline || segment.baseline === catalog.namespace)
     ? segment.season
     : null;
 }
@@ -2333,6 +2335,90 @@ function continuesStubSeason(
 
 /** A title giving nothing but the episode's own number: 「第 3 集」, 「Episode 3」. */
 const BARE_EPISODE_TITLE_PATTERN = /^(?:第\s*(\d+)\s*集|episode\s*(\d+))$/iu;
+
+/** Fewest entries of a short drama (短剧) released whole: fewer may be a special cut into parts. */
+const SHORT_DRAMA_MIN_ENTRIES = 20;
+
+/** Longest entry of a short drama, and longest runtime its catalog may list, in seconds. */
+const SHORT_DRAMA_MAX_SECONDS = 5 * 60;
+
+/** Days a whole release must have stood without another entry before it counts as complete. */
+const SHORT_DRAMA_SETTLED_DAYS = 7;
+
+/**
+ * Whether the catalog lists only the first episode of a short drama that the platform released
+ * whole in one day (#580): TMDB holds 昨夜灯暖 S1 as 「第 1 集」, 2026-12-12, alone, iQIYI its 64
+ * entries of one to four minutes, all put up that day. As for a lone first broadcast
+ * (`continuesStubSeason`), this only says the count of 1 is no evidence against the collection;
+ * that its last entry closes the drama (the page's 「共64集」) is the review agent's to verify
+ * (`finaleReviewedSeasons`). Everything must hold:
+ * - the only segment maps the whole of the catalog's only regular season non-linearly from episode
+ *   1, open-ended. Media counted by Douban may claim it so in Douban's numbering: with one season,
+ *   that reads the same in either;
+ * - the catalog counts and lists exactly one episode, dated, bearing nothing but its number, and of
+ *   a short drama's length where its runtime is listed;
+ * - the collection's title names no other season, part of one or extra cut;
+ * - the collection was read whole and holds at least SHORT_DRAMA_MIN_ENTRIES entries, each titled
+ *   with its own position alone (第N集) and running at most SHORT_DRAMA_MAX_SECONDS;
+ * - all of them went up on one day, within DATED_BROADCAST_DAYS of the catalog's episode and at
+ *   least SHORT_DRAMA_SETTLED_DAYS before the check: a drama still being added to has later dates.
+ */
+function completesStubShortDrama(
+  info: CollectionInfo,
+  segments: readonly SegmentInput[],
+  catalog: CatalogEvidence,
+): boolean {
+  const regularSeasons = catalog.seasons.filter((s) => s.season > 0);
+  const [only] = regularSeasons;
+  if (regularSeasons.length !== 1 || only?.episodeCount !== 1) return false;
+  if (wholeSeasonClaim(segments, catalog, true) !== only.season) return false;
+  const listed = catalog.seasonEpisodes?.[only.season] ?? [];
+  const [first] = listed;
+  const title = first?.title?.normalize("NFKC").trim().match(BARE_EPISODE_TITLE_PATTERN);
+  if (
+    listed.length !== 1 ||
+    first?.episode !== 1 ||
+    !first.airDate ||
+    Number(title?.[1] ?? title?.[2]) !== 1 ||
+    (first.runtimeMinutes ?? 0) * 60 > SHORT_DRAMA_MAX_SECONDS
+  )
+    return false;
+  const names = [info.title, ...(info.aliases ?? [])];
+  if (
+    names.some(
+      (name) => (namedSeason(name) ?? only.season) !== only.season || namesNoWholeSeason(name),
+    )
+  )
+    return false;
+  const entries = wholeListing(info);
+  if (
+    !entries ||
+    entries.length < SHORT_DRAMA_MIN_ENTRIES ||
+    info.featureEpisodeCount !== entries.length ||
+    entries.some((ep) => {
+      const seconds = ep.durationSeconds ?? 0;
+      return (
+        seconds <= 0 ||
+        seconds > SHORT_DRAMA_MAX_SECONDS ||
+        !ep.title ||
+        [ep.title, ep.longTitle].some((label) => {
+          if (!label) return false;
+          const name = withoutCollectionTitle(label.normalize("NFKC").trim(), info.title);
+          return Number(name.trim().match(BARE_EPISODE_TITLE_PATTERN)?.[1]) !== ep.index;
+        })
+      );
+    })
+  )
+    return false;
+  const released = entries[0]!.airDate?.slice(0, 10);
+  if (!released || entries.some((ep) => ep.airDate?.slice(0, 10) !== released)) return false;
+  const day = (date: string) => Date.parse(date.slice(0, 10)) / 86_400_000;
+  const checkedAt = catalog.checkedAt ? day(catalog.checkedAt) : Number.NaN;
+  return (
+    Math.abs(day(released) - day(first.airDate)) <= DATED_BROADCAST_DAYS &&
+    day(released) <= checkedAt - SHORT_DRAMA_SETTLED_DAYS
+  );
+}
 
 /** The days between two broadcasts of a weekly show: a missing week never fits. */
 const WEEKLY_GAP_DAYS = [6, 8] as const;
@@ -2517,11 +2603,12 @@ export function seasonCoverageConflict(
   for (let scope of seasonCoverageScopes(catalog, info.namespace, segments)) {
     // A season the catalog counts and lists no episode in has no finale to reach (#495).
     if (scope.count <= 0 && catalog.seasonsListingNoEpisodes?.includes(scope.season)) continue;
-    // Its first broadcast (#555) or first few (#593) alone do not say where the season ends either;
+    // Its first broadcast (#555, a short drama's #580) or first few (#593) alone do not say where the season ends either;
     // the review agent, which read elsewhere that the collection's last entry closes it, does.
     if (
       catalog.finaleReviewedSeasons?.includes(scope.season) &&
       (continuesStubSeason(info, segments, catalog) ||
+        completesStubShortDrama(info, segments, catalog) ||
         continuesTruncatedSeason(info, segments, catalog))
     )
       continue;

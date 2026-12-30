@@ -292,3 +292,151 @@ describe("a lone catalog episode is no finale of a longer collection (#557)", ()
     expect(check(installments, named("第1期"), first)).toBeNull();
   });
 });
+
+describe("a short drama whose catalog lists only 第 1 集 (#580)", () => {
+  /** iQIYI 7695678330754501, the lengths of all 64 entries, read 2026-12-30. */
+  const seconds = [
+    218, 104, 201, 158, 238, 168, 165, 164, 134, 159, 125, 221, 192, 159, 116, 153, 120, 200, 77,
+    134, 150, 117, 175, 93, 126, 136, 132, 105, 188, 123, 157, 103, 115, 132, 158, 147, 172, 91,
+    123, 118, 142, 220, 194, 102, 148, 80, 118, 82, 91, 122, 104, 76, 94, 122, 106, 130, 92, 74,
+    134, 106, 58, 109, 129, 108,
+  ];
+  const released = "2026-12-12";
+  const drama = (overrides: Partial<CollectionInfo> = {}, entries: readonly Entry[] = whole) =>
+    collectionOf(entries, {
+      namespace: "iqiyi",
+      canonicalId: "7695678330754501",
+      title: "昨夜灯暖",
+      year: 2026,
+      mediaType: null,
+      ...overrides,
+    });
+  const whole = seconds.map((durationSeconds, i) => ({
+    title: `昨夜灯暖 第${i + 1}集`,
+    airDate: released,
+    durationSeconds,
+  }));
+  const dramaChanged = (change: (i: number) => Partial<Entry>) =>
+    drama(
+      {},
+      whole.map((ep, i) => ({ ...ep, ...change(i) })),
+    );
+  const only = { episode: 1, title: "第 1 集", airDate: released };
+  /** TMDB tv:345727 S1, as the review of 2026-12-26 saw it. */
+  const tmdb = (overrides: Partial<CatalogEvidence> = {}) =>
+    catalogOf({
+      canonicalId: "tv:345727",
+      title: "昨夜灯暖",
+      originalTitle: "昨夜灯暖",
+      year: 2026,
+      seasons: [{ season: 1, airYear: 2026, episodeCount: 1 }],
+      seasonEpisodes: { 1: [only] },
+      checkedAt: "2026-12-26T00:24:42Z",
+      externalIds: { tmdb: "tv:345727" },
+      ...overrides,
+    });
+  /** The media is counted by Douban, so the request's segment is too. */
+  const douban = [{ ...wholeSeason, baseline: "douban" as const }];
+
+  test("昨夜灯暖: the total the review verified holds, in Douban's numbering or TMDB's", () => {
+    expect(check(drama(), tmdb(), douban)).toBeNull();
+    expect(check(drama(), tmdb())).toBeNull();
+  });
+
+  test("without the review's verification it is still reported", () => {
+    expect(check(drama(), tmdb({ finaleReviewedSeasons: undefined }), douban)).toBe(UNVERIFIED);
+  });
+
+  test("a mapping of less than the whole season, or a second segment, is refused", () => {
+    for (const change of [{ episodeEnd: 64 }, { targetEpisodeStart: 2 }])
+      expect(check(drama(), tmdb(), [{ ...wholeSeason, ...change }])).toBe(UNVERIFIED);
+    const special = { ...wholeSeason, season: 0, episodeEnd: 1, nonLinear: false };
+    expect(check(drama(), tmdb(), [wholeSeason, special])).toBe(UNVERIFIED);
+  });
+
+  test("a collection still being added to, or just released, is refused", () => {
+    expect(
+      check(
+        dramaChanged((i) => (i > 59 ? { airDate: "2026-12-13" } : {})),
+        tmdb(),
+      ),
+    ).toBe(UNVERIFIED);
+    expect(check(drama(), tmdb({ checkedAt: "2026-12-18T23:00:00Z" }))).toBe(UNVERIFIED);
+    expect(check(drama(), tmdb({ checkedAt: "2026-12-19T00:00:00Z" }))).toBeNull();
+    expect(check(drama(), tmdb({ checkedAt: undefined }))).toBe(UNVERIFIED);
+  });
+
+  test("a special, a film in parts or a drama of full-length episodes is refused", () => {
+    expect(check(drama({}, whole.slice(0, 19)), tmdb())).toBe(UNVERIFIED);
+    expect(
+      check(drama(), tmdb({ seasonEpisodes: { 1: [{ ...only, runtimeMinutes: 110 }] } })),
+    ).toBe(UNVERIFIED);
+    expect(
+      check(drama(), tmdb({ seasonEpisodes: { 1: [{ ...only, runtimeMinutes: 2 }] } })),
+    ).toBeNull();
+    for (const durationSeconds of [2700, null])
+      expect(
+        check(
+          dramaChanged(() => ({ durationSeconds })),
+          tmdb(),
+        ),
+      ).toBe(UNVERIFIED);
+  });
+
+  test("a catalog episode with a title or number of its own, or another date, is refused", () => {
+    for (const change of [
+      { title: "特别篇" },
+      { title: "第 128 集" },
+      { episode: 64 },
+      { airDate: "2026-12-10" },
+      { airDate: null },
+    ])
+      expect(check(drama(), tmdb({ seasonEpisodes: { 1: [{ ...only, ...change }] } }))).toBe(
+        UNVERIFIED,
+      );
+  });
+
+  test("a list with a gap, a named entry, an extra or an unread rest is refused", () => {
+    expect(
+      check(
+        dramaChanged((i) => (i > 30 ? { title: `第${i + 2}集` } : {})),
+        tmdb(),
+      ),
+    ).toBe(UNVERIFIED);
+    for (const title of ["昨夜灯暖", "花絮", "昨夜灯暖 第64集 预告", "番外 第64集"])
+      expect(
+        check(
+          dramaChanged((i) => (i === 63 ? { title } : {})),
+          tmdb(),
+        ),
+      ).toBe(UNVERIFIED);
+    expect(check(drama({ featureEpisodeCount: 80 }), tmdb())).toBe(UNVERIFIED);
+  });
+
+  test("another season, in the catalog or the title, is refused", () => {
+    const seasons = [1, 2].map((season) => ({ season, airYear: 2026, episodeCount: 1 }));
+    expect(check(drama(), tmdb({ seasons }))).toBe(UNVERIFIED);
+    expect(check(drama({ aliases: ["昨夜灯暖 第二季"] }), tmdb())).toBe(UNVERIFIED);
+    expect(check(drama({ aliases: ["昨夜灯暖（上）"] }), tmdb())).toBe(UNVERIFIED);
+  });
+});
+
+describe("a stub whose lone episode is misdated (#602)", () => {
+  /** Tencent mzc00200a7s5e5r, weekly from 2017-12-27; TMDB tv:201624 dates its 第一集 2017-06-09. */
+  const weekly = Array.from({ length: 12 }, (_, i) => ({
+    title: `第${i + 1}期：告白`,
+    airDate: new Date(Date.UTC(2017, 11, 27 + 7 * i)).toISOString().slice(0, 10),
+    durationSeconds: 2100,
+  }));
+  const catalog = (airDate: string) =>
+    catalogOf({
+      title: "现在就告白",
+      seasons: [{ season: 1, airYear: 2017, episodeCount: 1 }],
+      seasonEpisodes: { 1: [{ episode: 1, title: "第一集", airDate }] },
+    });
+  test("现在就告白 is refused on TMDB's wrong date and holds once it is corrected", () => {
+    const tencent = collectionOf(weekly, { title: "现在就告白", year: 2017 });
+    expect(check(tencent, catalog("2017-06-09"))).toBe(UNVERIFIED);
+    expect(check(tencent, catalog("2017-12-27"))).toBeNull();
+  });
+});

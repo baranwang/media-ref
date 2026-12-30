@@ -660,7 +660,8 @@ export interface CatalogEvidence {
    * Seasons whose finale the review agent says it verified, giving a reason for
    * `season_finale_unverified` after reading a web page in the session. Counts only where the
    * catalog's list stops at the season's first broadcast or first few and so cannot tell (音浪合伙人
-   * tmdb:tv:106675 S1, 1 episode of 11: #555; 这！就是灌篮 tmdb:tv:112441 S6, 5 of 10: #593). Never set outside a review, so the gate keeps
+   * tmdb:tv:106675 S1, 1 episode of 11: #555; the short drama 昨夜灯暖
+   * tmdb:tv:345727 S1, 1 of 64: #580; 这！就是灌篮 tmdb:tv:112441 S6, 5 of 10: #593). Never set outside a review, so the gate keeps
    * reporting the conflict.
    */
   finaleReviewedSeasons?: readonly number[];
