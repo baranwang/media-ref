@@ -56,7 +56,11 @@ import {
   mappedPositions,
 } from "./derivative-work.ts";
 import { ensureDemandExplorableNowInTx, reopenDemandsAfterRevokeInTx } from "./demands.ts";
-import type { TmdbSeasonStructure } from "./duplicate-merge-policy.ts";
+import {
+  alignedCatalogSeasons,
+  type MediaNumbering,
+  type TmdbSeasonStructure,
+} from "./duplicate-merge-policy.ts";
 import {
   evaluateEvidenceGateStep1,
   evaluateEvidenceGateStep2,
@@ -86,6 +90,7 @@ import {
   type JobExecutionOutcome,
   type JobHandler,
 } from "./jobs.ts";
+import { loadMediaNumbering } from "./invalidation.ts";
 import { MAX_LEAD_NOTES_LENGTH, recordLead } from "./leads.ts";
 import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
 import {
@@ -632,6 +637,7 @@ function buildSystemPrompt(
         ]
       : []),
     "   The collection must be the work's own feature, not a derivative work about it. Each of these is a veto: a title, alias, tag or episode title saying 同人, 导看, 带你看, 解说, 二创, 混剪, 速看, reaction or the like; episodes much shorter than the catalog's (a 3-minute entry against a 20-minute episode); episode titles that are not the feature's episode titles. Do not explain a title_mismatch away as only a guide's or channel's title when the identity still holds: a guide, commentary or fan-made compilation is another work, even when its entries are numbered like the feature's. A platform labelling such entries 正片 does not make them the feature. With a veto, reject (or revoke) and say which signal you found.",
+    "   In an episode title such a word is a veto only when it says the entry is about a film or series: 「带你看《牧神记》 第53话」, 「三分钟带你看完全剧」, 「第3集解说」. In a travel, food, documentary or variety show, a presenter who takes the viewer to a place or thing is the show's own content, not a guide to a work: 「第2期：尼格买提月亮姐姐带你看延吉美景」 is episode 2 of 此生要去的100个地方. Pass such a title when the rest fits the feature: the collection's own title names no guide, the entries run as long as the catalog's, and names, dates and counts agree. A collection titled as a guide to the work stays a veto.",
     "   Example: Youku 「带你看《牧神记》」 (2025·同人, 610 entries of about 3 minutes, titled 「带你看《牧神记》 第53话 黄金宫余波」) is not 牧神记 (20-minute episodes; episode 53 is 麻翻黄金宫), although Youku marks the entries 正片 and its numbering lines up.",
     "   A special the catalog itself lists in season 0 is part of the work, however it was released. When every segment maps to season 0 and, position by position, the collection's entry titles match the season 0 episode titles get_catalog_season shows (same installment number or subtitle, and an air date that does not contradict it), the collection is that catalog season's feature: do not reject it only because it is a companion show, bonus programme, 加更 or 花絮 released apart from the regular episodes, and explain a title_mismatch from its own name that way. Matching numbers alone are not enough when the season 0 titles name something else. The vetoes above on 同人, 导看, 解说, 二创, 混剪, 速看 and reaction still apply, and such a collection never covers a regular season.",
     "   Example: 芒果TV 「向往的生活老友记」 (25 entries, 第1期 to 第25期) mapped to 向往的生活 season 0 episodes 2–26, which the catalog titles 「第一季 老友记第1期」 to 「第一季 老友记第25期」, is right: approve it.",
@@ -1411,6 +1417,9 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
         conclusionStep: 0,
       });
     }
+    // A session reviews one work's requests: they share its media.
+    const mediaNumbering =
+      movie || !members[0]!.mediaId ? null : await loadMediaNumbering(ctx.db, members[0]!.mediaId);
     const single = members.length === 1;
     const modeTools =
       mode === "approved" ? APPROVED_CONCLUSION_TOOL_DEFINITIONS : CONCLUSION_TOOL_DEFINITIONS;
@@ -1494,6 +1503,7 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
         seasonEpisodes,
         lastAired,
         checkedAt: ctx.now.toISOString(),
+        mediaNumbering,
         webPageRead: webPageSteps.some((step) => step < conclusionStep),
         catalogAliases: catalogEntryAliases
           .filter((entry) => entry.step < conclusionStep)
@@ -2261,6 +2271,8 @@ interface SessionFetches {
    * stored before its catalog evidence kept aliases still matches a collection by them (#471).
    */
   catalogAliases?: readonly string[];
+  /** How the work's media numbers its seasons, null without a media yet (#573). */
+  mediaNumbering?: MediaNumbering | null;
 }
 
 /** Whether the session fetched the collection and every season of these segments. */
@@ -2293,6 +2305,7 @@ function withSessionSeasons(
     fetched.webPageRead && reasons.some((r) => r.code === "season_finale_unverified");
   return {
     ...withSessionAliases(catalog, fetched),
+    alignedSeasons: alignedCatalogSeasons(fetched.mediaNumbering, catalog),
     seasonEpisodes: fetched.seasonEpisodes,
     seasonsWithoutEpisodeList: [...fetched.seasonsWithoutEpisodeList],
     reviewedSeasons: [...fetched.seasons],

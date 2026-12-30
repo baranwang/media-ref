@@ -28,6 +28,19 @@ describe("derivativeWorkSignal (#241)", () => {
     ).toMatchObject({ code: "derivative_work_episodes" });
   });
 
+  test("a travel show's lone 「带你看」 episode title is no sign (#572)", () => {
+    expect(
+      derivativeWorkSignal(["此生要去的100个地方"], {
+        title: "此生要去的100个地方",
+        featureEpisodes: episodes(
+          12,
+          (i) => (i === 2 ? "第2期：尼格买提月亮姐姐带你看延吉美景" : `第${i}期`),
+          3000,
+        ),
+      }),
+    ).toBeNull();
+  });
+
   test("a marker the catalog title also has is the work's own name", () => {
     expect(
       derivativeWorkSignal(["一口气看完中国史"], {

@@ -220,3 +220,75 @@ describe("a catalog season listing only its first broadcast (#555)", () => {
     expect(check(collectionOf(yinlang, { title: "音浪合伙人 第一季" }), twoSeasons)).toBeNull();
   });
 });
+
+describe("a lone catalog episode is no finale of a longer collection (#557)", () => {
+  const unreviewed = (overrides: Partial<CatalogEvidence> = {}) =>
+    catalogOf({ finaleReviewedSeasons: undefined, ...overrides });
+  const titled = (titles: readonly string[]) =>
+    collectionOf(titles.map((title, i) => ({ ...yinlang[i]!, title })));
+  /** The catalog names its one episode as the platform does: by installment, or by its story. */
+  const story = "薛之谦变召集人再现薛氏情歌";
+  const named = (title: string, overrides: Partial<CatalogEvidence> = {}) =>
+    unreviewed({ seasonEpisodes: { 1: [{ ...listed, title }] }, ...overrides });
+
+  test("matching 第1期 or its story does not reach the finale of several broadcasts", () => {
+    const installments = titled(yinlang.map((ep, i) => `第${i + 1}期：${ep.title}`));
+    for (const title of ["第1期", "第1集"])
+      expect(check(installments, named(title))).toBe(UNVERIFIED);
+    expect(check(titled(["第1期：开场", "第2期：再会"]), named("第1期"))).toBe(UNVERIFIED);
+    expect(check(titled([story, "苏有朋大秀玩转平行时空", "胡彦斌挑战摇滚"]), named(story))).toBe(
+      UNVERIFIED,
+    );
+    // Split installments, and halves named without one, are still several broadcasts.
+    expect(
+      check(titled(["第1期上：甲", "第1期下：乙", "第2期上：丙", "第2期下：丁"]), named("第1期")),
+    ).toBe(UNVERIFIED);
+    expect(check(titled([`上：${story}`, "下：散场", "上：再会", "下：告别"]), named(story))).toBe(
+      UNVERIFIED,
+    );
+  });
+
+  test("a part named without its installment completes only one lacking that part", () => {
+    for (const titles of [
+      [`第1期：${story}`, "下：再会"],
+      [`第1期上：${story}`, "第1期下：散场", "下：再会"],
+      [`第1期上：${story}`, "下：散场", "上：再会", "下：告别"],
+    ])
+      expect(check(titled(titles), named(story))).toBe(UNVERIFIED);
+  });
+
+  test("a season still airing, or a placeholder after its one broadcast, is no exception", () => {
+    const three = titled(["第1期：开场", "第2期：再会", "第3期：告别"]);
+    expect(check(three, named("第1期", { checkedAt: "2019-09-30T00:00:00Z" }))).toBe(UNVERIFIED);
+    const placeholder = { episode: 2, title: "第 2 集", airDate: null };
+    const trailing = unreviewed({
+      seasons: [{ season: 1, airYear: 2019, episodeCount: 2 }],
+      seasonEpisodes: { 1: [{ ...listed, title: "第1期" }, placeholder] },
+    });
+    expect(check(three, trailing)).toBe(UNVERIFIED);
+  });
+
+  test("the finale the review verified still holds for a stub whose entries match 第1期", () => {
+    const installments = titled(yinlang.map((ep, i) => `第${i + 1}期：${ep.title}`));
+    expect(check(installments, named("第1期", { finaleReviewedSeasons: [1] }))).toBeNull();
+  });
+
+  test("a real single special holds: alone, in halves or parts, beside extras", () => {
+    for (const titles of [
+      ["第1期：开场"],
+      ["第1期上：开场", "第1期下：散场"],
+      ["第1期(一)：开场", "第1期(二)：中场", "第1期(三)：散场"],
+      ["第1期：开场", "加更：后台", "花絮：彩排", "预告：开场"],
+    ])
+      expect(check(titled(titles), named("第1期"))).toBeNull();
+    expect(check(titled([story]), named(story))).toBeNull();
+    expect(check(titled([`上：${story}`, `下：${story}`]), named(story))).toBeNull();
+    expect(check(titled([`第1期上：${story}`, `下：${story}`]), named(story))).toBeNull();
+  });
+
+  test("a mapping onto that one episode alone claims no more than it", () => {
+    const installments = titled(["第1期：开场", "第2期：再会", "第3期：告别"]);
+    const first = [{ ...wholeSeason, episodeEnd: 1 }];
+    expect(check(installments, named("第1期"), first)).toBeNull();
+  });
+});
