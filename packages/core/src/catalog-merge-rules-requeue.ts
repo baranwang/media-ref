@@ -54,11 +54,33 @@ import { sql } from "kysely";
  *   whose own entry is confirmed on a later TMDB season, or one episode over the season its title's
  *   number names, moves there first, so the series' other seasons merge (`ownEntryOnHeldSeries`,
  *   `targetEntryOnTmdb`, #543).
+ * - 9: a later part of the season its title names (「第三季 Part 2」) goes in that season's free
+ *   episodes, at the one its premiere aired as or right after all the earlier parts, and nowhere
+ *   else (`placeNamedSeasonPart`, #548); a season its title names, of its year at exactly its count,
+ *   over a premiere on another season of that year with another count, not
+ *   `premiere_title_season_conflict` (`exactNamedSeason`, #551), or at the same count when the
+ *   target's own entry on the premiere's season, next to it, is 「第k季」 of that number
+ *   (`CatalogEntryPremiere.seasonHolder`); a season TMDB lists undated between seasons of the
+ *   entry's year, beside others of its year and count (`namedSeasonUndatedCount`, #551); and a
+ *   show renamed to the start of its old name (「奔跑吧兄弟」 → 「奔跑吧」, `renamedSeasonNumber`, #554).
+ * - 10: a confirmed film entry, or the entry of a series' only season, matched by an ID the target
+ *   holds confirmed, displaces an unconfirmed seed there though no season placement is needed
+ *   (`outweighsSeedUnplaced`, #549); a later season's entry no longer keeps its own `season 1`
+ *   segment on the target, over the real first season (`replacesWholeEntrySegment`, and
+ *   `CATALOG_SEASON_RULES_VERSION` 6 for the ones already written, #550). An entry that premiered
+ *   with S1 E1 of its series' only season and is exactly its first air batch is that season's
+ *   E1–E(N) (`isFirstBatchOfOnlySeason`, #549).
+ * - 11: an unreleased entry of unknown count on the last season its title names, which TMDB lists
+ *   but doesn't date yet, on a confirmed parent, is no longer refused as `year_mismatch` at
+ *   submission, merge or conflict retry (`placesOnUndatedNamedSeason`, #576).
  * - 12: on a confirmed parent, an entry titled with the number and subtitle in its TMDB season's
  *   name passes the title check (「晚酌的流派5：秋・冬篇」, #583), as does 「X1 第N季」 on its verified
  *   range after the parent's earlier part (#584); same-title shows are told apart from a season of
  *   two or three episodes by the season the title names (#585); the parent's title and a bare
- *   number place on that undated season at a count no other season has (#586).
+ *   number place on that undated season at a count no other season has (#586), without
+ *   `year_mismatch` when another title or name matches too (#590).
+ * - 13: a season its title names that TMDB lacks, on the season TMDB calls 「Part N」, of its year
+ *   and count (`namedPartSeason`, #596).
  * - 14: a TMDB entry of the parent's show that splits its seasons otherwise, with IMDb/TVDB IDs of
  *   its own, no longer makes the season the title names on the parent ambiguous
  *   (`isSameWorkSplitOtherwise`, #614).
