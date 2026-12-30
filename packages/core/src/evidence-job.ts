@@ -894,6 +894,8 @@ function createUnguardedEvidenceCheck(options: EvidenceCheckJobOptions): JobHand
           : {}),
         year: catalogEvidence.year,
         seasons: catalogEvidence.seasons,
+        // The derivative-work check reads a mapped season's own name (#621).
+        ...(catalogEvidence.seasonNames ? { seasonNames: catalogEvidence.seasonNames } : {}),
         externalIds: catalogEvidence.externalIds,
         // The film's runtime decides the genre and series channel exceptions: the review agent
         // reruns Step 1 on this record (#304).

@@ -177,6 +177,16 @@ function httpStub(request: ExternalHttpRequest): ExternalHttpResponse {
       })),
     });
   }
+  // The show's own season names, read before a title marker takes a page down (#621).
+  if (request.namespace === "tmdb" && /\/tv\/236534\?/.test(url)) {
+    return jsonResponse(url, {
+      id: 236534,
+      name: "牧神记",
+      first_air_date: "2024-10-27",
+      seasons: [{ season_number: 1, name: "第 1 季", episode_count: 115, air_date: "2024-10-27" }],
+      external_ids: {},
+    });
+  }
   throw new Error(`Unexpected request: ${request.namespace} ${url}`);
 }
 

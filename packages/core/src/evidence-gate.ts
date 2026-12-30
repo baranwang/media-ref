@@ -621,6 +621,11 @@ export interface CatalogEvidence {
   year: number | null;
   seasons: readonly SeasonSnapshot[];
   /**
+   * The seasons' own names by number, as TMDB lists them (第 10 季, 带你看中国): a derivative-work marker
+   * in a mapped season's name is no sign of one (`mappedSeasonNames`, #621).
+   */
+  seasonNames?: Readonly<Record<number, string>>;
+  /**
    * Seasons that the media's own baseline (Douban, Bangumi) is proven to number as this TMDB catalog
    * does (`alignedCatalogSeasons`, #573), set by the jobs that read the media: a segment counted in
    * that baseline on one of them may be checked against the catalog's episodes. Without it, segments

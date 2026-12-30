@@ -3,6 +3,7 @@ import {
   catalogRuntimeSeconds,
   derivativeWorkSignal,
   mappedEpisodeCount,
+  mappedSeasonNames,
   mappedPositions,
 } from "../src/derivative-work.ts";
 
@@ -428,4 +429,89 @@ describe("a regular broadcast on an extra cut's catalog entry (#327)", () => {
       }),
     ).toBeNull();
   });
+});
+
+// TMDB tv:88954 names its season 10 「带你看中国」: 40 episodes of 13 minutes (#621).
+describe("新大头儿子和小头爸爸——带你看中国: a marker in the mapped season's own name (#621)", () => {
+  const show = ["新大头儿子和小头爸爸"];
+  const catalog = {
+    namespace: "tmdb",
+    seasonNames: { 0: "特别篇", 1: "第 1 季", 9: "第 9 季", 10: "带你看中国" } as Record<
+      number,
+      string
+    >,
+  };
+  const s10 = [{ season: 10, baseline: "tmdb" }];
+  const page = (title: string, label = (i: number) => `第${i}集`) => ({
+    title,
+    featureEpisodes: episodes(40, label, 780),
+  });
+  const code = (
+    collection: ReturnType<typeof page> & { aliases?: string[] },
+    names = mappedSeasonNames(catalog, s10),
+  ) => derivativeWorkSignal(show, collection, null, null, 40, names)?.code ?? null;
+
+  test.each([
+    ["iqiyi", page("新大头儿子和小头爸爸——带你看中国 第1季", (i) => `大头带你看中国 第${i}集`)],
+    [
+      "bilibili",
+      {
+        ...page(
+          "新大头儿子和小头爸爸 带你看中国 第1季",
+          (i) => `新大头儿子和小头爸爸 带你看中国 第1季 ${i}`,
+        ),
+        aliases: ["新大头儿子和小头爸爸 带你看中国"],
+      },
+    ],
+    [
+      "tencent",
+      page(
+        "《新大头儿子和小头爸爸带你看中国》第一季",
+        (i) => `《新大头儿子和小头爸爸带你看中国》第一季 第${i}话`,
+      ),
+    ],
+    ["youku", page("新大头儿子和小头爸爸——带你看中国")],
+  ])("%s's page of season 10 is no guide", (_, collection) => {
+    expect(code(collection)).toBeNull();
+    expect(code(collection, [])).toBe("derivative_work_title");
+  });
+
+  test.each([
+    ["带你看《新大头儿子和小头爸爸》"],
+    ["带你看《带你看中国》"],
+    ["新大头儿子和小头爸爸 带你看中国 解说"],
+    ["一口气看完 带你看中国"],
+    ["关注我带你看《还魂》第二季"],
+  ])("「%s」 is still a guide on that season", (title) => {
+    expect(code(page(title))).toBe("derivative_work_title");
+  });
+
+  test("a plain title over guides to the season's episodes is still a guide", () => {
+    expect(code(page("带你看中国", (i) => `带你看《带你看中国》 第${i}集`))).toBe(
+      "derivative_work_episodes",
+    );
+  });
+
+  test("the season's name leaves the duration rule alone", () => {
+    const shorts = { title: "带你看中国", featureEpisodes: episodes(40, (i) => `第${i}集`, 180) };
+    expect(
+      derivativeWorkSignal(show, shorts, 780, null, 40, mappedSeasonNames(catalog, s10)),
+    ).toMatchObject({ code: "episode_duration_too_short" });
+  });
+
+  test("only the seasons the segments map count, in the catalog's own numbering", () => {
+    expect(mappedSeasonNames(catalog, s10)).toEqual(["带你看中国"]);
+    expect(mappedSeasonNames(catalog, [{ season: 9, baseline: "tmdb" }])).toEqual([]);
+    expect(mappedSeasonNames(catalog, [...s10, { season: 9, baseline: "tmdb" }])).toEqual([]);
+    expect(mappedSeasonNames(catalog, [{ season: 10, baseline: "douban" }])).toEqual([]);
+    expect(mappedSeasonNames({ namespace: "tmdb" }, s10)).toEqual([]);
+    expect(mappedSeasonNames(catalog, [])).toEqual([]);
+  });
+
+  test.each(["第 10 季", "Season 10", "解说", "带你看", "第 10 季 解说", "Season 10 Reaction"])(
+    "a season named 「%s」 exempts nothing",
+    (name) => {
+      expect(mappedSeasonNames({ namespace: "tmdb", seasonNames: { 10: name } }, s10)).toEqual([]);
+    },
+  );
 });

@@ -5406,6 +5406,169 @@ function bandStub(installments: number) {
   };
 }
 
+// 新大头儿子和小头爸爸 (tmdb:tv:88954): TMDB names season 10 「带你看中国」. Bilibili ss124948 is that
+// season, 40 entries of 781 seconds; ss124949 stands for a guide to it. Here TMDB lists all 40
+// episodes; on 2026-12-30 it listed one, which leaves season_finale_unverified to block (#621).
+const BIG_HEAD_KEY = "tmdb:tv:88954";
+function bigHeadStub(seasonName: string) {
+  return (request: ExternalHttpRequest): ExternalHttpResponse => {
+    const { url } = request;
+    if (request.namespace === "tmdb" && url.includes("/tv/88954/season/10")) {
+      return jsonResponse(url, {
+        episodes: Array.from({ length: 40 }, (_, i) => ({
+          episode_number: i + 1,
+          name: `第 ${i + 1} 集`,
+          air_date: "2024-12-20",
+          runtime: 13,
+        })),
+      });
+    }
+    if (request.namespace === "tmdb" && /\/tv\/88954\?/.test(url)) {
+      return jsonResponse(url, {
+        id: 88954,
+        name: "新大头儿子和小头爸爸",
+        original_name: "新大头儿子和小头爸爸",
+        first_air_date: "2013-08-23",
+        seasons: [
+          { season_number: 1, name: "第 1 季", episode_count: 52, air_date: "2013-08-23" },
+          {
+            season_number: 10,
+            name: seasonName,
+            episode_count: 40,
+            air_date: "2024-12-20",
+          },
+        ],
+        external_ids: {},
+      });
+    }
+    const id = Number(url.match(/season_id=(\d+)/)?.[1] ?? 0);
+    if (request.namespace === "bilibili" && (id === 124948 || id === 124949)) {
+      const title =
+        id === 124948 ? "新大头儿子和小头爸爸 带你看中国 第1季" : "带你看《新大头儿子和小头爸爸》";
+      return jsonResponse(url, {
+        code: 0,
+        message: "success",
+        result: {
+          season_id: id,
+          title,
+          type: 4,
+          ...premieredOn("2024-12-20 10:00:00"),
+          episodes: Array.from({ length: 40 }, (_, i) => ({
+            id: id * 100 + i,
+            title: String(i + 1),
+            long_title: `${title} ${String(i + 1).padStart(2, "0")}`,
+            badge: "",
+            badge_type: 0,
+            section_type: 0,
+            duration: 781_000,
+          })),
+        },
+      });
+    }
+    return httpStub(request);
+  };
+}
+
+describe("review agent: 新大头儿子和小头爸爸——带你看中国, a season named with a marker (#621)", () => {
+  const handles: TestDbHandle[] = [];
+
+  afterEach(async () => {
+    while (handles.length > 0) {
+      await handles.pop()!.cleanup();
+    }
+  });
+
+  const run = async (nativeId: string, seasonName: string) => {
+    const approves: ScriptedModel = (request) => {
+      const turn = turnOf(request);
+      return turn === 0
+        ? reply(turn, [
+            ["get_collection", { namespace: "bilibili", id: nativeId }],
+            ["get_catalog_season", { season: 10 }],
+          ])
+        : reply(turn, [
+            [
+              "approve",
+              {
+                reasons: conflictCodes(request).map((code) => ({
+                  code,
+                  reason: "TMDB 第 10 季名为「带你看中国」，合集 40 集正片与该季一致",
+                })),
+              },
+            ],
+          ]);
+    };
+    const ctx = await setup(
+      approves,
+      {},
+      createDefaultAdapterRegistry(),
+      {},
+      bigHeadStub(seasonName),
+    );
+    handles.push(ctx.testDb);
+    const id = await ctx.submit(nativeId, {
+      targetExternalKey: BIG_HEAD_KEY,
+      segments: [
+        { season: 10, episodeStart: 1, episodeEnd: 40, targetEpisodeStart: 1, baseline: "tmdb" },
+      ],
+    });
+    await ctx.drain();
+    return { ctx, cr: await ctx.changeRequest(id) };
+  };
+
+  test.each([{ recorded: true }, { recorded: false }])(
+    "its page is approved, and the rules re-check keeps it (season names recorded: $recorded)",
+    async ({ recorded }) => {
+      const { ctx, cr } = await run("ss124948", "带你看中国");
+      expect((cr.evidence as Record<string, any>).reviewAgent).toMatchObject({ fallback: null });
+      expect(cr.status).toBe("approved");
+      expect((cr.evidence as Record<string, any>).catalog.seasonNames).toMatchObject({
+        10: "带你看中国",
+      });
+
+      const db = ctx.testDb.writeDb;
+      if (!recorded) {
+        // An approval stored before the evidence kept season names: the re-check fetches them.
+        const { seasonNames: _names, ...catalog } = (cr.evidence as Record<string, any>).catalog;
+        await db
+          .updateTable("change_requests")
+          .set({ evidence: JSON.stringify({ ...(cr.evidence as object), catalog }) })
+          .where("id", "=", cr.id)
+          .execute();
+      }
+      const association = await db
+        .selectFrom("associations")
+        .select("id")
+        .where("native_id", "=", "ss124948")
+        .executeTakeFirstOrThrow();
+      const { job } = await enqueueJob(db, {
+        jobType: "review_rules_recheck",
+        payload: { associationId: association.id },
+        dedupeKey: `test:${association.id}`,
+        runAfter: T0,
+      });
+      await ctx.drain();
+      expect((await getJobById(db, job.id))!.result).toMatchObject({ outcome: "still_valid" });
+    },
+  );
+
+  test.each([
+    { name: "a guide to the show", nativeId: "ss124949", seasonName: "带你看中国" },
+    { name: "a season named by its number", nativeId: "ss124948", seasonName: "第 10 季" },
+  ])("$name is still refused by code", async ({ nativeId, seasonName }) => {
+    const { cr } = await run(nativeId, seasonName);
+    expect(cr).toMatchObject({
+      status: "rejected",
+      evidence: {
+        reviewAgent: {
+          concluded: "approve",
+          fallback: expect.stringContaining("derivative_work_title"),
+        },
+      },
+    });
+  });
+});
+
 describe("review agent: a whole season on a catalog that lists no episodes (#259)", () => {
   const handles: TestDbHandle[] = [];
 

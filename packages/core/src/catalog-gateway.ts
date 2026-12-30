@@ -463,6 +463,7 @@ export function buildCatalogTargetSnapshotFromTmdb(
       originalTitle: result.snapshot.originalTitle,
       year: result.snapshot.year,
       seasons: result.snapshot.seasons,
+      ...(result.seasonNames ? { seasonNames: result.seasonNames } : {}),
       ...(typeof result.runtimeMinutes === "number" && result.runtimeMinutes > 0
         ? { runtimeMinutes: result.runtimeMinutes }
         : {}),
