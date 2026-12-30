@@ -1,0 +1,24 @@
+services:
+  agent:
+    networks: [default, database, gateway]
+
+  agent-relay:
+    image: caddy:2
+    restart: unless-stopped
+    # Bridge port forwarding can replace the peer IP with the Docker gateway.
+    network_mode: host
+    extra_hosts:
+      egress-proxy: ${HK_GATEWAY_IP:?Set the private IP of the Hong Kong gateway}
+    environment:
+      HK_TAILSCALE_IP: ${HK_TAILSCALE_IP:?Set the Hong Kong host Tailscale IP}
+      AGENT_PEERS: ${AGENT_PEERS:?Set the remote agents' Tailscale IPs}
+    volumes:
+      - ./agent.Caddyfile:/etc/caddy/Caddyfile:ro
+
+networks:
+  database:
+    external: true
+    name: ${DATABASE_NETWORK:?Set DATABASE_NETWORK in .env}
+  gateway:
+    external: true
+    name: ${MAGPIE_NETWORK:?Set MAGPIE_NETWORK in .env}

@@ -36,7 +36,7 @@ import {
   rethrowDomainError,
   scheduleBackgroundTask,
 } from "./context.ts";
-import { retryOnceOnHyperdriveSevered } from "./hyperdrive-retry.ts";
+import { retryOnceOnConnectionLost } from "./hyperdrive-retry.ts";
 import { usageClientFromHeaders } from "./usage.ts";
 
 const MAX_SEASON_NUMBER = 2_147_483_647;
@@ -84,7 +84,7 @@ function resolveNamespaceGroupParam(group: proto.NamespaceGroup): NamespaceGroup
 export const mediaServiceImpl: ServiceImpl<typeof proto.MediaService> = {
   async getMedia(req, ctx) {
     // Both reads are SELECT-only: retry once if Hyperdrive loses the origin connection (#503).
-    const apiKey = await retryOnceOnHyperdriveSevered(() => authorizePublicRead(ctx));
+    const apiKey = await retryOnceOnConnectionLost(() => authorizePublicRead(ctx));
 
     const runtime = getRuntime(ctx);
     const season = validateSeasonParam(req.season);
@@ -99,7 +99,7 @@ export const mediaServiceImpl: ServiceImpl<typeof proto.MediaService> = {
     }
     const rawKey = decoded.key;
 
-    const result = await retryOnceOnHyperdriveSevered(() =>
+    const result = await retryOnceOnConnectionLost(() =>
       queryMediaByKey(runtime.dbRead, rawKey, {
         includeUnconfirmed: req.includeUnconfirmed,
       }),

@@ -105,8 +105,13 @@ function httpStub(
       startYear: 1999,
     });
   }
-  if (url.hostname === "api.douban.com" && url.pathname === "/v2/movie/imdb/tt0137523") {
-    return json(request.url, { id: "https://api.douban.com/movie/1292000" });
+  if (url.pathname === "/api/v2/search/subjects" && url.searchParams.get("q") === "tt0137523") {
+    return json(request.url, {
+      subjects: { items: [{ target_type: "movie", target_id: "1292000" }] },
+    });
+  }
+  if (url.pathname.endsWith("/subject/1292000/desc")) {
+    return json(request.url, { html: "<td>IMDb</td><td>tt0137523</td>" });
   }
   if (url.hostname === "frodo.douban.com" && url.pathname.endsWith("/subject/1292000")) {
     return json(request.url, {
@@ -1231,13 +1236,18 @@ describe("catalog-group exploration", () => {
         if (url.pathname.endsWith("/tv/1399/season/2/episode/1/external_ids")) {
           return json(request.url, { imdb_id: "tt1971833" });
         }
-        const imdb = url.pathname.match(/^\/v2\/movie\/imdb\/(tt\d+)$/)?.[1];
-        if (url.hostname === "api.douban.com" && imdb) {
+        const imdb = url.searchParams.get("q");
+        if (url.pathname === "/api/v2/search/subjects" && imdb) {
           const subject = subjects[imdb];
-          return json(
-            request.url,
-            subject ? { id: `https://api.douban.com/movie/${subject.id}` } : { code: 5000 },
+          return json(request.url, {
+            subjects: { items: subject ? [{ target_type: "tv", target_id: subject.id }] : [] },
+          });
+        }
+        if (url.pathname.endsWith("/desc")) {
+          const key = Object.keys(subjects).find((k) =>
+            url.pathname.endsWith(`/subject/${subjects[k]?.id}/desc`),
           );
+          return json(request.url, { html: `<td>IMDb</td><td>${key}</td>` });
         }
         const subjectId = url.pathname.match(/\/subject\/(\d+)$/)?.[1];
         const subject = Object.values(subjects).find((s) => s.id === subjectId);
@@ -1266,8 +1276,8 @@ describe("catalog-group exploration", () => {
     // The series ID (season 1's subject) is not asked once the season's own subject is found.
     expect(
       outbound.httpRequests
-        .filter((r) => r.url.includes("/v2/movie/imdb/"))
-        .map((r) => r.url.split("/").at(-1)),
+        .filter((r) => r.url.includes("/api/v2/search/subjects"))
+        .map((r) => new URL(r.url).searchParams.get("q")),
     ).toEqual(["tt1971833"]);
   });
 
@@ -2141,6 +2151,9 @@ describe("catalog-group exploration", () => {
 
     expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
     expect(systemPrompt).toContain("integer multiple");
+    expect(systemPrompt).toMatch(
+      /lookups that do not depend on each other's results in the same turn/,
+    );
     expect(toolReplies[0]).toMatchObject({ ok: false, error: "SEASON_NOT_PLACEABLE" });
     expect(await externalIds(testDb, mediaId)).toEqual([
       { namespace: "tmdb", native_id: "tv:311842", source: "agent" },
@@ -2385,6 +2398,8 @@ describe("catalog-group exploration", () => {
   // day; 「创造营2020」 (34456006, 10 期, from 2020-05-02) is tv:102964's S3 「创造营2020」, 19 parts
   // 「第1期（上）」… from that day. Neither count, year nor title places them by the older rules.
   interface PremiereGateCase {
+    /** The parent's own Douban entry on a season, for `parent` (#551). */
+    holds?: { doubanId: string; title: string; season: number; episodes: number; pubdate: string };
     doubanId: string;
     title: string;
     year: number;
@@ -2492,6 +2507,19 @@ describe("catalog-group exploration", () => {
             pubdate: c.pubdate,
             actors: c.cast.map((name) => ({ name })),
           });
+        if (
+          c.holds &&
+          url.hostname === "frodo.douban.com" &&
+          url.pathname.endsWith(`/subject/${c.holds.doubanId}`)
+        )
+          return json(request.url, {
+            title: c.holds.title,
+            year: String(c.year),
+            is_tv: true,
+            subtype: "tv",
+            episodes_count: c.holds.episodes,
+            pubdate: [c.holds.pubdate],
+          });
         if (request.namespace !== "tmdb") return null;
         if (url.pathname.endsWith("/search/tv")) return json(request.url, { results: [] });
         const episodeIds = new RegExp(`/tv/${c.tvId}/season/\\d+/episode/\\d+/external_ids$`);
@@ -2580,6 +2608,29 @@ describe("catalog-group exploration", () => {
         baseline: "douban",
       })
       .execute();
+    if (c.holds) {
+      const held = await ctx.testDb.writeDb
+        .insertInto("associations")
+        .values({
+          media_id: parent.id,
+          namespace: "douban",
+          native_id: c.holds.doubanId,
+          status: "confirmed",
+        })
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      await ctx.testDb.writeDb
+        .insertInto("segments")
+        .values({
+          association_id: held.id,
+          season: c.holds.season,
+          episode_start: 1,
+          episode_end: c.holds.episodes,
+          target_episode_start: 1,
+          baseline: "tmdb",
+        })
+        .execute();
+    }
     return { ...ctx, toolReplies, parentId: parent.id, prompt: () => systemPrompt };
   }
 
@@ -3269,6 +3320,107 @@ describe("catalog-group exploration", () => {
       error: "SEASON_NOT_PLACEABLE",
       reason: "premiere_title_season_conflict",
     });
+  });
+
+  // #551: 「护镖人 第七季」 (38931506, 84 集) is tv:327703's S7 (84), all seasons of 2026; Douban
+  // dates it 2026-09-15, S8's (72) first day. Its count, not that date, is evidence of the series.
+  const ESCORT_S7: PremiereGateCase = {
+    doubanId: "38931506",
+    title: "护镖人之无敌镖人，开局护送灭世帝女第七季",
+    year: 2026,
+    episodes: 84,
+    pubdate: ["2026-09-15(中国大陆)"],
+    cast: ["某演员"],
+    tvId: 327703,
+    seriesName: "护镖人",
+    seriesOriginalName: "护镖人之无敌镖人，开局护送灭世帝女！",
+    seasons: (
+      [
+        [1, 94, "2026-05-24"],
+        [7, 84, "2026-08-25"],
+        [8, 72, "2026-09-15"],
+      ] as const
+    ).map(([season, count, date]) => ({
+      season,
+      name: `第 ${season} 季`,
+      episodes: Array.from({ length: count }, (_, i): [string, string] => [`第 ${i + 1} 集`, date]),
+    })),
+    submitSeason: 7,
+  };
+  test("the season its title names at its exact count wins over the premiere's (#551)", async () => {
+    const { testDb, mediaId, runJobs, toolReplies, parentId } = await setupPremiereGate(ESCORT_S7, {
+      parent: true,
+    });
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies).toEqual([]);
+    const row = await testDb.readDb
+      .selectFrom("media")
+      .select("merged_into_media_id")
+      .where("id", "=", mediaId)
+      .executeTakeFirstOrThrow();
+    expect(row.merged_into_media_id).toBe(parentId);
+    const segments = await testDb.readDb
+      .selectFrom("segments")
+      .innerJoin("associations", "associations.id", "segments.association_id")
+      .select(["segments.season", "segments.episode_start", "segments.baseline"])
+      .where("associations.native_id", "=", ESCORT_S7.doubanId)
+      .execute();
+    expect(segments).toEqual([{ season: 7, episode_start: 1, baseline: "tmdb" }]);
+
+    // Submitted as the premiere's own season, it is no placement.
+    const other = await setupPremiereGate({ ...ESCORT_S7, submitSeason: 8 }, { parent: true });
+    expect(await other.runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(other.toolReplies[0]).toMatchObject({ ok: false, error: "SEASON_NOT_PLACEABLE" });
+  });
+
+  // #551: 「持械入宋：第四季」 (38903414) is dated 2026-09-10, tv:336651's S3's first day, both
+  // seasons of 100 episodes. The parent's entry there is 「第三季」, so its title says S4.
+  const ARMED_S4: PremiereGateCase = {
+    doubanId: "38903414",
+    title: "持械入宋：第四季",
+    year: 2026,
+    episodes: 100,
+    pubdate: ["2026-09-10(中国大陆)"],
+    cast: ["某演员"],
+    tvId: 336651,
+    seriesName: "持械入宋",
+    seasons: (
+      [
+        [2, "2026-08-22"],
+        [3, "2026-09-10"],
+        [4, "2026-09-16"],
+      ] as const
+    ).map(([season, date]) => ({
+      season,
+      name: `第 ${season} 季`,
+      episodes: Array.from({ length: 100 }, (_, i): [string, string] => [`第 ${i + 1} 集`, date]),
+    })),
+    submitSeason: 4,
+  };
+  test("the season named at one count wins only beside the entry the date is of (#551)", async () => {
+    const holds = {
+      doubanId: "38650437",
+      title: "持械入宋：第三季",
+      season: 3,
+      episodes: 100,
+      pubdate: "2026-09-01(中国大陆)",
+    };
+    const { testDb, mediaId, runJobs, toolReplies, parentId } = await setupPremiereGate(
+      { ...ARMED_S4, holds },
+      { parent: true },
+    );
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies).toEqual([]);
+    const row = await testDb.readDb
+      .selectFrom("media")
+      .select("merged_into_media_id")
+      .where("id", "=", mediaId)
+      .executeTakeFirstOrThrow();
+    expect(row.merged_into_media_id).toBe(parentId);
+
+    const alone = await setupPremiereGate(ARMED_S4, { parent: true });
+    expect(await alone.runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(alone.toolReplies[0]).toMatchObject({ ok: false, error: "SEASON_NOT_PLACEABLE" });
   });
 
   // #435: TMDB names two same-year, same-count seasons 「第 5 季 夏篇」 and 「第 5 季 秋冬篇」
@@ -4233,6 +4385,8 @@ describe("catalog-group exploration", () => {
     parent?: boolean;
     /** The parent's title, when it isn't TMDB's name (「海豹六队 第一季」). */
     parentTitle?: string;
+    /** A film the agent inspects before it submits. */
+    inspectedMovie?: { id: number; title: string; originalTitle: string };
   }) {
     const toolReplies: unknown[] = [];
     const tmdbSeries = (s: NonNullable<typeof options.others>[number]) => ({
@@ -4299,11 +4453,30 @@ describe("catalog-group exploration", () => {
               })
             : json(request.url, { status_message: "not found" }, 404);
         }
+        const movie = options.inspectedMovie;
+        if (movie && url.pathname.endsWith(`/movie/${movie.id}`)) {
+          return json(request.url, {
+            id: movie.id,
+            title: movie.title,
+            original_title: movie.originalTitle,
+            release_date: "2020-04-01",
+            external_ids: {},
+          });
+        }
         const hit = hits.find((h) => url.pathname.endsWith(`/tv/${h.id}`));
         return hit ? json(request.url, hit) : null;
       },
       invokeModel(request) {
         const last = request.messages.at(-1);
+        const movie = options.inspectedMovie;
+        const replies = request.messages.filter((m) => m.role === "tool").length;
+        if (movie && replies === 0) {
+          return callTool("get_catalog_entry", { source: "tmdb", id: `movie:${movie.id}` });
+        }
+        if (movie && replies === 1) {
+          expect(String(last!.content)).toContain(movie.originalTitle);
+          return callTool("submit_tmdb_id", options.submit);
+        }
         if (last?.role === "tool") {
           toolReplies.push(JSON.parse(last.content));
           return callTool("mark_not_found", { reason: "rejected" });
@@ -4926,6 +5099,315 @@ describe("catalog-group exploration", () => {
     });
     expect(await externalIds(testDb, mediaId)).toEqual([]);
     expect(await mergedInto()).toBeNull();
+  });
+
+  // #576: Douban lists a renewed season with the year it expects and 0 集, while TMDB lists that
+  // season without a date: 8 placeholder episodes for 沙丘：预言, none for 证言.
+  const DUNE = {
+    id: 90_228,
+    name: "沙丘：预言",
+    originalName: "Dune: Prophecy",
+    aliases: ["Dune: The Sisterhood"],
+    externalIds: { imdb_id: "tt10466872", tvdb_id: 367_118 },
+    seasons: [
+      [1, 6, 2024],
+      [2, 8, null],
+    ] satisfies SeriesSeason[],
+  };
+  const dune2 = {
+    title: "沙丘：预言 第二季",
+    originalTitle: "Dune: Prophecy Season 2",
+    douban: "37125096",
+    entry: { year: 2027, episodes: 0 },
+    series: DUNE,
+    submit: { nativeId: "tv:90228", season: 2 },
+    parent: true,
+  };
+  const testaments2 = {
+    title: "证言 第二季",
+    originalTitle: "The Testaments Season 2",
+    douban: "38422738",
+    entry: { year: 2028, episodes: 0 },
+    series: {
+      id: 287_527,
+      name: "证言",
+      originalName: "The Testaments",
+      externalIds: { imdb_id: "tt10970762", tvdb_id: 460_241 },
+      seasons: [
+        [1, 10, 2026],
+        [2, 0, null],
+      ] satisfies SeriesSeason[],
+    },
+    submit: { nativeId: "tv:287527", season: 2 },
+    parent: true,
+  };
+  type NumberedSeason = Parameters<typeof setupNumberedSeason>[0];
+
+  /** The parent as production holds it: its own Douban entry on S1, its IDs, and the orphan's 1–. */
+  async function setupUndatedSeason(
+    sample: NumberedSeason,
+    parentEntry: { douban: string; episodes: number; baseline: "tmdb" | "douban" },
+  ) {
+    const ctx = await setupNumberedSeason(sample);
+    const db = ctx.testDb.writeDb;
+    const parentId = ctx.parentId!;
+    await db
+      .updateTable("media")
+      .set({ baseline: parentEntry.baseline })
+      .where("id", "=", parentId)
+      .execute();
+    const ids = sample.series.externalIds ?? {};
+    await db
+      .insertInto("associations")
+      .values(
+        (
+          [
+            ["imdb", ids.imdb_id],
+            ["tvdb", ids.tvdb_id],
+          ] as const
+        ).flatMap(([namespace, id]) =>
+          id === undefined
+            ? []
+            : [
+                {
+                  media_id: parentId,
+                  namespace,
+                  native_id: String(id),
+                  status: "confirmed" as const,
+                  is_external_id: true,
+                  source: "sync" as const,
+                },
+              ],
+        ),
+      )
+      .execute();
+    const own = await db
+      .insertInto("associations")
+      .values({
+        media_id: parentId,
+        namespace: "douban",
+        native_id: parentEntry.douban,
+        status: "confirmed",
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    const orphan = await db
+      .selectFrom("associations")
+      .select("id")
+      .where("media_id", "=", ctx.mediaId)
+      .where("namespace", "=", "douban")
+      .executeTakeFirstOrThrow();
+    const segment = { season: 1, episode_start: 1, target_episode_start: 1 };
+    await db
+      .insertInto("segments")
+      .values([
+        {
+          ...segment,
+          association_id: own.id,
+          episode_end: parentEntry.episodes,
+          baseline: parentEntry.baseline,
+        },
+        { ...segment, association_id: orphan.id, episode_end: null, baseline: "douban" },
+      ])
+      .execute();
+    const doubanSegments = () =>
+      ctx.testDb.readDb
+        .selectFrom("segments")
+        .innerJoin("associations", "associations.id", "segments.association_id")
+        .select(["native_id", "season", "episode_start", "episode_end", "segments.needs_review"])
+        .where("media_id", "=", parentId)
+        .where("namespace", "=", "douban")
+        .orderBy("season")
+        .execute();
+    return { ...ctx, parentId, doubanSegments };
+  }
+
+  const undatedSamples: Array<
+    [string, NumberedSeason, { douban: string; episodes: number; baseline: "tmdb" | "douban" }]
+  > = [
+    ["沙丘：预言 第二季", dune2, { douban: "34428979", episodes: 6, baseline: "tmdb" }],
+    ["证言 第二季", testaments2, { douban: "34815019", episodes: 10, baseline: "douban" }],
+  ];
+
+  test.each(undatedSamples)(
+    "an unreleased season joins its parent on the season TMDB doesn't date yet (#576): %s",
+    async (_, sample, parentEntry) => {
+      const { testDb, mediaId, parentId, outbound, toolReplies, mergedInto, runJobs, ...ctx } =
+        await setupUndatedSeason(sample, parentEntry);
+
+      expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+      expect(toolReplies).toEqual([]);
+      expect(await mergedInto()).toBe(parentId);
+      expect(await externalIds(testDb, mediaId)).toEqual([]);
+      expect(await ctx.doubanSegments()).toEqual([
+        {
+          native_id: parentEntry.douban,
+          season: 1,
+          episode_start: 1,
+          episode_end: parentEntry.episodes,
+          needs_review: false,
+        },
+        expect.objectContaining({ native_id: sample.douban, season: 2, episode_start: 1 }),
+      ]);
+      const prompt = String(outbound.modelRequests[0]?.messages[0]?.content);
+      expect(prompt).toContain("do not call `mark_not_found` because TMDB can't confirm the year");
+    },
+  );
+
+  test("an unreleased season whose merge was blocked merges on the convergence retry (#576)", async () => {
+    const { testDb, mediaId, parentId, outbound, mergedInto, runJobs } = await setupUndatedSeason(
+      // Matched by its TMDB ID: the retry then needs no `/find`.
+      { ...testaments2, series: { ...testaments2.series, externalIds: { tvdb_id: 460_241 } } },
+      undatedSamples[1]![2],
+    );
+    const lock = (locked: boolean) =>
+      testDb.writeDb
+        .updateTable("associations")
+        .set({ locked })
+        .where("media_id", "=", parentId)
+        .where("namespace", "=", "douban")
+        .execute();
+    await lock(true);
+    await runJobs();
+    expect(await mergedInto()).toBeNull();
+    await lock(false);
+
+    const converged = await convergeDuplicateMedia(testDb.writeDb, {
+      outbound,
+      now: new Date(T0.getTime() + 7 * 86_400_000),
+    });
+    expect(converged.mergedPairs).toEqual([
+      expect.objectContaining({ sourceMediaId: mediaId, targetMediaId: parentId }),
+    ]);
+  });
+
+  const withSeasons = (seasons: SeriesSeason[]) => ({ ...dune2, series: { ...DUNE, seasons } });
+  // Illustrative variations of 沙丘：预言 第二季 (2027, 0 集).
+  test.each<[string, NumberedSeason, string]>([
+    ["no media holds the series", { ...dune2, parent: false }, "SEASON_NOT_PLACEABLE"],
+    [
+      "TMDB dates that season in another year",
+      withSeasons([
+        [1, 6, 2024],
+        [2, 8, 2029],
+      ]),
+      "SEASON_NOT_PLACEABLE",
+    ],
+    [
+      "an earlier season aired after the entry's year",
+      withSeasons([
+        [1, 6, 2029],
+        [2, 8, null],
+      ]),
+      "SEASON_NOT_PLACEABLE",
+    ],
+    [
+      "it is not the series' last season",
+      withSeasons([
+        [1, 6, 2024],
+        [2, 8, null],
+        [3, 8, null],
+      ]),
+      "SEASON_NOT_PLACEABLE",
+    ],
+    [
+      "the entry's year is over",
+      {
+        ...dune2,
+        entry: { year: 2025, episodes: 0 },
+        series: {
+          ...DUNE,
+          seasons: [
+            [1, 6, 2022],
+            [2, 8, null],
+          ],
+        },
+      },
+      "year_mismatch",
+    ],
+    [
+      "the title ends in a bare number",
+      { ...dune2, title: "沙丘：预言2", originalTitle: "Dune: Prophecy" },
+      "year_mismatch",
+    ],
+    [
+      "the title names a part of the season",
+      { ...dune2, title: "沙丘：预言 第二季 Part 2", originalTitle: "Dune: Prophecy" },
+      "year_mismatch",
+    ],
+    [
+      "only one title matches and no cast does",
+      { ...dune2, originalTitle: "Another Prophecy Season 2" },
+      "year_mismatch",
+    ],
+    [
+      "no title matches",
+      { ...dune2, title: "另一部剧 第二季", originalTitle: "Another Show Season 2" },
+      "title_mismatch",
+    ],
+    [
+      "a same-title show years apart doesn't list the season yet",
+      { ...dune2, others: [{ ...DUNE, id: 90_229, externalIds: {}, seasons: [[1, 10, 2019]] }] },
+      "ambiguous_tmdb_find",
+    ],
+    [
+      "a show sharing one title lists that season undated too",
+      {
+        ...dune2,
+        others: [
+          {
+            id: 90_229,
+            name: "沙丘：预言",
+            originalName: "Another Prophecy",
+            seasons: [
+              [1, 10, 2019],
+              [2, 0, null],
+            ],
+          },
+        ],
+      },
+      "ambiguous_tmdb_find",
+    ],
+  ])("an unreleased season is still refused when %s (#576)", async (_, sample, refusal) => {
+    const { testDb, mediaId, toolReplies, mergedInto, runJobs } = await setupNumberedSeason(sample);
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies[0]).toMatchObject(
+      refusal === "SEASON_NOT_PLACEABLE"
+        ? { ok: false, error: refusal }
+        : { ok: false, error: "IDENTITY_CHECK_FAILED", reason: refusal },
+    );
+    expect(await externalIds(testDb, mediaId)).toEqual([]);
+    expect(await mergedInto()).toBeNull();
+  });
+
+  test("a same-title show whose season of that number aired long ago is no rival (#576)", async () => {
+    const { parentId, toolReplies, mergedInto, runJobs } = await setupNumberedSeason({
+      ...dune2,
+      others: [
+        {
+          ...DUNE,
+          id: 90_229,
+          externalIds: {},
+          seasons: [
+            [1, 10, 2000],
+            [2, 10, 2001],
+          ],
+        },
+      ],
+    });
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies).toEqual([]);
+    expect(await mergedInto()).toBe(parentId);
+  });
+
+  test("a same-title film the agent inspected first is no rival (#576)", async () => {
+    const { parentId, toolReplies, mergedInto, runJobs } = await setupNumberedSeason({
+      ...dune2,
+      inspectedMovie: { id: 90_230, title: DUNE.name, originalTitle: DUNE.originalName },
+    });
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies).toEqual([]);
+    expect(await mergedInto()).toBe(parentId);
   });
 
   // #414: 卧底厨神 (Douban 38482054, 언더커버 셰프: 2026, 10 集) is tv:323204, which a same-title media

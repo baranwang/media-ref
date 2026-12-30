@@ -131,6 +131,8 @@ export interface ClaimDueJobsOptions {
   leaseDurationMs: number;
   leaseDurationMsByType?: Readonly<Record<string, number>>;
   jobTypes?: readonly string[];
+  /** A primary consumer has first claim on these jobs until the due time plus this delay. */
+  defer?: { jobTypes: readonly string[]; delayMs: number };
   /** Runs in the claim transaction, after the claimed job rows (e.g. to renew demand leases). */
   onClaimed?: (trx: Transaction<Database>, jobs: readonly BackgroundJob[]) => Promise<void>;
 }
@@ -450,6 +452,11 @@ export async function claimDueJobs(db: Db, options: ClaimDueJobsOptions): Promis
     throw new Error("leaseDurationMs must be a positive number");
   }
 
+  const deferred = options.defer;
+  const available = deferred?.jobTypes.length
+    ? sql<boolean>`(job_type not in (${sql.join(deferred.jobTypes)})
+        or coalesce(lease_expires_at, run_after) <= ${new Date(now.getTime() - deferred.delayMs)})`
+    : undefined;
   const defaultExpiry = new Date(now.getTime() + leaseDurationMs);
   const overrides = Object.entries(options.leaseDurationMsByType ?? {}).map(([type, duration]) => {
     if (!Number.isFinite(duration) || duration <= 0) {
@@ -477,6 +484,7 @@ export async function claimDueJobs(db: Db, options: ClaimDueJobsOptions): Promis
     if (jobTypes && jobTypes.length > 0) {
       expireExhausted = expireExhausted.where("job_type", "in", [...jobTypes]);
     }
+    if (available) expireExhausted = expireExhausted.where(available);
 
     await expireExhausted.execute();
 
@@ -496,6 +504,7 @@ export async function claimDueJobs(db: Db, options: ClaimDueJobsOptions): Promis
     if (jobTypes && jobTypes.length > 0) {
       selectQuery = selectQuery.where("job_type", "in", [...jobTypes]);
     }
+    if (available) selectQuery = selectQuery.where(available);
 
     const dueRows = await selectQuery
       .orderBy("priority", "desc")

@@ -690,4 +690,40 @@ describe("orphan seasons titled or counted unlike their TMDB season", () => {
     expect(result.refusal).toMatchObject(refused("ambiguous_tmdb_find"));
     expect(result.mergedInto).toBeNull();
   });
+
+  test("years after the dated season, the number needs another title or name to match (#590)", async () => {
+    const [series] = SHENMING.series;
+    const seasons = series.seasons.map((s) =>
+      s.season === 1 ? { ...s, from: "2023-08-14", dates: undefined } : s,
+    );
+    const years: Case = { ...SHENMING, series: [{ ...series, seasons }] };
+    const alone = await explore(years);
+    expect(alone.refusal).toMatchObject(refused("year_mismatch"));
+    expect(alone.mergedInto).toBeNull();
+
+    const titled: Case = {
+      ...years,
+      entry: { ...years.entry, originalTitle: "Forsaken by the Gods" },
+      series: [{ ...series, seasons, originalName: "Forsaken by the Gods" }],
+    };
+    const result = await explore(titled);
+    expect(result.refusal).toBeUndefined();
+    expect(result.merged).toBe(true);
+    expect(result.segments).toEqual([
+      { season: 10, episode_start: 1, episode_end: 200, needs_review: false },
+    ]);
+
+    // A same-title series is still a rival, and another count still names no season.
+    const rival = await explore({
+      ...titled,
+      series: [
+        titled.series[0],
+        { id: 999001, name: series.name, seasons: [{ season: 1, count: 80, from: "2024-01-01" }] },
+      ],
+    });
+    expect(rival.refusal).toMatchObject(refused("ambiguous_tmdb_find"));
+    const counted = await explore({ ...titled, entry: { ...titled.entry, episodes: 199 } });
+    expect(counted.refusal).toMatchObject({ ok: false, error: "SEASON_NOT_PLACEABLE" });
+    expect(counted.mergedInto).toBeNull();
+  });
 });
