@@ -409,7 +409,9 @@ interface SeasonPlacementSide {
   /**
    * The source's: whether it was matched to the target by an ID of the TMDB series the target holds
    * confirmed, its TMDB ID included (`matchesHeldSeriesId`). Only then does a season its title names
-   * place where TMDB counts a few episodes more (`namedSeasonNearCount`, #542).
+   * place where TMDB counts a few episodes more (`namedSeasonNearCount`, #542). When a merge sets it
+   * to false, a season TMDB folds two of the show's into doesn't take the first of them either
+   * (`isFirstRunOfRenumberedSeason`, #627).
    */
   matchedSeriesId?: boolean;
 }
@@ -506,6 +508,7 @@ export function titleSeasonSuffix(title: string | null | undefined): TitleSeason
  * title names with one episode more than the entry (#291), or with one episode fewer for a later
  * season's entry placed on its own series (#386, `placeOwnCatalogEntryOnTmdbSeries`), the start of
  * the only season of a show its 「年番1」 title names (#317) or its premiere and count prove (#549),
+ * or of a season TMDB folds two of the show's into (#627),
  * the season its title names in its air
  * year while its episode count is still unknown, on a series other evidence confirms (#394), the
  * season its title names with its episode count while TMDB doesn't date that season yet, on a
@@ -1387,6 +1390,16 @@ function tmdbSeasonsExtend(
   );
 }
 
+/** Whether a target lists regular seasons 1 to `season`, each as TMDB does. */
+function listsTmdbSeasonsThrough(
+  target: SeasonPlacementSide,
+  season: number,
+  tmdb: readonly SeasonSnapshot[],
+): boolean {
+  const through = target.seasons.filter((s) => s.season > 0 && s.season <= season);
+  return new Set(through.map((s) => s.season)).size === season && tmdbSeasonsExtend(through, tmdb);
+}
+
 /** Media built from one Douban/Bangumi entry: its baseline's only regular season is that entry's. */
 function isOneCatalogEntry(side: SeasonPlacementSide): boolean {
   if (side.baseline !== "douban" && side.baseline !== "bangumi") return false;
@@ -1808,7 +1821,9 @@ export type PremierePlacementResult =
  * episode 1, a season TMDB doesn't list, or a count that fits none of the above.
  *
  * A title's 「第四季」 is no other season than TMDB's S3 when TMDB has no season 4 and calls S3
- * 「Part 4」, of the entry's year and count (`namedPartSeason`, #596).
+ * 「Part 4」, of the entry's year and count (`namedPartSeason`, #596). Nor is one Douban numbers
+ * higher because TMDB folds two of its seasons into this one, when the entry is exactly the first
+ * year's run of it (`isFirstRunOfRenumberedSeason`, #627).
  *
  * One conflict goes the title's way (`exactNamedSeason`, #551): several seasons of one year, and
  * the season the title names has exactly the entry's count while the premiere's doesn't, or the
@@ -1838,11 +1853,13 @@ export function placeCatalogEntryByPremiere(
   // its seasons anew from there, as TMDB's season names show (#464): 「中国新说唱 第一季」 is
   // tv:103863's S2 「中国新说唱2018」, after S1 「中国有嘻哈」.
   const partSeason = namedPartSeason(entry, tmdbSeasons, tmdbNames);
+  const firstRun = isFirstRunOfRenumberedSeason(entry, only, tmdbSeasons, premiere);
   const titleSeason = [entry.title, entry.originalTitle].flatMap((t) => {
     const n = titleSeasonNumber(t);
     return n === null ||
       n === premiere.season ||
       partSeason === premiere.season ||
+      firstRun ||
       renamedSeasonNumber(t, premiere.season, tmdbSeasons, tmdbNames) === n
       ? []
       : [n];
@@ -1879,6 +1896,8 @@ export function placeCatalogEntryByPremiere(
   // `leadInCountRule`'s whole-season mapping, never a one-to-one one, lines it up.
   const countRule = premiere.leadInDays === undefined ? premiereCountRule : leadInCountRule;
   const counted =
+    // Before the counts: 13 of 26 episodes would read as the whole season in two parts each.
+    (firstRun ? { rule: "first_annual_part" as const, entryEpisodes: only.episodeCount } : null) ??
     countRule(only.episodeCount, season.episodeCount) ??
     (withoutPlaceholders !== undefined &&
     withoutPlaceholders > 0 &&
@@ -2029,6 +2048,45 @@ function isFirstBatchOfOnlySeason(
     regular[0]!.season === 1 &&
     regular[0]!.episodeCount > entryCount &&
     !namesLaterPart(entry)
+  );
+}
+
+/**
+ * Whether an entry that premiered on the day a season's E1 aired is E1–E(N) of that season though
+ * its title numbers it higher (#627): 「飞出个未来 第七季」 (Futurama Season 7, 2010-06-24, 13 集) is
+ * tv:615's S6 E1–13. Douban counts the show's half-year seasons, TMDB lists two of them as S6 (26
+ * episodes, 13 of 2010 and 13 of 2011). Only when:
+ *
+ * - the pair was not left unmatched by an ID of the series: a merge says so (`matchedSeriesId`
+ *   false); the callers that don't say place on media already holding the series;
+ * - both titles end in one explicit season N, above the premiere's season: folding seasons only
+ *   ever makes Douban's number the higher one;
+ * - the premiere is on episode 1 to the day, no preview, in the entry's year, as the season is;
+ * - TMDB's season N, if it lists one, began in a later year: the title can't mean that one;
+ * - the entry has at least four episodes, exactly those the season aired in its first year, before
+ *   its one long break (`CatalogEntryPremiere.firstYearEpisodes`), and the season goes on after it.
+ *
+ * Whether those episodes are free on the target is for the merge's overlap check.
+ */
+function isFirstRunOfRenumberedSeason(
+  entry: SeasonPlacementSide,
+  only: SeasonSnapshot,
+  tmdbSeasons: readonly SeasonSnapshot[],
+  premiere: CatalogEntryPremiere,
+): boolean {
+  if (entry.matchedSeriesId === false || premiere.leadInDays !== undefined) return false;
+  const named = entryNamedLaterSeason(entry);
+  if (only.airYear == null || named === null || named <= premiere.season) return false;
+  const airYear = only.airYear;
+  const season = tmdbSeasons.find((s) => s.season === premiere.season);
+  const other = tmdbSeasons.find((s) => s.season === named);
+  return (
+    only.episodeCount >= MIN_SPLIT_ENTRY_EPISODES &&
+    premiere.firstYearEpisodes === only.episodeCount &&
+    season?.airYear === airYear &&
+    season.episodeCount > only.episodeCount &&
+    Number(premiere.airDate.slice(0, 4)) === airYear &&
+    (!other || (other.airYear != null && other.airYear > airYear))
   );
 }
 
@@ -2459,6 +2517,13 @@ function placeByCountsWithTmdb(
     if (extended || targetPlacement) return { placement, seasons: tmdbSeasons, targetPlacement };
     const beside = besideTargetOwnSeasons(placement, target, tmdbSeasons);
     if (beside.placement) return beside;
+    // Specials or a later season TMDB has since added to don't make the numbers up to this one
+    // others than TMDB's (#627).
+    if (
+      !isOneCatalogEntry(target) &&
+      listsTmdbSeasonsThrough(target, placement.season, tmdbSeasons)
+    )
+      return { ...none, placement };
   }
   // The TMDB season named as the source is, in its year and count (#347), over any other rule.
   const byName = tmdbNames ? tmdbSeasonNamePlacement(source, tmdbSeasons, tmdbNames, true) : null;

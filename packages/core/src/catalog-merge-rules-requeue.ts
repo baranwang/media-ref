@@ -85,7 +85,9 @@ import { sql } from "kysely";
  *   its own, no longer makes the season the title names on the parent ambiguous
  *   (`isSameWorkSplitOtherwise`, #614).
  * - 15: on a confirmed parent, a search cut short no longer blocks a season TMDB names by the
- *   entry's title and number after a rename (`renamedSeasonOfEntry`, #625).
+ *   entry's title and number after a rename (`renamedSeasonOfEntry`, #625);
+ *   the first of two seasons TMDB folds into one, numbered higher by its title, is that season's
+ *   first year's run, not `premiere_title_season_conflict` (`isFirstRunOfRenumberedSeason`, #627).
  */
 export const CATALOG_MERGE_RULES_VERSION = 15;
 

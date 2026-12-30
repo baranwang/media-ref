@@ -130,3 +130,129 @@ describe("a season of a show TMDB numbers on through a rename (#625)", () => {
     expect(other.merged).toBe(true);
   });
 });
+
+describe("the first of two Douban seasons TMDB folds into one (#627)", () => {
+  const explore = orphanSeasonExploration();
+
+  const weekly = (first: number, last: number, from: string) =>
+    Object.fromEntries(
+      Array.from({ length: last - first + 1 }, (_, i) => [
+        first + i,
+        new Date(Date.parse(from) + i * 7 * 86_400_000).toISOString().slice(0, 10),
+      ]),
+    );
+  /** S6's real dates: two on the first night of each half, a holiday special as E13. */
+  const S6_DATES = {
+    1: "2010-06-24",
+    ...weekly(2, 12, "2010-06-24"),
+    13: "2010-11-21",
+    14: "2011-06-23",
+    ...weekly(15, 26, "2011-06-23"),
+  };
+  const S6: TmdbSeason = { season: 6, count: 26, from: "2010-06-24", dates: S6_DATES };
+  const S7: TmdbSeason = { season: 7, count: 26, from: "2012-06-20" };
+  const futurama = (s6: TmdbSeason = S6, s7: TmdbSeason[] = [S7]): Pick<Case, "series"> => ({
+    series: [
+      {
+        id: 615,
+        name: "飞出个未来",
+        originalName: "Futurama",
+        imdb: "tt0149460",
+        seasons: [
+          { season: 0, name: "特别篇", count: 6, from: "2007-11-27" },
+          { season: 1, count: 9, from: "1999-03-28" },
+          { season: 2, count: 20, from: "1999-11-21" },
+          { season: 3, count: 15, from: "2000-11-05" },
+          { season: 4, count: 12, from: "2001-12-09" },
+          { season: 5, count: 16, from: "2002-11-10" },
+          s6,
+          ...s7,
+          { season: 8, count: 10, from: "2023-07-24" },
+          { season: 9, count: 10, from: "2024-07-29" },
+          { season: 10, count: 10, from: "2025-09-15" },
+          { season: 11, count: 10, from: "2026-08-03" },
+        ],
+      },
+    ],
+  });
+  const FUTURAMA: Case = {
+    entry: {
+      doubanId: "10461286",
+      title: "飞出个未来 第七季",
+      originalTitle: "Futurama Season 7",
+      year: 2010,
+      episodes: 13,
+      pubdate: ["2010-06-24(美国)"],
+    },
+    parent: {
+      baseline: "tmdb",
+      entries: [
+        { doubanId: "1444534", title: "飞出个未来 第一季", count: 9, season: 1, end: 9 },
+        { doubanId: "4238897", title: null, count: null, season: 4, end: 12 },
+      ],
+    },
+    ...futurama(),
+    submit: { season: 6 },
+  };
+
+  test("飞出个未来 第七季 merges into the parent's S6 E1–13", async () => {
+    const result = await explore(FUTURAMA);
+    expect(result.refusal).toBeUndefined();
+    expect(result.merged).toBe(true);
+    expect(result.segments).toEqual([
+      { season: 6, episode_start: 1, episode_end: 13, needs_review: false },
+    ]);
+  });
+
+  test("an entry that isn't exactly the first year's run places nowhere", async () => {
+    const entry = (over: Partial<Case["entry"]>) => ({ entry: { ...FUTURAMA.entry, ...over } });
+    const dates = (over: Record<number, string>) =>
+      futurama({ ...S6, dates: { ...S6_DATES, ...over } });
+    const cases: Array<[string, Partial<Case>]> = [
+      // E1–12 aired weekly, but the season's run of 2010 has the special as well.
+      ["the weekly episodes alone", entry({ episodes: 12 })],
+      ["one episode into the next half", entry({ episodes: 14 })],
+      ["another premiere date", entry({ pubdate: ["2010-01-10(美国)"] })],
+      ["the titles name two seasons", entry({ originalTitle: "Futurama Season 6" })],
+      [
+        "a lower number than the premiere's season",
+        entry({ title: "飞出个未来 第五季", originalTitle: "Futurama Season 5" }),
+      ],
+      [
+        "a part of a season",
+        entry({ title: "飞出个未来 第七季 Part 1", originalTitle: undefined }),
+      ],
+      ["no year break after it", dates(weekly(13, 26, "2010-09-09"))],
+      ["a second break about as long", dates({ ...weekly(20, 26, "2011-12-20") })],
+      ["an undated episode", futurama({ ...S6, from: null, dates: { 1: "2010-06-24" } })],
+      ["TMDB's S7 airs the same year", futurama(S6, [{ ...S7, from: "2010-12-01" }])],
+      ["TMDB doesn't date S7", futurama(S6, [{ ...S7, from: null }])],
+      ["no media holds the series", { parent: null }],
+    ];
+    for (const [name, over] of cases) {
+      const result = await explore({ ...FUTURAMA, ...over });
+      expect(result.merged, name).toBe(false);
+      expect(result.mergedInto, name).toBeNull();
+      expect(
+        result.segments.every((s) => s.season !== 6),
+        name,
+      ).toBe(true);
+    }
+  }, 60_000);
+
+  test("episodes another entry holds, or another series' ID, keep it out", async () => {
+    const held = await explore({
+      ...FUTURAMA,
+      parent: {
+        baseline: "tmdb",
+        entries: [{ doubanId: "3012345", title: null, count: null, season: 6, start: 10, end: 26 }],
+      },
+    });
+    expect(held.merged).toBe(false);
+    const other = await explore({
+      ...FUTURAMA,
+      entry: { ...FUTURAMA.entry, imdb: "tt9999999" },
+    });
+    expect(other.merged).toBe(false);
+  }, 20_000);
+});
