@@ -70,8 +70,11 @@ import { sql } from "kysely";
  *   `CATALOG_SEASON_RULES_VERSION` 6 for the ones already written, #550). An entry that premiered
  *   with S1 E1 of its series' only season and is exactly its first air batch is that season's
  *   E1–E(N) (`isFirstBatchOfOnlySeason`, #549).
+ * - 11: an unreleased entry of unknown count on the last season its title names, which TMDB lists
+ *   but doesn't date yet, on a confirmed parent, is no longer refused as `year_mismatch` at
+ *   submission, merge or conflict retry (`placesOnUndatedNamedSeason`, #576).
  */
-export const CATALOG_MERGE_RULES_VERSION = 10;
+export const CATALOG_MERGE_RULES_VERSION = 11;
 
 /** Demands moved per sweep. The scheduler's daily budget still bounds how many run. */
 export const CATALOG_MERGE_RULES_REQUEUE_BATCH_SIZE = 100;
