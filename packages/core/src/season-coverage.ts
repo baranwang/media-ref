@@ -170,6 +170,12 @@ function leadingPart(label: string, collectionTitle: string): string {
   return match?.[1] ?? match?.[2] ?? match?.[3] ?? "";
 }
 
+/** The number a label opens with, 第N期 / 第N集 …, once the collection's title is off; null for none. */
+function leadingNumber(label: string, collectionTitle: string): number | null {
+  const match = withoutCollectionTitle(label, collectionTitle).match(/^第\s*(\d+)\s*[期集话話回]/u);
+  return match ? Number(match[1]) : null;
+}
+
 /**
  * An episode label's distinctive name, without the collection title, 「第N集」 or a leading part
  * (「第10期 下：」 and a bare 「下：」 alike, #413; `leadingPart` keeps the part apart); null when generic.
@@ -361,6 +367,80 @@ function nearlySameStory(a: string, b: string): boolean {
   if (x.length !== y.length || x.length < 6) return false;
   const differing = x.flatMap((c, i) => (c === y[i] ? [] : [c, y[i]!]));
   return differing.length <= 2 && !differing.some((c) => STORY_DISTINGUISHER.test(c));
+}
+
+/**
+ * A catalog title joining both halves of one installment, the way TMDB names 这！就是灌篮 S4:
+ * 「第10期：上：朱松玮来袭 最后的战役；第10期：下：曹芳的嘴 米兰的拼与追梦的心」 (#592). Both halves
+ * name the same installment, 上 first. Matched after NFKC, which makes ： and ； ASCII.
+ */
+const JOINED_HALVES_PATTERN =
+  /^第\s*(\d+)\s*期\s*:?\s*(上\s*:[^;]+);\s*第\s*\1\s*期\s*:?\s*(下\s*:[^;]+)$/u;
+
+/**
+ * Whether every catalog episode joins both halves of the installment of its own number
+ * (JOINED_HALVES_PATTERN) and the collection lists them all, the finale included, as two entries
+ * (#592): Youku lists 「上：朱松玮来袭 最后的战役」 and 「下：曹芳的嘴 米兰的拼与追梦的心」, among
+ * extras. Each pair must be next to each other, 上 then 下, in the catalog's order, both named as the
+ * catalog names them (punctuation aside, no typo allowed), each half's name one of its own. An entry
+ * whose labels name another part or another installment is not that half, nor is an extra, a clip or
+ * preview, or an entry of unknown length or under STUB_MIN_BROADCAST_SECONDS.
+ */
+function joinedHalvesReachFinale(
+  regular: readonly SeasonEpisode[],
+  entries: readonly FeatureEpisode[],
+  collectionTitle: string,
+): boolean {
+  if (regular.length < 2 || isVarietyExtraCollection(collectionTitle)) return false;
+  const ordered = entries.toSorted((a, b) => a.index - b.index);
+  const isHalf = (
+    entry: FeatureEpisode | undefined,
+    number: number,
+    half: "上" | "下",
+    name: string,
+  ) => {
+    if (!entry || isVarietyExtraEpisode(entry)) return false;
+    const labels = [entry.title, entry.longTitle].filter((label): label is string => !!label);
+    // A clip or preview may carry the half's own name: it is not the broadcast.
+    if (
+      (entry.durationSeconds ?? 0) < STUB_MIN_BROADCAST_SECONDS ||
+      labels.some((label) =>
+        PREVIEW_CLIP_PATTERN.test(withoutCollectionTitle(label, collectionTitle)),
+      )
+    )
+      return false;
+    return (
+      labels.every((label) => {
+        const part = leadingPart(label, collectionTitle);
+        const installment = leadingNumber(label, collectionTitle);
+        return (part === "" || part === half) && (installment ?? number) === number;
+      }) &&
+      labels.some(
+        (label) =>
+          leadingPart(label, collectionTitle) === half && subtitle(label, collectionTitle) === name,
+      )
+    );
+  };
+  const names = new Set<string>();
+  let from = 0;
+  for (const { episode, title } of regular) {
+    const match = title?.normalize("NFKC").trim().match(JOINED_HALVES_PATTERN);
+    if (!match || Number(match[1]) !== episode) return false;
+    const upper = subtitle(match[2]!, collectionTitle);
+    const lower = subtitle(match[3]!, collectionTitle);
+    if (!upper || !lower) return false;
+    names.add(`上${upper}`).add(`下${lower}`);
+    const at = ordered.findIndex(
+      (entry, i) =>
+        i >= from &&
+        ordered[i + 1]?.index === entry.index + 1 &&
+        isHalf(entry, episode, "上", upper) &&
+        isHalf(ordered[i + 1], episode, "下", lower),
+    );
+    if (at < 0) return false;
+    from = at + 2;
+  }
+  return names.size === 2 * regular.length;
 }
 
 const median = (values: readonly number[]) => {
@@ -1663,6 +1743,15 @@ function matchesSeasonEpisodes(
       // before the catalog's latest date (#465 review).
       (dates) => partsSettled(dates, catalog, catalogLatest && dayBefore(catalogLatest)),
     );
+  // Both halves of every installment, which the catalog joins in one title: whole-season claims only,
+  // on a complete catalog of broadcasts whose finale has aired (#592).
+  const joinedHalves =
+    scope.prefixEnd === null &&
+    scope.season !== 0 &&
+    completeCatalog &&
+    regular.length === byEpisode.length &&
+    finaleAired &&
+    joinedHalvesReachFinale(regular, featureEpisodes, info.title);
   return {
     finale,
     matchedEpisode: Math.max(matchedEpisode, matchedTitleEpisode),
@@ -1678,7 +1767,8 @@ function matchesSeasonEpisodes(
       twoStories ||
       manyStories ||
       byCount ||
-      byAirDates,
+      byAirDates ||
+      joinedHalves,
   };
 }
 
@@ -2125,6 +2215,37 @@ const SEASON_PART_TITLE_PATTERN =
   /[上下前后]半|[上中下][季部篇辑]|第\s*[\d一二三四五六七八九十]+\s*(?:部|篇|辑|章)|[（(]\s*[上中下]\s*[)）]|\b(?:part|vol(?:ume)?)\b/iu;
 
 /**
+ * The season of a mapping that is one segment covering a whole regular season non-linearly from
+ * episode 1 at position 1, open-ended, in the catalog's own numbering; null for any other.
+ */
+function wholeSeasonClaim(
+  segments: readonly SegmentInput[],
+  catalog: CatalogEvidence,
+): number | null {
+  const [segment] = segments;
+  return segment &&
+    segments.length === 1 &&
+    segment.season > 0 &&
+    segment.nonLinear &&
+    (segment.episodeStart ?? 1) === 1 &&
+    (segment.targetEpisodeStart ?? 1) === 1 &&
+    segment.episodeEnd == null &&
+    segment.baseline === catalog.namespace
+    ? segment.season
+    : null;
+}
+
+/** The season a title names, a bare trailing number (「音浪合伙人2」) included; null for none. */
+const namedSeason = (title: string) =>
+  titleSeasonNumber(title) ?? titleSeasonSuffix(title)?.season ?? null;
+
+/** Whether a collection's title names an extra cut, a clip or a part of a season. */
+const namesNoWholeSeason = (title: string) =>
+  isVarietyExtraCollection(title) ||
+  TRAILER_OR_CLIP_PATTERN.test(title) ||
+  SEASON_PART_TITLE_PATTERN.test(title);
+
+/**
  * Whether the catalog lists only the first broadcast of a season that long finished, and the
  * collection carries on from it (#555): TMDB holds 音浪合伙人 S1 as 「第一期 2019-9-14」 alone, Youku
  * its 11 weekly broadcasts of 2019-09-14 … 2019-11-30. Such a list neither proves nor denies where
@@ -2150,19 +2271,8 @@ function continuesStubSeason(
   segments: readonly SegmentInput[],
   catalog: CatalogEvidence,
 ): boolean {
-  const [segment] = segments;
-  if (
-    !segment ||
-    segments.length !== 1 ||
-    segment.season <= 0 ||
-    !segment.nonLinear ||
-    (segment.episodeStart ?? 1) !== 1 ||
-    (segment.targetEpisodeStart ?? 1) !== 1 ||
-    segment.episodeEnd != null ||
-    segment.baseline !== catalog.namespace
-  )
-    return false;
-  const { season } = segment;
+  const season = wholeSeasonClaim(segments, catalog);
+  if (season === null) return false;
   const regularSeasons = catalog.seasons.filter((s) => s.season > 0);
   const listed = catalog.seasonEpisodes?.[season] ?? [];
   const [only] = listed;
@@ -2176,12 +2286,10 @@ function continuesStubSeason(
   )
     return false;
   // A bare trailing number (「音浪合伙人2」) may name a season too: here that is enough to refuse.
-  const named = titleSeasonNumber(info.title) ?? titleSeasonSuffix(info.title)?.season ?? null;
+  const named = namedSeason(info.title);
   if (
     (named !== null ? named !== season : regularSeasons.length !== 1) ||
-    isVarietyExtraCollection(info.title) ||
-    TRAILER_OR_CLIP_PATTERN.test(info.title) ||
-    SEASON_PART_TITLE_PATTERN.test(info.title)
+    namesNoWholeSeason(info.title)
   )
     return false;
   const entries = wholeListing(info);
@@ -2220,6 +2328,133 @@ function continuesStubSeason(
     gaps.every((gap) => gap >= 1 && gap <= 2 * usual + 1) &&
     skipped.length <= 1 &&
     days.at(-1)! <= Date.parse(catalog.checkedAt!) / dayMs - FINISHED_SEASON_DAYS
+  );
+}
+
+/** A title giving nothing but the episode's own number: 「第 3 集」, 「Episode 3」. */
+const BARE_EPISODE_TITLE_PATTERN = /^(?:第\s*(\d+)\s*集|episode\s*(\d+))$/iu;
+
+/** The days between two broadcasts of a weekly show: a missing week never fits. */
+const WEEKLY_GAP_DAYS = [6, 8] as const;
+
+/** A season runs at least this many times the broadcasts a truncated catalog lists of it. */
+const TRUNCATED_MIN_BROADCASTS_RATIO = 1.5;
+
+/**
+ * Whether the catalog lists only the first broadcasts of a season that long finished, and the
+ * collection carries on from them (#593): TMDB holds 这！就是灌篮 S6 as 「第 1 集」 … 「第 5 集」,
+ * 2024-08-16 … 09-13, Youku its ten weekly broadcasts to 10-18, each as 「上：…」 and 「下：…」 among
+ * extras. As for a lone first broadcast (`continuesStubSeason`), this only says the catalog's last
+ * episode is no finale; whether the collection's is, the review agent verifies elsewhere
+ * (`finaleReviewedSeasons`). Everything must hold:
+ * - the mapping is one whole-season claim (`wholeSeasonClaim`);
+ * - the catalog counts and lists exactly episodes 1..count, two or more, each dated and titled with
+ *   its own number alone: a catalog naming its episodes can be compared by title;
+ * - the collection's title or aliases name this season and none names another, or it is the only
+ *   regular one; none names part of a season or an extra cut; and no later season may have started
+ *   by the collection's last broadcast (one of unknown year may have);
+ * - the collection was read whole and dates every entry in order. Beside extras labelled so and at
+ *   most one entry in the week before the season (an unlabelled prologue), it holds only pairs of
+ *   an 上 and the 下 right after it, aired the same day, each at least STUB_MIN_BROADCAST_SECONDS
+ *   long and together STUB_MIN_RUNTIME_SHARE of the catalog episode's runtime where listed; a pair
+ *   numbered (第N期上) bears its own place in the run;
+ * - the pairs run weekly with no week missing, the first on exactly the catalog's dates, to at
+ *   least STUB_MIN_BROADCASTS and TRUNCATED_MIN_BROADCASTS_RATIO times the catalog's count;
+ * - the last aired at least FINISHED_SEASON_DAYS before the check, and no extra six days or more
+ *   after it, which would go with a broadcast the collection lacks.
+ */
+function continuesTruncatedSeason(
+  info: CollectionInfo,
+  segments: readonly SegmentInput[],
+  catalog: CatalogEvidence,
+): boolean {
+  const season = wholeSeasonClaim(segments, catalog);
+  if (season === null) return false;
+  const regularSeasons = catalog.seasons.filter((s) => s.season > 0);
+  const count = regularSeasons.find((s) => s.season === season)?.episodeCount ?? 0;
+  const listed = (catalog.seasonEpisodes?.[season] ?? []).toSorted((a, b) => a.episode - b.episode);
+  if (
+    count < 2 ||
+    listed.length !== count ||
+    listed.some((ep, i) => {
+      const title = ep.title?.normalize("NFKC").trim().match(BARE_EPISODE_TITLE_PATTERN);
+      return ep.episode !== i + 1 || !ep.airDate || Number(title?.[1] ?? title?.[2]) !== i + 1;
+    })
+  )
+    return false;
+  const names = [info.title, ...(info.aliases ?? [])];
+  const named = names.map(namedSeason).filter((n) => n !== null);
+  if (
+    (named.length > 0 ? named.some((n) => n !== season) : regularSeasons.length !== 1) ||
+    names.some(namesNoWholeSeason)
+  )
+    return false;
+  const entries = info.featureEpisodes.toSorted((a, b) => a.index - b.index);
+  const dayOf = (date: string | null | undefined) =>
+    date ? Date.parse(date.slice(0, 10)) / 86_400_000 : Number.NaN;
+  const days = entries.map((ep) => dayOf(ep.airDate));
+  if (
+    info.featureEpisodeCount !== entries.length ||
+    entries.some((ep, i) => ep.index !== i + 1) ||
+    days.some((day, i) => Number.isNaN(day) || (i > 0 && day < days[i - 1]!))
+  )
+    return false;
+  /** Whether an entry is the `half` of the season's `number`-th broadcast, and no clip of it. */
+  const isHalf = (ep: FeatureEpisode | undefined, half: "上" | "下", number: number) =>
+    !!ep &&
+    !isVarietyExtraEpisode(ep) &&
+    (ep.durationSeconds ?? 0) >= STUB_MIN_BROADCAST_SECONDS &&
+    leadingPart(ep.title ?? "", info.title) === half &&
+    [ep.title, ep.longTitle].every(
+      (label) =>
+        !label ||
+        (["", half].includes(leadingPart(label, info.title)) &&
+          (leadingNumber(label, info.title) ?? number) === number &&
+          !PREVIEW_CLIP_PATTERN.test(label)),
+    );
+  const premiere = dayOf(listed[0]!.airDate);
+  const broadcasts: number[] = [];
+  let prologues = 0;
+  for (let i = 0; i < entries.length; i++) {
+    const ep = entries[i]!;
+    if (isVarietyExtraEpisode(ep)) continue;
+    const day = days[i]!;
+    if (day < premiere) {
+      const unlabelled = [ep.title, ep.longTitle].every(
+        (label) =>
+          !label ||
+          (leadingPart(label, info.title) === "" && leadingNumber(label, info.title) === null),
+      );
+      if (!unlabelled || day < premiere - 7 || ++prologues > 1) return false;
+      continue;
+    }
+    const lower = entries[i + 1];
+    const number = broadcasts.length + 1;
+    if (!isHalf(ep, "上", number) || !isHalf(lower, "下", number) || days[i + 1] !== day)
+      return false;
+    const runtime = listed[number - 1]?.runtimeMinutes ?? 0;
+    if (ep.durationSeconds! + lower!.durationSeconds! < runtime * 60 * STUB_MIN_RUNTIME_SHARE)
+      return false;
+    broadcasts.push(day);
+    i++;
+  }
+  const last = broadcasts.at(-1);
+  if (
+    last === undefined ||
+    broadcasts.length < Math.max(STUB_MIN_BROADCASTS, count * TRUNCATED_MIN_BROADCASTS_RATIO) ||
+    listed.some((ep, i) => dayOf(ep.airDate) !== broadcasts[i]) ||
+    broadcasts.some((day, i) => {
+      const gap = i > 0 ? day - broadcasts[i - 1]! : WEEKLY_GAP_DAYS[0];
+      return gap < WEEKLY_GAP_DAYS[0] || gap > WEEKLY_GAP_DAYS[1];
+    }) ||
+    days.at(-1)! >= last + WEEKLY_GAP_DAYS[0]
+  )
+    return false;
+  const lastYear = new Date(last * 86_400_000).getUTCFullYear();
+  const checkedAt = catalog.checkedAt ? Date.parse(catalog.checkedAt) / 86_400_000 : Number.NaN;
+  return (
+    last <= checkedAt - FINISHED_SEASON_DAYS &&
+    !regularSeasons.some((s) => s.season > season && (s.airYear === null || s.airYear <= lastYear))
   );
 }
 
@@ -2282,11 +2517,12 @@ export function seasonCoverageConflict(
   for (let scope of seasonCoverageScopes(catalog, info.namespace, segments)) {
     // A season the catalog counts and lists no episode in has no finale to reach (#495).
     if (scope.count <= 0 && catalog.seasonsListingNoEpisodes?.includes(scope.season)) continue;
-    // Its first broadcast alone does not say where the season ends either; the review agent, which
-    // read elsewhere that the collection's last entry closes it, does (#555).
+    // Its first broadcast (#555) or first few (#593) alone do not say where the season ends either;
+    // the review agent, which read elsewhere that the collection's last entry closes it, does.
     if (
       catalog.finaleReviewedSeasons?.includes(scope.season) &&
-      continuesStubSeason(info, segments, catalog)
+      (continuesStubSeason(info, segments, catalog) ||
+        continuesTruncatedSeason(info, segments, catalog))
     )
       continue;
     const sameBaseline = segments.every(

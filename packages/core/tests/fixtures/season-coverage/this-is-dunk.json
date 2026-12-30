@@ -1,0 +1,782 @@
+{
+  "youkuS4": {
+    "namespace": "youku",
+    "canonicalId": "abfd0969645642119f58",
+    "title": "这！就是灌篮 第四季",
+    "aliases": ["这！就是灌篮4", "灌篮4"],
+    "year": 2021,
+    "mediaType": "tv",
+    "featureEpisodeCount": 51,
+    "featureEpisodes": [
+      {
+        "index": 1,
+        "nativeEpisodeId": "XNTE5NDY0MzY5Ng==",
+        "title": "李晨侯明昊3V3球场制霸 大家起哄想看欧豪扣篮",
+        "durationSeconds": 2102,
+        "airDate": "2021-08-19"
+      },
+      {
+        "index": 2,
+        "nativeEpisodeId": "XNTE5NDc4Njk4OA==",
+        "title": "上：神仙球！考核官“杀”疯了",
+        "durationSeconds": 3275,
+        "airDate": "2021-08-26"
+      },
+      {
+        "index": 3,
+        "nativeEpisodeId": "XNTE5NDc4NzQ4NA==",
+        "title": "下：李晨侯明昊拼三分抢球员",
+        "durationSeconds": 4451,
+        "airDate": "2021-08-26"
+      },
+      {
+        "index": 4,
+        "nativeEpisodeId": "XNTE5NDc4NzU3Mg==",
+        "title": "会员版 赛事全纪录 单挑之战全程燃炸",
+        "durationSeconds": 1650,
+        "airDate": "2021-08-26"
+      },
+      {
+        "index": 5,
+        "nativeEpisodeId": "XNTE5NDc4Nzg2MA==",
+        "title": "会员版 火锅局 欧豪侯明昊登场秀球技",
+        "durationSeconds": 1314,
+        "airDate": "2021-08-26"
+      },
+      {
+        "index": 6,
+        "nativeEpisodeId": "XNTE5NDc4ODEyMA==",
+        "title": "上：起飞吧！00后的“超巨”们",
+        "durationSeconds": 2841,
+        "airDate": "2021-09-02"
+      },
+      {
+        "index": 7,
+        "nativeEpisodeId": "XNTE5NDc4ODI1Ng==",
+        "title": "下：爆笑！郭艾伦大帽前女篮",
+        "durationSeconds": 4100,
+        "airDate": "2021-09-02"
+      },
+      {
+        "index": 8,
+        "nativeEpisodeId": "XNTE5NDc4ODU1Ng==",
+        "title": "会员版 赛事全纪录 女生打球也很好看",
+        "durationSeconds": 3109,
+        "airDate": "2021-09-02"
+      },
+      {
+        "index": 9,
+        "nativeEpisodeId": "XNTE5NDc4ODc0OA==",
+        "title": "会员版 火锅局 艾伦为上场血抹球衣上",
+        "durationSeconds": 1830,
+        "airDate": "2021-09-02"
+      },
+      {
+        "index": 10,
+        "nativeEpisodeId": "XNTE5NDc4OTIwMA==",
+        "title": "上：分班大会！昔日队友成对手",
+        "durationSeconds": 3884,
+        "airDate": "2021-09-09"
+      },
+      {
+        "index": 11,
+        "nativeEpisodeId": "XNTE5NDc4OTQyMA==",
+        "title": "下：逆风翻盘！5V5惊现神奇进球",
+        "durationSeconds": 4365,
+        "airDate": "2021-09-09"
+      },
+      {
+        "index": 12,
+        "nativeEpisodeId": "XNTE5NDc4OTY2OA==",
+        "title": "会员版 赛事全纪录 曹芳打铁宿命对决",
+        "durationSeconds": 1469,
+        "airDate": "2021-09-09"
+      },
+      {
+        "index": 13,
+        "nativeEpisodeId": "XNTE5NDc4OTc4NA==",
+        "title": "会员版 火锅局 伤兵满营盘 朱总怎么办",
+        "durationSeconds": 1751,
+        "airDate": "2021-09-09"
+      },
+      {
+        "index": 14,
+        "nativeEpisodeId": "XNTE5NDc5MDAwOA==",
+        "title": "上：生死局！黎伊扬白晶巅峰对决",
+        "durationSeconds": 3254,
+        "airDate": "2021-09-16"
+      },
+      {
+        "index": 15,
+        "nativeEpisodeId": "XNTE5NDc5MDI0NA==",
+        "title": "下：战天津！杨政重扣掀反攻浪潮",
+        "durationSeconds": 6080,
+        "airDate": "2021-09-16"
+      },
+      {
+        "index": 16,
+        "nativeEpisodeId": "XNTE5NDc5MDM1Ng==",
+        "title": "会员版 赛事全纪录 一刀不剪外战纯享",
+        "durationSeconds": 5180,
+        "airDate": "2021-09-16"
+      },
+      {
+        "index": 17,
+        "nativeEpisodeId": "XNTE5NDc5MDYxMg==",
+        "title": "会员版 火锅局 你从未见过的锅爱轮",
+        "durationSeconds": 1446,
+        "airDate": "2021-09-16"
+      },
+      {
+        "index": 18,
+        "nativeEpisodeId": "XNTE5NDc5MDcxNg==",
+        "title": "上：心理战！欧豪艾伦盲盒抢人",
+        "durationSeconds": 3158,
+        "airDate": "2021-09-23"
+      },
+      {
+        "index": 19,
+        "nativeEpisodeId": "XNTE5NDc5MDk4MA==",
+        "title": "下：竞分赛！曹芳致命抢断白晶",
+        "durationSeconds": 4520,
+        "airDate": "2021-09-23"
+      },
+      {
+        "index": 20,
+        "nativeEpisodeId": "XNTE5NDc5MTE0OA==",
+        "title": "会员版 赛事全纪录 曹芳米兰爆笑单挑",
+        "durationSeconds": 1733,
+        "airDate": "2021-09-23"
+      },
+      {
+        "index": 21,
+        "nativeEpisodeId": "XNTE5NDc5MTM3Ng==",
+        "title": "会员版 火锅局 乔丹科比詹姆斯谁最伟大",
+        "durationSeconds": 1336,
+        "airDate": "2021-09-23"
+      },
+      {
+        "index": 22,
+        "nativeEpisodeId": "XNTE5NDc5MTU2MA==",
+        "title": "上：致敬24！生死之战超巨绝杀",
+        "durationSeconds": 3557,
+        "airDate": "2021-09-30"
+      },
+      {
+        "index": 23,
+        "nativeEpisodeId": "XNTE5NDc5MTcxNg==",
+        "title": "下：等待英雄！曹芳5计三分斗山东",
+        "durationSeconds": 5037,
+        "airDate": "2021-09-30"
+      },
+      {
+        "index": 24,
+        "nativeEpisodeId": "XNTE5ODY3ODQ0MA==",
+        "title": "球员纯享 瓷！曹芳十大高能名场面",
+        "durationSeconds": 1219,
+        "airDate": "2021-09-30"
+      },
+      {
+        "index": 25,
+        "nativeEpisodeId": "XNTE5NDc5MjEwNA==",
+        "title": "赛事全纪录 一场国家队级的3V3",
+        "durationSeconds": 1106,
+        "airDate": "2021-09-30"
+      },
+      {
+        "index": 26,
+        "nativeEpisodeId": "XNTE5ODY2NTI0OA==",
+        "title": "赛事全纪录 追梦战山东比赛纯享",
+        "durationSeconds": 4692,
+        "airDate": "2021-09-30"
+      },
+      {
+        "index": 27,
+        "nativeEpisodeId": "XNTE5NDc5MjI1Mg==",
+        "title": "会员版 火锅局 曹芳适合打CBA吗？",
+        "durationSeconds": 1271,
+        "airDate": "2021-09-30"
+      },
+      {
+        "index": 28,
+        "nativeEpisodeId": "XNTE5NDc5Mjc1Mg==",
+        "title": "上：周琦补位！英雄队0比15开局",
+        "durationSeconds": 3080,
+        "airDate": "2021-10-07"
+      },
+      {
+        "index": 29,
+        "nativeEpisodeId": "XNTE5NDc5Mjg5Ng==",
+        "title": "下：落后20分！曹芳带队绝地反击",
+        "durationSeconds": 4980,
+        "airDate": "2021-10-07"
+      },
+      {
+        "index": 30,
+        "nativeEpisodeId": "XNTE5ODc3NzI0MA==",
+        "title": "球员纯享 猛！杨政十大炸裂名场面",
+        "durationSeconds": 1095,
+        "airDate": "2021-10-07"
+      },
+      {
+        "index": 31,
+        "nativeEpisodeId": "XNTE5NDc5MzA4NA==",
+        "title": "赛事全纪录 球员选秀市场分班疑云",
+        "durationSeconds": 1871,
+        "airDate": "2021-10-07"
+      },
+      {
+        "index": 32,
+        "nativeEpisodeId": "XNTE5ODc3NzI1Mg==",
+        "title": "赛事全纪录 相智超闪耀英雄同盟战",
+        "durationSeconds": 3397,
+        "airDate": "2021-10-07"
+      },
+      {
+        "index": 33,
+        "nativeEpisodeId": "XNTE5NDc5MzMxNg==",
+        "title": "会员版 火锅局 周琦外战想打广东宏远",
+        "durationSeconds": 1535,
+        "airDate": "2021-10-07"
+      },
+      {
+        "index": 34,
+        "nativeEpisodeId": "XNTE5NDc5MzQ2MA==",
+        "title": "上：王少杰暴扣归来！曹芳遭质疑",
+        "durationSeconds": 2995,
+        "airDate": "2021-10-14"
+      },
+      {
+        "index": 35,
+        "nativeEpisodeId": "XNTE5NDc5Mzg1Mg==",
+        "title": "下：超巨！孙铭徽相智超合砍56分",
+        "durationSeconds": 6457,
+        "airDate": "2021-10-14"
+      },
+      {
+        "index": 36,
+        "nativeEpisodeId": "XNTE5ODgyOTU3Mg==",
+        "title": "球员纯享 燃！米兰CJ拼命名场面",
+        "durationSeconds": 1237,
+        "airDate": "2021-10-14"
+      },
+      {
+        "index": 37,
+        "nativeEpisodeId": "XNTE5NDc5Mzk4OA==",
+        "title": "赛事全纪录 杨政“横刀夺爱”曹芳",
+        "durationSeconds": 1497,
+        "airDate": "2021-10-14"
+      },
+      {
+        "index": 38,
+        "nativeEpisodeId": "XNTE5ODc3NzMzNg==",
+        "title": "赛事全纪录 孙铭徽西热对飚三分雨",
+        "durationSeconds": 4750,
+        "airDate": "2021-10-14"
+      },
+      {
+        "index": 39,
+        "nativeEpisodeId": "XNTE5NDc5NDMwOA==",
+        "title": "会员版 火锅局 何为超巨？麦迪科比",
+        "durationSeconds": 1308,
+        "airDate": "2021-10-14"
+      },
+      {
+        "index": 40,
+        "nativeEpisodeId": "XNTE5NDc5NDU1Ng==",
+        "title": "上：三角争霸赛 这！就是绝杀",
+        "durationSeconds": 3375,
+        "airDate": "2021-10-21"
+      },
+      {
+        "index": 41,
+        "nativeEpisodeId": "XNTE5NDc5NDc4MA==",
+        "title": "下：曹芳的嘴炮和投篮同样难防",
+        "durationSeconds": 6062,
+        "airDate": "2021-10-21"
+      },
+      {
+        "index": 42,
+        "nativeEpisodeId": "XNTE5ODgyOTU4OA==",
+        "title": "球员纯享 秀！黎伊扬相智超名场面",
+        "durationSeconds": 1256,
+        "airDate": "2021-10-21"
+      },
+      {
+        "index": 43,
+        "nativeEpisodeId": "XNTE5NDc5NDk3Mg==",
+        "title": "赛事全纪录 欧可莫方VS金龙队比赛",
+        "durationSeconds": 2246,
+        "airDate": "2021-10-21"
+      },
+      {
+        "index": 44,
+        "nativeEpisodeId": "XNTE5ODc3NzQ0OA==",
+        "title": "赛事全纪录 郭艾伦弟弟遭教练团争抢",
+        "durationSeconds": 1462,
+        "airDate": "2021-10-21"
+      },
+      {
+        "index": 45,
+        "nativeEpisodeId": "XNTE5NDc5NTEyMA==",
+        "title": "会员版 火锅局 草地联欢会互爆猛料",
+        "durationSeconds": 2207,
+        "airDate": "2021-10-21"
+      },
+      {
+        "index": 46,
+        "nativeEpisodeId": "XNTE5NDc5NTIyOA==",
+        "title": "上：朱松玮来袭 最后的战役",
+        "durationSeconds": 3201,
+        "airDate": "2021-10-28"
+      },
+      {
+        "index": 47,
+        "nativeEpisodeId": "XNTE5NDc5NTQ5Ng==",
+        "title": "下：曹芳的嘴 米兰的拼与追梦的心",
+        "durationSeconds": 5725,
+        "airDate": "2021-10-28"
+      },
+      {
+        "index": 48,
+        "nativeEpisodeId": "XNTE5ODgyOTYwOA==",
+        "title": "球员纯享 勇！白晶孙铭徽名场面",
+        "durationSeconds": 1250,
+        "airDate": "2021-10-28"
+      },
+      {
+        "index": 49,
+        "nativeEpisodeId": "XNTE5NDc5NTY4NA==",
+        "title": "赛事全纪录 告别与告白 领队的礼物",
+        "durationSeconds": 1969,
+        "airDate": "2021-10-28"
+      },
+      {
+        "index": 50,
+        "nativeEpisodeId": "XNTE5ODc3NzUwMA==",
+        "title": "赛事全纪录 王少杰朱松玮暴扣对砸",
+        "durationSeconds": 4236,
+        "airDate": "2021-10-28"
+      },
+      {
+        "index": 51,
+        "nativeEpisodeId": "XNTE5NDc5NTc2OA==",
+        "title": "会员版 火锅局 我和科比一起打过球",
+        "durationSeconds": 1996,
+        "airDate": "2021-10-28"
+      }
+    ]
+  },
+  "youkuS6": {
+    "namespace": "youku",
+    "canonicalId": "afac85fefa2c4390b9df",
+    "title": "这！就是灌篮6·村BA季",
+    "aliases": ["灌篮6", "这！就是灌篮 第六季", "灌篮6·村BA"],
+    "year": 2024,
+    "mediaType": "tv",
+    "featureEpisodeCount": 46,
+    "featureEpisodes": [
+      {
+        "index": 1,
+        "nativeEpisodeId": "XNjQxOTY4NzMyMA==",
+        "title": "村BA奇葩集结！苏醒杨鸣要毁约！",
+        "durationSeconds": 2144,
+        "airDate": "2024-08-11"
+      },
+      {
+        "index": 2,
+        "nativeEpisodeId": "XNjQxOTY3MzM1Ng==",
+        "title": "上：真有剧本？球场薛之谦惊呆苏醒",
+        "durationSeconds": 3066,
+        "airDate": "2024-08-16"
+      },
+      {
+        "index": 3,
+        "nativeEpisodeId": "XNjQxOTY4NzIwOA==",
+        "title": "下：杨鸣情商低？村BA球员贴脸开大",
+        "durationSeconds": 4090,
+        "airDate": "2024-08-16"
+      },
+      {
+        "index": 4,
+        "nativeEpisodeId": "XNjQxMjg0OTYyNA==",
+        "title": "赛事全纪录：村BA球员热血开赛！",
+        "durationSeconds": 4379,
+        "airDate": "2024-08-16"
+      },
+      {
+        "index": 5,
+        "nativeEpisodeId": "XNjQxOTY4ODgyOA==",
+        "title": "爆笑加更：破案了！王鹤棣球技不如苏醒？",
+        "durationSeconds": 943,
+        "airDate": "2024-08-17"
+      },
+      {
+        "index": 6,
+        "nativeEpisodeId": "XNjQxOTY4NDQ5Ng==",
+        "title": "球员加更：唱作人导游切换！江西“薛之谦”的多重身份揭秘",
+        "durationSeconds": 647,
+        "airDate": "2024-08-18"
+      },
+      {
+        "index": 7,
+        "nativeEpisodeId": "XNjQxOTY3MTc1Ng==",
+        "title": "上：球王逆天！贵州顶流怼翻苏醒",
+        "durationSeconds": 3637,
+        "airDate": "2024-08-23"
+      },
+      {
+        "index": 8,
+        "nativeEpisodeId": "XNjQxOTY4MTA4NA==",
+        "title": "下：绝杀太多？杨鸣夸爆荷花战神",
+        "durationSeconds": 3000,
+        "airDate": "2024-08-23"
+      },
+      {
+        "index": 9,
+        "nativeEpisodeId": "XNjQxOTY3NjUxNg==",
+        "title": "赛事全纪录：高燃来袭！带你体验极致的篮球纯享盛宴！",
+        "durationSeconds": 5310,
+        "airDate": "2024-08-23"
+      },
+      {
+        "index": 10,
+        "nativeEpisodeId": "XNjQxOTY4NTg1Mg==",
+        "title": "爆笑加更：灌篮版《守护天使》 看球员如何花式放水？",
+        "durationSeconds": 587,
+        "airDate": "2024-08-24"
+      },
+      {
+        "index": 11,
+        "nativeEpisodeId": "XNjQxOTY4OTEyNA==",
+        "title": "球员加更：凡尔赛的努热力：新疆好看？也就那样吧！",
+        "durationSeconds": 730,
+        "airDate": "2024-08-25"
+      },
+      {
+        "index": 12,
+        "nativeEpisodeId": "XNjQxOTY3NzgwMA==",
+        "title": "上：辽篮师徒大战！赵继伟叫板杨鸣",
+        "durationSeconds": 2919,
+        "airDate": "2024-08-30"
+      },
+      {
+        "index": 13,
+        "nativeEpisodeId": "XNjQxMjg0Njk1Ng==",
+        "title": "下：红手指助力！苏醒见证草根逆袭",
+        "durationSeconds": 4433,
+        "airDate": "2024-08-30"
+      },
+      {
+        "index": 14,
+        "nativeEpisodeId": "XNjQxOTY3OTM5Ng==",
+        "title": "赛事全纪录：神仙球来袭！高燃球赛纯享版！",
+        "durationSeconds": 6428,
+        "airDate": "2024-08-30"
+      },
+      {
+        "index": 15,
+        "nativeEpisodeId": "XNjQxOTY3OTc4OA==",
+        "title": "爆笑加更：球员组团搂席！组队主打一个心有灵犀",
+        "durationSeconds": 1140,
+        "airDate": "2024-08-31"
+      },
+      {
+        "index": 16,
+        "nativeEpisodeId": "XNjQxOTY4MzE2NA==",
+        "title": "球员加更：车开到哪，球就带到哪的艾米",
+        "durationSeconds": 699,
+        "airDate": "2024-09-01"
+      },
+      {
+        "index": 17,
+        "nativeEpisodeId": "XNjQxMjg0NjY4NA==",
+        "title": "上：苏醒挑事！荷花战神带飞广东队",
+        "durationSeconds": 3271,
+        "airDate": "2024-09-06"
+      },
+      {
+        "index": 18,
+        "nativeEpisodeId": "XNjQxOTY4MTA5Mg==",
+        "title": "下：师徒斗法？赵继伟看穿杨鸣战术",
+        "durationSeconds": 2857,
+        "airDate": "2024-09-06"
+      },
+      {
+        "index": 19,
+        "nativeEpisodeId": "XNjQxMjg0ODQxMg==",
+        "title": "赛事全纪录：超燃复活赛！超远三分抬手就有？",
+        "durationSeconds": 5671,
+        "airDate": "2024-09-06"
+      },
+      {
+        "index": 20,
+        "nativeEpisodeId": "XNjQxOTY4ODgzMg==",
+        "title": "爆笑加更：《灌篮》版“谁是卧底”笑料百出，苏醒爆“快男有水分”？",
+        "durationSeconds": 992,
+        "airDate": "2024-09-07"
+      },
+      {
+        "index": 21,
+        "nativeEpisodeId": "XNjQxOTY4OTEyOA==",
+        "title": "球员加更：欢迎观赏罗玺的“大型投球现场”",
+        "durationSeconds": 808,
+        "airDate": "2024-09-08"
+      },
+      {
+        "index": 22,
+        "nativeEpisodeId": "XNjQxOTY3MTc2NA==",
+        "title": "上：杨鸣执教广东！贵州球王主场超神",
+        "durationSeconds": 4915,
+        "airDate": "2024-09-13"
+      },
+      {
+        "index": 23,
+        "nativeEpisodeId": "XNjQxOTY3OTU2NA==",
+        "title": "下：霍思鸣造内讧？苏醒单挑“五条人”",
+        "durationSeconds": 4337,
+        "airDate": "2024-09-13"
+      },
+      {
+        "index": 24,
+        "nativeEpisodeId": "XNjQxMjg0OTYzNg==",
+        "title": "赛事全纪录：最燃球赛来袭！神仙球停不下来！",
+        "durationSeconds": 6167,
+        "airDate": "2024-09-13"
+      },
+      {
+        "index": 25,
+        "nativeEpisodeId": "XNjQxMjg0ODc1Mg==",
+        "title": "爆笑加更：霍楠一二三四我“干”辽篮",
+        "durationSeconds": 2364,
+        "airDate": "2024-09-14"
+      },
+      {
+        "index": 26,
+        "nativeEpisodeId": "XNjQxOTY4MTU0MA==",
+        "title": "球员加更：东北老铁栾景阳，带你练好吃好也玩好",
+        "durationSeconds": 989,
+        "airDate": "2024-09-15"
+      },
+      {
+        "index": 27,
+        "nativeEpisodeId": "XNjQxMjg0Mzk0MA==",
+        "title": "上：震惊苏醒！“灌篮库里”狂下三分雨",
+        "durationSeconds": 3125,
+        "airDate": "2024-09-20"
+      },
+      {
+        "index": 28,
+        "nativeEpisodeId": "XNjQxMjg0NTQ2OA==",
+        "title": "下：告别教练圈？杨鸣霍楠相爱相杀",
+        "durationSeconds": 3638,
+        "airDate": "2024-09-20"
+      },
+      {
+        "index": 29,
+        "nativeEpisodeId": "XNjQxMjg0NTMwNA==",
+        "title": "赛事全纪录：最强对决！球场狂下三分雨！",
+        "durationSeconds": 3929,
+        "airDate": "2024-09-20"
+      },
+      {
+        "index": 30,
+        "nativeEpisodeId": "XNjQxMjg0ODc1Ng==",
+        "title": "爆笑加更：灌篮不NG，苏醒杨鸣超绝偷感",
+        "durationSeconds": 647,
+        "airDate": "2024-09-21"
+      },
+      {
+        "index": 31,
+        "nativeEpisodeId": "XNjQxOTY3NTAwMA==",
+        "title": "上：集梦突袭！陈泽文率队复仇杨鸣",
+        "durationSeconds": 3397,
+        "airDate": "2024-09-27"
+      },
+      {
+        "index": 32,
+        "nativeEpisodeId": "XNjQxOTY4MTA5Ng==",
+        "title": "下：空中飞人！斯利姆芬达质检篮筐",
+        "durationSeconds": 3323,
+        "airDate": "2024-09-27"
+      },
+      {
+        "index": 33,
+        "nativeEpisodeId": "XNjQxOTY3NTEyNA==",
+        "title": "赛事全纪录：集梦116踢馆！三分雨与暴扣的最强对决！",
+        "durationSeconds": 4225,
+        "airDate": "2024-09-27"
+      },
+      {
+        "index": 34,
+        "nativeEpisodeId": "XNjQxOTY4Mjg3Mg==",
+        "title": "爆笑加更：周其默：因为淋过雨，所以我们来撕伞了",
+        "durationSeconds": 2328,
+        "airDate": "2024-09-28"
+      },
+      {
+        "index": 35,
+        "nativeEpisodeId": "XNjQxOTY3MzM2NA==",
+        "title": "上：首战东京！程鑫凯空降对阵YUKKE",
+        "durationSeconds": 3051,
+        "airDate": "2024-10-04"
+      },
+      {
+        "index": 36,
+        "nativeEpisodeId": "XNjQxMjg0NTQ3Ng==",
+        "title": "下：不骂不行！杨鸣吼醒全队逆天改命",
+        "durationSeconds": 3376,
+        "airDate": "2024-10-04"
+      },
+      {
+        "index": 37,
+        "nativeEpisodeId": "XNjQxMjg0Njc5Ng==",
+        "title": "赛事全纪录：追梦队出征！迎战日本队！",
+        "durationSeconds": 4663,
+        "airDate": "2024-10-04"
+      },
+      {
+        "index": 38,
+        "nativeEpisodeId": "XNjQxOTY4NTg1Ng==",
+        "title": "爆笑加更：“霍思鸣”私交极差，我们摊牌了",
+        "durationSeconds": 843,
+        "airDate": "2024-10-05"
+      },
+      {
+        "index": 39,
+        "nativeEpisodeId": "XNjQxOTY3NzgwNA==",
+        "title": "上：客战广东！杨鸣突袭东莞街球",
+        "durationSeconds": 3574,
+        "airDate": "2024-10-11"
+      },
+      {
+        "index": 40,
+        "nativeEpisodeId": "XNjQxOTY4NzIyMA==",
+        "title": "下：最强青训？追梦质检国青球员",
+        "durationSeconds": 3592,
+        "airDate": "2024-10-11"
+      },
+      {
+        "index": 41,
+        "nativeEpisodeId": "XNjQxOTY3MTg4OA==",
+        "title": "赛事全纪录：全程高燃！追梦队对战最强青训队？",
+        "durationSeconds": 5216,
+        "airDate": "2024-10-11"
+      },
+      {
+        "index": 42,
+        "nativeEpisodeId": "XNjQxMjg1MTMxMg==",
+        "title": "爆笑加更：追梦队主打“倚老卖老”欺负小孩",
+        "durationSeconds": 1039,
+        "airDate": "2024-10-12"
+      },
+      {
+        "index": 43,
+        "nativeEpisodeId": "XNjQxOTY3NTAxMg==",
+        "title": "上：决战菲律宾！苏醒惊呼脚踝终结者",
+        "durationSeconds": 3307,
+        "airDate": "2024-10-18"
+      },
+      {
+        "index": 44,
+        "nativeEpisodeId": "XNjQxOTY4NTY4MA==",
+        "title": "下：巅峰对决！杨鸣率队捍卫家乡荣耀",
+        "durationSeconds": 3911,
+        "airDate": "2024-10-18"
+      },
+      {
+        "index": 45,
+        "nativeEpisodeId": "XNjQxOTY3NjUzMg==",
+        "title": "赛事全纪录：最终决战！超燃赛事纯享！",
+        "durationSeconds": 4308,
+        "airDate": "2024-10-18"
+      },
+      {
+        "index": 46,
+        "nativeEpisodeId": "XNjQxMjg0ODc2OA==",
+        "title": "爆笑加更：狼人杀再上线，苏醒在线求生存",
+        "durationSeconds": 871,
+        "airDate": "2024-10-19"
+      }
+    ]
+  },
+  "tmdbS4": [
+    {
+      "episode": 1,
+      "title": "第1期：上：神仙球！考核官“杀”疯了；第1期：下：李晨侯明昊拼三分抢球员",
+      "airDate": "2021-08-26"
+    },
+    {
+      "episode": 2,
+      "title": "第2期：上：起飞吧！00后的“超巨”们；第2期：下：爆笑！郭艾伦大帽前女篮",
+      "airDate": "2021-09-02"
+    },
+    {
+      "episode": 3,
+      "title": "第3期：上：分班大会！昔日队友成对手；第3期：下：逆风翻盘！5V5惊现神奇进球",
+      "airDate": "2021-09-09"
+    },
+    {
+      "episode": 4,
+      "title": "第4期：上：生死局！黎伊扬白晶巅峰对决；第4期：下：战天津！杨政重扣掀反攻浪潮",
+      "airDate": "2021-09-16"
+    },
+    {
+      "episode": 5,
+      "title": "第5期：上：心理战！欧豪艾伦盲盒抢人；第5期：下：竞分赛！曹芳致命抢断白晶",
+      "airDate": "2021-09-23"
+    },
+    {
+      "episode": 6,
+      "title": "第6期：上：致敬24！生死之战超巨绝杀；第6期：下：等待英雄！曹芳5计三分斗山东",
+      "airDate": "2021-09-30"
+    },
+    {
+      "episode": 7,
+      "title": "第7期：上：周琦补位！英雄队0比15开局；第7期：下：落后20分！曹芳带队绝地反击",
+      "airDate": "2021-10-07"
+    },
+    {
+      "episode": 8,
+      "title": "第8期：上：王少杰暴扣归来！曹芳遭质疑；第8期：下：超巨！孙铭徽相智超合砍56分",
+      "airDate": "2021-10-14"
+    },
+    {
+      "episode": 9,
+      "title": "第9期：上：三角争霸赛 这！就是绝杀；第9期：下：曹芳的嘴炮和投篮同样难防",
+      "airDate": "2021-10-21"
+    },
+    {
+      "episode": 10,
+      "title": "第10期：上：朱松玮来袭 最后的战役；第10期：下：曹芳的嘴 米兰的拼与追梦的心",
+      "airDate": "2021-10-28"
+    }
+  ],
+  "tmdbS6": [
+    {
+      "episode": 1,
+      "title": "第 1 集",
+      "airDate": "2024-08-16"
+    },
+    {
+      "episode": 2,
+      "title": "第 2 集",
+      "airDate": "2024-08-23"
+    },
+    {
+      "episode": 3,
+      "title": "第 3 集",
+      "airDate": "2024-08-30"
+    },
+    {
+      "episode": 4,
+      "title": "第 4 集",
+      "airDate": "2024-09-06"
+    },
+    {
+      "episode": 5,
+      "title": "第 5 集",
+      "airDate": "2024-09-13"
+    }
+  ]
+}

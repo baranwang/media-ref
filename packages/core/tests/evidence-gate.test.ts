@@ -3834,3 +3834,213 @@ describe("re-listed numbered season (#498)", () => {
     expect(codes(catalogOf(), collectionOf(soon))).toContain("season_finale_unverified");
   });
 });
+
+// #612: 豆瓣 37234369 lists three parts and no length for each; the platforms file them as films
+// (entries as listed live on 2026-12-29).
+describe("Evidence Gate Step 1: a short documentary filed as films, without episode runtimes (#612)", () => {
+  const documentary = (overrides: Partial<CatalogEvidence> = {}): CatalogEvidence => ({
+    namespace: "douban",
+    canonicalId: "37234369",
+    mediaType: "tv",
+    title: "神话继续",
+    aliases: ["《封神第二部》电影幕后纪录片"],
+    year: 2025,
+    seasons: [{ season: 1, episodeCount: 3, airYear: 2025 }],
+    externalIds: { douban: "37234369" },
+    ...overrides,
+  });
+  type Row = [title: string, seconds: number, longTitle?: string];
+  const page = (rows: readonly Row[], overrides: Partial<CollectionInfo> = {}): CollectionInfo => ({
+    namespace: "tencent",
+    canonicalId: "mzc00200eud1hc1",
+    title: "神话继续",
+    year: 2025,
+    mediaType: "movie",
+    featureEpisodeCount: rows.length,
+    featureEpisodes: rows.map(([title, durationSeconds, longTitle], i) => ({
+      index: i + 1,
+      title,
+      ...(longTitle ? { longTitle } : {}),
+      durationSeconds,
+    })),
+    ...overrides,
+  });
+  const segment = (overrides: Partial<NormalizedSegment> = {}): NormalizedSegment => ({
+    season: 1,
+    episodeStart: 1,
+    episodeEnd: 3,
+    targetEpisodeStart: 1,
+    baseline: "douban",
+    nonLinear: false,
+    needsReview: false,
+    ...overrides,
+  });
+  const codes = (collection: CollectionInfo, segments = [segment()], catalog = documentary()) =>
+    evaluateEvidenceGateStep1(catalog, collection, { segments })
+      .conflicts.filter((c) => c.field === "mediaType")
+      .map((c) => c.code);
+  const tencent: Row[] = [
+    ["《神话继续》第一集", 1939],
+    ["《神话继续》第二集", 1442],
+    ["《神话继续》第三集", 1714],
+  ];
+  const single = (title: string, seconds = 1939, year = 2025) =>
+    page([[title, seconds]], { title, year });
+  const first = [segment({ episodeEnd: 1 })];
+
+  test("the whole season, each entry labelled with its episode, may be weighed by the review agent", () => {
+    const category = ["media_type_platform_category"];
+    expect(codes(page(tencent))).toEqual(category);
+    expect(codes(page(tencent), [segment({ episodeEnd: null })])).toEqual(category);
+    const mgtv: Row[] = [
+      ["1", 1940, "《神话继续》第1集"],
+      ["2", 1442, "《神话继续》第2集"],
+      ["3", 1715, "《神话继续》第3集"],
+    ];
+    expect(codes(page(mgtv, { title: "《封神第二部》电影幕后纪录片《神话继续》" }))).toEqual(
+      category,
+    );
+    const bilibili: Row[] = [
+      ["第一集", 1940],
+      ["第二集", 1443],
+      ["第三集", 1716],
+    ];
+    expect(codes(page(bilibili, { title: "神话继续-《封神第二部》电影幕后纪录片" }))).toEqual(
+      category,
+    );
+  });
+
+  test("爱奇艺's page of the first part alone may be weighed for episode 1, and no other", () => {
+    const part = single("电影幕后纪录片《神话继续》第一集");
+    expect(codes(part, first)).toEqual(["media_type_single_episode"]);
+    for (const segments of [[segment({ episodeStart: 2, episodeEnd: 2 })], [segment()]]) {
+      expect(codes(part, segments)).toEqual(["media_type_mismatch"]);
+    }
+  });
+
+  test.each<[string, CollectionInfo, NormalizedSegment[]?, CatalogEvidence?]>([
+    ["the film itself", single("封神第二部：战火西岐", 8700), first],
+    ["a film named as the first episode", single("神话继续 第一集", 5400), first],
+    ["one part without its number", single("神话继续"), first],
+    ["a part of another year", single("神话继续 第一集", 1939, 2023), first],
+    ["a part of another work", single("流浪地球 第一集"), first],
+    ["a commentary", single("神话继续 解说 第一集"), first],
+    ["three films", page(tencent.map(([, n], i) => [`神话继续${i + 1}`, n]))],
+    ["another year", page(tencent, { year: 2023 })],
+    ["another work", page(tencent, { title: "流浪地球" })],
+    ["a commentary of each part", page(tencent, { title: "神话继续 解说" })],
+    ["parts out of order", page([tencent[1]!, tencent[0]!, tencent[2]!])],
+    ["an unlabelled part", page([tencent[0]!, ["花絮", 1442], tencent[2]!])],
+    ["episodes shifted by one", page(tencent), [segment({ episodeStart: 2, episodeEnd: 4 })]],
+    ["part of the page", page(tencent), [segment({ episodeEnd: 2 })]],
+    ["a page short of a part", page(tencent.slice(0, 2)), [segment({ episodeEnd: 2 })]],
+    [
+      "a season of more episodes",
+      page(tencent),
+      [segment()],
+      documentary({ seasons: [{ season: 1, episodeCount: 12, airYear: 2025 }] }),
+    ],
+    [
+      "a runtime for some episodes only",
+      page(tencent),
+      [segment()],
+      documentary({
+        seasonEpisodes: {
+          1: [{ episode: 1, title: "第 1 集", airDate: null, runtimeMinutes: 32 }],
+        },
+      }),
+    ],
+  ])(
+    "%s keeps the media_type_mismatch no review overrides",
+    (_name, collection, segments, catalog) => {
+      expect(codes(collection, segments, catalog)).toEqual(["media_type_mismatch"]);
+    },
+  );
+});
+
+// #613: TMDB movie:1638161 runs 252 minutes; the platforms file the gala in 综艺, cut into parts
+// (entries as listed live on 2026-12-29, 爱奇艺's lengths from each video's baseinfo).
+describe("Evidence Gate Step 1: a one-night gala in a variety channel (#613)", () => {
+  const gala = (overrides: Partial<CatalogEvidence> = {}): CatalogEvidence => ({
+    namespace: "tmdb",
+    canonicalId: "movie:1638161",
+    mediaType: "movie",
+    title: "2026年北京卫视春节联欢晚会",
+    originalTitle: "2026年北京卫视春节联欢晚会",
+    year: 2026,
+    seasons: [],
+    runtimeMinutes: 252,
+    externalIds: { tmdb: "movie:1638161" },
+    ...overrides,
+  });
+  type Row = [title: string, seconds: number | null, airDate?: string | null];
+  const page = (rows: readonly Row[], overrides: Partial<CollectionInfo> = {}): CollectionInfo => ({
+    namespace: "iqiyi",
+    canonicalId: "3596610849008001",
+    title: "2026北京春晚",
+    year: 2026,
+    mediaType: "tv",
+    featureEpisodeCount: rows.length,
+    featureEpisodes: rows.map(([title, durationSeconds, airDate = "2026-02-17"], i) => ({
+      index: i + 1,
+      title,
+      durationSeconds,
+      airDate,
+    })),
+    ...overrides,
+  });
+  const iqiyi: Row[] = [
+    ["北京春晚(上)", 5018],
+    ["北京春晚(中)", 5276],
+    ["北京春晚(下)", 4853],
+  ];
+  const halves: Row[] = [
+    ["上： 肖战《岁岁年年》舞台首唱，刘宇宁檀健次齐聚献声", 7699],
+    ["下：周深唱尽岁月流转，金靖关晓彤王玉雯三美同台", 8496],
+  ];
+  const extras: Row[] = [
+    ["语言纯享：梗王宋小宝笑料十足，老朋友冯巩共贺新春", 7532, "2026-02-18"],
+    ["歌舞纯享：凤凰传奇迎春纳福《拜新年》歌舞相声闹新春", 5173, "2026-02-18"],
+    ["群访特辑上：回答你，北京到底有谁在！", 2073],
+    ["群访特辑下：人人从众！舞台快要站不下啦", 2704],
+  ];
+  const youkuNames = {
+    title: "北京广播电视台春节联欢晚会 2026",
+    aliases: ["北京台春晚2026", "北京春晚2026"],
+  };
+  const codes = (collection: CollectionInfo, catalog = gala()) =>
+    evaluateEvidenceGateStep1(catalog, collection)
+      .conflicts.filter((c) => c.field === "mediaType")
+      .map((c) => c.code);
+
+  test("the gala whole in parts, with or without labelled extras, may be weighed by the review agent", () => {
+    expect(codes(page(iqiyi))).toEqual(["media_type_platform_category"]);
+    expect(codes(page([...halves, ...extras], youkuNames))).toEqual([
+      "media_type_platform_category",
+    ]);
+    expect(evaluateEvidenceGate({ catalog: gala(), collection: page(iqiyi) }).decision).toBe(
+      "needs_review",
+    );
+  });
+
+  test.each<[string, CollectionInfo, CatalogEvidence?]>([
+    ["another year's gala", page(iqiyi, { title: "2025北京春晚", year: 2025 })],
+    ["a page naming another year", page(iqiyi, { title: "2025北京春晚" })],
+    ["extras alone", page(extras, youkuNames)],
+    ["a missing part", page([iqiyi[0]!, iqiyi[2]!])],
+    ["the first part and extras", page([halves[0]!, ...extras], youkuNames)],
+    ["parts out of order", page([iqiyi[1]!, iqiyi[0]!, iqiyi[2]!])],
+    ["extras before the parts", page([...extras, ...halves], youkuNames)],
+    ["an entry that is neither", page([...halves, ["第2期", 7000]], youkuNames)],
+    ["parts of several nights", page([halves[0]!, [halves[1]![0], 8496, "2026-02-24"]])],
+    ["parts without a date", page(iqiyi.map(([title, n]) => [title, n, null]))],
+    ["parts of unknown length", page(iqiyi.map(([title]) => [title, null]))],
+    ["parts far short of the runtime", page(iqiyi.map(([title]) => [title, 1200]))],
+    ["a page of no event", page(iqiyi, { title: "王牌对王牌 2026" })],
+    ["a film of the same length", page(iqiyi), gala({ title: "某片", originalTitle: null })],
+    ["a catalog without a runtime", page(iqiyi), gala({ runtimeMinutes: null })],
+    ["a commentary", page(iqiyi, { title: "2026北京春晚 解说" })],
+  ])("%s keeps the media_type_mismatch no review overrides", (_name, collection, catalog) => {
+    expect(codes(collection, catalog)).toEqual(["media_type_mismatch"]);
+  });
+});
