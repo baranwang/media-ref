@@ -257,6 +257,28 @@ describe("《恰恰特快车》: a season named only by the aliases (#624)", () 
     expect(cover({ title: "恰恰特快车 第一季", aliases: ["恰恰特快车 第二季"] })).toBe(UNVERIFIED);
   });
 
+  test("words of the title itself that look like season marks do not block it", () => {
+    for (const title of ["四季小火车", "掌上小火车", "Four Seasons Express", "恰恰特快车上"]) {
+      const own = [`${title} 第一季`];
+      const named = { ...catalog, title };
+      for (const over of [
+        { title, aliases: own },
+        { title: own[0]!, aliases: [] },
+      ])
+        expect(
+          coverage(collection(id, undefined, over), named, { baseline: "tmdb" }),
+          over.title,
+        ).toBeNull();
+    }
+    for (const other of ["恰恰特快车 全三季", "恰恰特快车 最终季", "恰恰特快车 一至三季"])
+      expect(cover({ aliases: [...aliases, other] }), other).toBe(UNVERIFIED);
+  });
+
+  test("a list the platform did not give whole does not", () => {
+    expect(cover({ featureEpisodeCount: null })).toBe(UNVERIFIED);
+    expect(cover({ featureEpisodeCount: 60 })).toBe(UNVERIFIED);
+  });
+
   test("a collection of another year does not", () => {
     expect(cover({ year: 2010 })).toBe(UNVERIFIED);
   });
