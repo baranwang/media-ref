@@ -10,24 +10,23 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        # Docker Hub refuses anonymous pulls from runners at times (429 / auth errors); ECR Public mirrors the official image.
-        image: public.ecr.aws/docker/library/postgres:19-alpine
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: media_ref_dev
-        ports:
-          - "127.0.0.1:54329:5432"
-        options: >-
-          --health-cmd "pg_isready -U postgres -d media_ref_dev"
-          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.5
+      # A step rather than a service container: each registry refuses anonymous pulls from runners at times
+      # (Docker Hub: 429 / auth errors, ECR Public: "Data limit exceeded"), and a service cannot fall back to another one.
+      - name: Start PostgreSQL
+        run: |
+          for registry in public.ecr.aws/docker/library mirror.gcr.io/library docker.io/library; do
+            docker pull --quiet "$registry/postgres:19-alpine" && image="$registry/postgres:19-alpine" && break
+          done
+          docker run --detach --name postgres --publish 127.0.0.1:54329:5432 \
+            --env POSTGRES_USER=postgres --env POSTGRES_PASSWORD=postgres --env POSTGRES_DB=media_ref_dev \
+            "${image:?no registry served postgres:19-alpine}"
+          # Over TCP: the image's init phase answers on the Unix socket only, before the server restarts.
+          timeout 60 sh -c 'until docker exec postgres pg_isready --quiet --host 127.0.0.1 --username postgres --dbname media_ref_dev; do sleep 1; done'
       - run: bun install --frozen-lockfile
       # Generated files are not in git: protobuf descriptors, OpenAPI, MCP App card, route tree, Worker types.
       # `vp check` type checks from the root without going through package tasks, so generate first.
