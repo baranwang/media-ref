@@ -2484,7 +2484,7 @@ function evaluateTmdbIdentityMatch(
   placedSeason = false,
   /**
    * The entry is an episode range of one candidate season whose first episode aired in the entry's
-   * year (a 年番, #241): that year check replaces the whole-show one, which a later 年番 fails.
+   * year (a 年番, #241), or an arc's part its placement dated so (#629): that year check replaces the whole-show one, which a later 年番 fails.
    */
   rangeVerified = false,
   /**
@@ -3894,11 +3894,13 @@ function createTmdbLookup(
     if (budget.expired()) throw new Error(BUDGET_EXCEEDED);
     // The entry's title without the number its placement on the parent explains (#584, #586), or
     // without the arc and part it does (#629).
-    const seriesPart = entryRange
-      ? await firstSeriesPartBase(candidate, entryRange, budget.signal)
-      : placedSeason && season !== null
+    const arcSeries =
+      !entryRange && placedSeason && season !== null
         ? await arcPartSeriesTitle(candidate, season, budget.signal)
         : null;
+    const seriesPart = entryRange
+      ? await firstSeriesPartBase(candidate, entryRange, budget.signal)
+      : arcSeries;
     const numbered =
       placedSeason && season !== null && (await namedSeasonPlacesEntry(candidate))
         ? bareNumberedSeason(candidate)
@@ -3937,7 +3939,8 @@ function createTmdbLookup(
         finds,
         candidate,
         placedSeason,
-        entryRange !== null,
+        // An arc's part was placed by its own year against the season's or its first episode's.
+        entryRange !== null || arcSeries !== null,
         placedSeason && (await isConfirmedParentOnce(candidate)),
         placedSeason ? season : null,
         undatedSeason,

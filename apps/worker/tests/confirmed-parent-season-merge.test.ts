@@ -428,6 +428,29 @@ describe("a part of an arc TMDB numbers on in the season it names after it (#629
     }
   }, 20_000);
 
+  test("a part aired two years after the arc began goes by its first episode's year", async () => {
+    const aired = (year: number): Partial<Case> => ({
+      ...entry({ year: 2024, pubdate: [] }),
+      ...seasons((s) =>
+        s.season === 5
+          ? {
+              ...s,
+              dates: Object.fromEntries(
+                Object.entries(s.dates!).map(([n, date]) => [
+                  n,
+                  Number(n) < 25 ? date : `${year}${date!.slice(4)}`,
+                ]),
+              ),
+            }
+          : s,
+      ),
+    });
+    // Submitted, no `year_mismatch`; the merge waits for its alert's retry, which reads the dates.
+    const result = await explore({ ...JOJO, ...aired(2024) });
+    expect(result.refusal).toBeUndefined();
+    expect((await explore({ ...JOJO, ...aired(2023) })).refusal).toBeDefined();
+  }, 20_000);
+
   test("the same-name OVA series doesn't stand in its way", async () => {
     const result = await explore({
       ...JOJO,
