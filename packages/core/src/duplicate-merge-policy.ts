@@ -350,10 +350,11 @@ export type AutoMergeEligibilityResult =
       /** The target season the source's own season 1 lands on, or null when it doesn't move. */
       placedSeason: number | null;
       /**
-       * Whether that season is one TMDB doesn't date yet, so the source's year has nothing on the
-       * series to be compared with (`placesOnUndatedNamedSeason`, #576; a bare number, #590).
+       * Whether the source's year is not to be compared with the series' years: that season is one
+       * TMDB doesn't date yet (`placesOnUndatedNamedSeason`, #576; a bare number, #590), or the
+       * placement compared it with the first episode's (`placeNamedArcPart`, #629).
        */
-      onUndatedSeason: boolean;
+      yearSettled: boolean;
       /**
        * The target's unconfirmed seed catalog entries the source entry contradicts (#317, #549),
        * for `mergeMediaInTx` to delist: pass them on as `displacedSeedAssociationIds`.
@@ -4800,6 +4801,8 @@ export async function verifyAutoMergeEligibilityInTx(
   let placement: CatalogEntrySeasonPlacement | null;
   // The episode gap a later season fits in the target's long season (#312), when it places there.
   let gapRange: { season: number; firstEpisode: number } | null = null;
+  // Whether that is an arc's part (#629), its year checked against the season's or its first episode's.
+  let onArcPart = false;
   // Why the source's own entry placed on no season, when a rule says so: the catalog conflict
   // that follows reports it.
   let unplaced: { reason: string; details: Record<string, unknown> } | null = null;
@@ -4888,10 +4891,14 @@ export async function verifyAutoMergeEligibilityInTx(
       picked.source.id,
     );
     const partEpisodes = heldTmdbSeasonEpisodes(target.externalIds, input.targetSeasonEpisodes);
-    const part = approved
+    const numberedPart = approved
       ? null
-      : (placeNamedSeasonPart(...partInput, partPremiere, partEpisodes) ??
-        placeNamedArcPart(...partInput, tmdbNames, partPremiere, partEpisodes));
+      : placeNamedSeasonPart(...partInput, partPremiere, partEpisodes);
+    const arcPart =
+      approved || numberedPart
+        ? null
+        : placeNamedArcPart(...partInput, tmdbNames, partPremiere, partEpisodes);
+    const part = numberedPart ?? arcPart;
     if (part) {
       const requested = part.ok
         ? requestedCatalogEntrySeason(picked.source, target, part.season, part.firstEpisode)
@@ -4906,6 +4913,7 @@ export async function verifyAutoMergeEligibilityInTx(
         };
       placement = requested.placement;
       gapRange = { season: part.season, firstEpisode: part.firstEpisode };
+      onArcPart = arcPart?.ok === true;
     }
     const placedSeasons = part ? null : placed.seasons;
     const seasons = approvedEntryPlacement ? approvedEntryPlacement.seasons : placedSeasons;
@@ -5393,12 +5401,14 @@ export async function verifyAutoMergeEligibilityInTx(
   // A verified range already matched the entry's year to its first episode's air year: a later
   // 年番 (2026) of a show that started in 2024 is not another show for its year (#241). Nor is an
   // unreleased season TMDB doesn't date yet, on the series the pair was matched by (#576, #590).
-  const onUndatedSeason =
-    matchedSeriesId &&
-    (placesOnUndatedNamedSeason(picked.source, placement, heldSeasons) ||
-      placesOnUndatedNumberedSeason(picked.source, placement, heldSeasons, target.title));
+  // An arc's part was placed by its own year too, however long after the arc began (#629).
+  const yearSettled =
+    onArcPart ||
+    (matchedSeriesId &&
+      (placesOnUndatedNamedSeason(picked.source, placement, heldSeasons) ||
+        placesOnUndatedNumberedSeason(picked.source, placement, heldSeasons, target.title)));
   const compatibility = areMediaSnapshotsCompatibleForAutoMerge(
-    range || onUndatedSeason ? { ...source, year: null, seasons: [] } : source,
+    range || yearSettled ? { ...source, year: null, seasons: [] } : source,
     target,
     { extraTitlesA: extraTitlesSource, extraTitlesB: extraTitlesTarget },
   );
@@ -5439,7 +5449,7 @@ export async function verifyAutoMergeEligibilityInTx(
     matchedSeriesId,
     ...(approvedEntryPlacement ? { approvedEntryPlacement } : {}),
     placedSeason: placement?.season ?? null,
-    onUndatedSeason,
+    yearSettled,
     displacedSeedAssociationIds,
     ...(range
       ? { catalogEntryRange: { season: range.season, firstEpisode: range.firstEpisode } }

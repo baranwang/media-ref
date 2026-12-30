@@ -124,8 +124,8 @@ type MergeGuard = (
   target: MergeCandidateMediaSnapshot,
   /** The target season the source's own season 1 lands on, or null. */
   placedSeason: number | null,
-  /** That season has no TMDB year to compare the source's with (#576). */
-  onUndatedSeason: boolean,
+  /** The source's year is not to be compared with the series' (#576, #629). */
+  yearSettled: boolean,
 ) => Promise<string | null>;
 
 function blocked(blockReason: string) {
@@ -173,7 +173,7 @@ export async function verifyAndAutoMergeDuplicateMediaInTx(
     eligibility.source,
     eligibility.target,
     eligibility.placedSeason,
-    eligibility.onUndatedSeason,
+    eligibility.yearSettled,
   );
   if (reason) return blocked(reason);
 
@@ -648,7 +648,7 @@ async function recheckConflict(
       [c.mediaId, [evidence.snapshot.title, evidence.snapshot.originalTitle]],
     ]),
   };
-  const guard: MergeGuard = async (trx, source, target, placedSeason, onUndatedSeason) => {
+  const guard: MergeGuard = async (trx, source, target, placedSeason, yearSettled) => {
     const current = await loadConflictAnchor(trx, c);
     if (
       !current ||
@@ -668,7 +668,7 @@ async function recheckConflict(
       (!c.match && !c.fromHolder && target.id !== c.mediaId) ||
       // The entry's own title without the season number it was placed by: 「花样男子2」 (#262),
       // or the air year of that season: 「创造营2020」 (#472).
-      !corroborates(onUndatedSeason ? { ...source, year: null, seasons: [] } : source, [
+      !corroborates(yearSettled ? { ...source, year: null, seasons: [] } : source, [
         ...titlesWithoutPlacedSeasonNumber([source.title, source.originalTitle], placedSeason),
         ...titlesWithoutPlacedSeasonYear(
           [source.title, source.originalTitle],
