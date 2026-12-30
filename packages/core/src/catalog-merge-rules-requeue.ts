@@ -94,8 +94,10 @@ import { sql } from "kysely";
  *   arc (`placeNamedArcPart`, #629); an
  *   approved film's runtime with seconds on one side and whole minutes on the other agrees when
  *   under a minute apart (`filmCreditsAgree`, #623).
+ * - 16: a catalog's film runtime is read with its hours and seconds (`parseRuntimeMinutes`, #623):
+ *   「2小时20分钟」 was compared as 20 minutes, 「4分31秒」 not at all.
  */
-export const CATALOG_MERGE_RULES_VERSION = 15;
+export const CATALOG_MERGE_RULES_VERSION = 16;
 
 /** Demands moved per sweep. The scheduler's daily budget still bounds how many run. */
 export const CATALOG_MERGE_RULES_REQUEUE_BATCH_SIZE = 100;
