@@ -9,6 +9,7 @@ import kan360Kuangbiao from "./fixtures/discovery/360kan-kuangbiao.json" with { 
 import doubanLiulangDiqiu from "./fixtures/discovery/douban-26266893.json" with { type: "json" };
 import doubanKuangbiao from "./fixtures/discovery/douban-35465232.json" with { type: "json" };
 import { DOUBAN_API } from "../src/index.ts";
+import { lookupDoubanSubjectByImdb } from "../src/discovery/candidates.ts";
 
 // A test key, and no pacing delays against the fake Douban.
 DOUBAN_API.apiKey = "test-douban-key";
@@ -138,10 +139,27 @@ describe("discoverCandidates", () => {
     const outbound = createFakeOutboundClient({
       fetchExternal(request) {
         const url = new URL(request.url);
-        if (url.hostname === "api.douban.com") {
-          expect(request.method).toBe("POST");
-          expect(url.pathname).toBe("/v2/movie/imdb/tt7605074");
-          return json(request, { id: "https://api.douban.com/movie/26266893" });
+        if (url.pathname === "/api/v2/search/subjects") {
+          expect(url.hostname).toBe("frodo.douban.com");
+          expect(Object.fromEntries(url.searchParams)).toEqual({
+            alt: "json",
+            apikey: "test-douban-key",
+            count: "20",
+            need_types: "0",
+            q: "tt7605074",
+            start: "0",
+            type: "movie",
+          });
+          expect(request.headers?.referer).toContain("servicewechat.com/");
+          expect(request.headers?.["user-agent"]).toContain("MiniProgramEnv");
+          expect(request.method).toBe("GET");
+          expect(request.body).toBeUndefined();
+          return json(request, {
+            subjects: { items: [{ target_type: "movie", target_id: "26266893" }] },
+          });
+        }
+        if (url.pathname === "/api/v2/subject/26266893/desc") {
+          return json(request, { html: "<td>IMDb</td><td>tt7605074</td>" });
         }
         if (url.hostname === "frodo.douban.com") {
           expect(url.pathname).toBe("/api/v2/subject/26266893");
@@ -188,8 +206,9 @@ describe("discoverCandidates", () => {
     // Douban vendor IDs come from the app URI, so no platform page was fetched; only the
     // iQIYI `00` tvId was checked against its album.
     expect(outbound.httpRequests.map((r) => new URL(r.url).hostname).sort()).toEqual([
-      "api.douban.com",
       "api.so.360kan.com",
+      "frodo.douban.com",
+      "frodo.douban.com",
       "frodo.douban.com",
       "pcw-api.iqiyi.com",
       "search.video.iqiyi.com",
@@ -243,13 +262,18 @@ describe("discoverCandidates", () => {
       createFakeOutboundClient({
         fetchExternal(request) {
           const url = new URL(request.url);
-          if (url.hostname === "api.douban.com") {
-            const imdb = url.pathname.split("/").at(-1)!;
+          if (url.pathname === "/api/v2/search/subjects") {
+            const imdb = url.searchParams.get("q")!;
             const id = imdb === "tt2178782" && !seasonKnown ? undefined : subjects[imdb];
-            return json(
-              request,
-              id ? { id: `https://api.douban.com/movie/${id}` } : { code: 5000 },
+            return json(request, {
+              subjects: { items: id ? [{ target_type: "tv", target_id: id }] : [] },
+            });
+          }
+          if (url.pathname.endsWith("/desc")) {
+            const imdb = Object.keys(subjects).find((key) =>
+              url.pathname.endsWith(`/subject/${subjects[key]}/desc`),
             );
+            return json(request, { html: `<td>IMDb</td><td>${imdb}</td>` });
           }
           if (url.hostname === "frodo.douban.com") {
             const id = url.pathname.split("/").at(-1)!;
@@ -280,7 +304,9 @@ describe("discoverCandidates", () => {
     const douban = (r: Awaited<ReturnType<typeof discoverCandidates>>) =>
       r.candidates.filter((c) => c.sources.some((s) => s.source === "douban"));
     const lookups = (o: ReturnType<typeof createFakeOutboundClient>) =>
-      o.httpRequests.filter((r) => r.url.includes("/v2/movie/imdb/")).map((r) => r.url.slice(-9));
+      o.httpRequests
+        .filter((r) => r.url.includes("/api/v2/search/subjects"))
+        .map((r) => new URL(r.url).searchParams.get("q"));
 
     const seasonHit = outboundFor(true);
     const hit = await discoverCandidates(media, { outbound: seasonHit });
@@ -341,8 +367,8 @@ describe("discoverCandidates", () => {
     const withImdb = createFakeOutboundClient({
       fetchExternal(request) {
         const host = new URL(request.url).hostname;
-        if (host === "api.douban.com") {
-          return json(request, { msg: "movie_not_found", code: 5000 });
+        if (host === "frodo.douban.com") {
+          return json(request, { subjects: { items: [] } });
         }
         if (host === "api.so.360kan.com") {
           return json(request, { code: 0, msg: "ok", data: { longData: { rows: [] } } });
@@ -378,5 +404,83 @@ describe("discoverCandidates", () => {
       { source: "iqiyi_search", status: "error", reason: "missing_code" },
       { source: "youku_search", status: "error", reason: "unexpected_payload" },
     ]);
+  });
+});
+
+describe("Douban IMDb search", () => {
+  test("checks the IMDb field, not the search rank or a partial ID", async () => {
+    const client = createFakeOutboundClient({
+      fetchExternal(r) {
+        const path = new URL(r.url).pathname;
+        if (path.endsWith("/search/subjects"))
+          return json(r, {
+            subjects: {
+              items: [
+                { target_type: "movie", target_id: "100" },
+                { target_type: "movie", target_id: "101" },
+              ],
+            },
+          });
+        if (path.endsWith("/100/desc"))
+          return json(r, { html: "<td>IMDb</td><td>tt01111610</td>" });
+        return json(r, { html: "<td>IMDb</td>\n<td>tt0111161</td>" });
+      },
+    });
+    expect(await lookupDoubanSubjectByImdb("tt0111161", client)).toBe("101");
+    expect(client.httpRequests.map((r) => new URL(r.url).pathname)).toEqual([
+      "/api/v2/search/subjects",
+      "/api/v2/subject/100/desc",
+      "/api/v2/subject/101/desc",
+    ]);
+  });
+
+  test.each([
+    [403, { code: 103 }],
+    [429, {}],
+    [400, { code: 107 }],
+    [200, { banned: "login", subjects: { items: [] } }],
+    [200, { code: 103, subjects: { items: [] } }],
+    [200, { subjects: { items: [], show_more_subjects: true } }],
+    [200, { subjects: {} }],
+    [200, { subjects: { items: [{ target_type: "movie", target_id: "../bad" }] } }],
+  ] as const)(
+    "returns an error for blocked or malformed searches (%s, %j)",
+    async (status, body) => {
+      const client = createFakeOutboundClient({ fetchExternal: (r) => json(r, body, status) });
+      await expect(lookupDoubanSubjectByImdb("tt0111161", client)).rejects.toThrow();
+      expect(client.httpRequests).toHaveLength(1);
+    },
+  );
+
+  test("an unreadable subject cannot turn into a confirmed miss", async () => {
+    const client = createFakeOutboundClient({
+      fetchExternal: (r) =>
+        json(
+          r,
+          r.url.includes("/search/subjects?")
+            ? { subjects: { items: [{ target_type: "tv", target_id: "100" }] } }
+            : { html: "<table></table>" },
+        ),
+    });
+    await expect(lookupDoubanSubjectByImdb("tt0111161", client)).rejects.toThrow();
+  });
+
+  test("caps detail requests and leaves a truncated search unresolved", async () => {
+    const client = createFakeOutboundClient({
+      fetchExternal(r) {
+        if (r.url.includes("/search/subjects?")) {
+          const items = ["1", "2", "3", "4"].map((id) => ({
+            target_type: "movie",
+            target: { id },
+          }));
+          return json(r, { subjects: { items } });
+        }
+        return json(r, { html: "<td>IMDb</td><td>tt0111161</td>" });
+      },
+    });
+    await expect(lookupDoubanSubjectByImdb("tt12042730", client)).rejects.toThrow(
+      "douban_imdb_unverified",
+    );
+    expect(client.httpRequests).toHaveLength(4);
   });
 });

@@ -105,8 +105,13 @@ function httpStub(
       startYear: 1999,
     });
   }
-  if (url.hostname === "api.douban.com" && url.pathname === "/v2/movie/imdb/tt0137523") {
-    return json(request.url, { id: "https://api.douban.com/movie/1292000" });
+  if (url.pathname === "/api/v2/search/subjects" && url.searchParams.get("q") === "tt0137523") {
+    return json(request.url, {
+      subjects: { items: [{ target_type: "movie", target_id: "1292000" }] },
+    });
+  }
+  if (url.pathname.endsWith("/subject/1292000/desc")) {
+    return json(request.url, { html: "<td>IMDb</td><td>tt0137523</td>" });
   }
   if (url.hostname === "frodo.douban.com" && url.pathname.endsWith("/subject/1292000")) {
     return json(request.url, {
@@ -1231,13 +1236,18 @@ describe("catalog-group exploration", () => {
         if (url.pathname.endsWith("/tv/1399/season/2/episode/1/external_ids")) {
           return json(request.url, { imdb_id: "tt1971833" });
         }
-        const imdb = url.pathname.match(/^\/v2\/movie\/imdb\/(tt\d+)$/)?.[1];
-        if (url.hostname === "api.douban.com" && imdb) {
+        const imdb = url.searchParams.get("q");
+        if (url.pathname === "/api/v2/search/subjects" && imdb) {
           const subject = subjects[imdb];
-          return json(
-            request.url,
-            subject ? { id: `https://api.douban.com/movie/${subject.id}` } : { code: 5000 },
+          return json(request.url, {
+            subjects: { items: subject ? [{ target_type: "tv", target_id: subject.id }] : [] },
+          });
+        }
+        if (url.pathname.endsWith("/desc")) {
+          const key = Object.keys(subjects).find((k) =>
+            url.pathname.endsWith(`/subject/${subjects[k]?.id}/desc`),
           );
+          return json(request.url, { html: `<td>IMDb</td><td>${key}</td>` });
         }
         const subjectId = url.pathname.match(/\/subject\/(\d+)$/)?.[1];
         const subject = Object.values(subjects).find((s) => s.id === subjectId);
@@ -1266,8 +1276,8 @@ describe("catalog-group exploration", () => {
     // The series ID (season 1's subject) is not asked once the season's own subject is found.
     expect(
       outbound.httpRequests
-        .filter((r) => r.url.includes("/v2/movie/imdb/"))
-        .map((r) => r.url.split("/").at(-1)),
+        .filter((r) => r.url.includes("/api/v2/search/subjects"))
+        .map((r) => new URL(r.url).searchParams.get("q")),
     ).toEqual(["tt1971833"]);
   });
 
@@ -2141,6 +2151,9 @@ describe("catalog-group exploration", () => {
 
     expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
     expect(systemPrompt).toContain("integer multiple");
+    expect(systemPrompt).toMatch(
+      /lookups that do not depend on each other's results in the same turn/,
+    );
     expect(toolReplies[0]).toMatchObject({ ok: false, error: "SEASON_NOT_PLACEABLE" });
     expect(await externalIds(testDb, mediaId)).toEqual([
       { namespace: "tmdb", native_id: "tv:311842", source: "agent" },
@@ -2385,6 +2398,8 @@ describe("catalog-group exploration", () => {
   // day; 「创造营2020」 (34456006, 10 期, from 2020-05-02) is tv:102964's S3 「创造营2020」, 19 parts
   // 「第1期（上）」… from that day. Neither count, year nor title places them by the older rules.
   interface PremiereGateCase {
+    /** The parent's own Douban entry on a season, for `parent` (#551). */
+    holds?: { doubanId: string; title: string; season: number; episodes: number; pubdate: string };
     doubanId: string;
     title: string;
     year: number;
@@ -2492,6 +2507,19 @@ describe("catalog-group exploration", () => {
             pubdate: c.pubdate,
             actors: c.cast.map((name) => ({ name })),
           });
+        if (
+          c.holds &&
+          url.hostname === "frodo.douban.com" &&
+          url.pathname.endsWith(`/subject/${c.holds.doubanId}`)
+        )
+          return json(request.url, {
+            title: c.holds.title,
+            year: String(c.year),
+            is_tv: true,
+            subtype: "tv",
+            episodes_count: c.holds.episodes,
+            pubdate: [c.holds.pubdate],
+          });
         if (request.namespace !== "tmdb") return null;
         if (url.pathname.endsWith("/search/tv")) return json(request.url, { results: [] });
         const episodeIds = new RegExp(`/tv/${c.tvId}/season/\\d+/episode/\\d+/external_ids$`);
@@ -2580,6 +2608,29 @@ describe("catalog-group exploration", () => {
         baseline: "douban",
       })
       .execute();
+    if (c.holds) {
+      const held = await ctx.testDb.writeDb
+        .insertInto("associations")
+        .values({
+          media_id: parent.id,
+          namespace: "douban",
+          native_id: c.holds.doubanId,
+          status: "confirmed",
+        })
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      await ctx.testDb.writeDb
+        .insertInto("segments")
+        .values({
+          association_id: held.id,
+          season: c.holds.season,
+          episode_start: 1,
+          episode_end: c.holds.episodes,
+          target_episode_start: 1,
+          baseline: "tmdb",
+        })
+        .execute();
+    }
     return { ...ctx, toolReplies, parentId: parent.id, prompt: () => systemPrompt };
   }
 
@@ -3269,6 +3320,107 @@ describe("catalog-group exploration", () => {
       error: "SEASON_NOT_PLACEABLE",
       reason: "premiere_title_season_conflict",
     });
+  });
+
+  // #551: 「护镖人 第七季」 (38931506, 84 集) is tv:327703's S7 (84), all seasons of 2026; Douban
+  // dates it 2026-09-15, S8's (72) first day. Its count, not that date, is evidence of the series.
+  const ESCORT_S7: PremiereGateCase = {
+    doubanId: "38931506",
+    title: "护镖人之无敌镖人，开局护送灭世帝女第七季",
+    year: 2026,
+    episodes: 84,
+    pubdate: ["2026-09-15(中国大陆)"],
+    cast: ["某演员"],
+    tvId: 327703,
+    seriesName: "护镖人",
+    seriesOriginalName: "护镖人之无敌镖人，开局护送灭世帝女！",
+    seasons: (
+      [
+        [1, 94, "2026-05-24"],
+        [7, 84, "2026-08-25"],
+        [8, 72, "2026-09-15"],
+      ] as const
+    ).map(([season, count, date]) => ({
+      season,
+      name: `第 ${season} 季`,
+      episodes: Array.from({ length: count }, (_, i): [string, string] => [`第 ${i + 1} 集`, date]),
+    })),
+    submitSeason: 7,
+  };
+  test("the season its title names at its exact count wins over the premiere's (#551)", async () => {
+    const { testDb, mediaId, runJobs, toolReplies, parentId } = await setupPremiereGate(ESCORT_S7, {
+      parent: true,
+    });
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies).toEqual([]);
+    const row = await testDb.readDb
+      .selectFrom("media")
+      .select("merged_into_media_id")
+      .where("id", "=", mediaId)
+      .executeTakeFirstOrThrow();
+    expect(row.merged_into_media_id).toBe(parentId);
+    const segments = await testDb.readDb
+      .selectFrom("segments")
+      .innerJoin("associations", "associations.id", "segments.association_id")
+      .select(["segments.season", "segments.episode_start", "segments.baseline"])
+      .where("associations.native_id", "=", ESCORT_S7.doubanId)
+      .execute();
+    expect(segments).toEqual([{ season: 7, episode_start: 1, baseline: "tmdb" }]);
+
+    // Submitted as the premiere's own season, it is no placement.
+    const other = await setupPremiereGate({ ...ESCORT_S7, submitSeason: 8 }, { parent: true });
+    expect(await other.runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(other.toolReplies[0]).toMatchObject({ ok: false, error: "SEASON_NOT_PLACEABLE" });
+  });
+
+  // #551: 「持械入宋：第四季」 (38903414) is dated 2026-09-10, tv:336651's S3's first day, both
+  // seasons of 100 episodes. The parent's entry there is 「第三季」, so its title says S4.
+  const ARMED_S4: PremiereGateCase = {
+    doubanId: "38903414",
+    title: "持械入宋：第四季",
+    year: 2026,
+    episodes: 100,
+    pubdate: ["2026-09-10(中国大陆)"],
+    cast: ["某演员"],
+    tvId: 336651,
+    seriesName: "持械入宋",
+    seasons: (
+      [
+        [2, "2026-08-22"],
+        [3, "2026-09-10"],
+        [4, "2026-09-16"],
+      ] as const
+    ).map(([season, date]) => ({
+      season,
+      name: `第 ${season} 季`,
+      episodes: Array.from({ length: 100 }, (_, i): [string, string] => [`第 ${i + 1} 集`, date]),
+    })),
+    submitSeason: 4,
+  };
+  test("the season named at one count wins only beside the entry the date is of (#551)", async () => {
+    const holds = {
+      doubanId: "38650437",
+      title: "持械入宋：第三季",
+      season: 3,
+      episodes: 100,
+      pubdate: "2026-09-01(中国大陆)",
+    };
+    const { testDb, mediaId, runJobs, toolReplies, parentId } = await setupPremiereGate(
+      { ...ARMED_S4, holds },
+      { parent: true },
+    );
+    expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(toolReplies).toEqual([]);
+    const row = await testDb.readDb
+      .selectFrom("media")
+      .select("merged_into_media_id")
+      .where("id", "=", mediaId)
+      .executeTakeFirstOrThrow();
+    expect(row.merged_into_media_id).toBe(parentId);
+
+    const alone = await setupPremiereGate(ARMED_S4, { parent: true });
+    expect(await alone.runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
+    expect(alone.toolReplies[0]).toMatchObject({ ok: false, error: "SEASON_NOT_PLACEABLE" });
   });
 
   // #435: TMDB names two same-year, same-count seasons 「第 5 季 夏篇」 and 「第 5 季 秋冬篇」

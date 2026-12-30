@@ -225,6 +225,9 @@ async function fetchViaEgress(
     if (nextTarget.host !== target.host) {
       headers.delete("authorization");
       headers.delete("cookie");
+      headers.delete("trakt-api-key");
+      headers.delete("x-api-key");
+      headers.delete("proxy-authorization");
     }
     target = nextTarget;
     if (

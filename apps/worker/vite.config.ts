@@ -22,6 +22,11 @@ export default defineConfig({
     tasks: {
       dev: { command: "vp dev", dependsOn: gen, cache: false },
       build: { command: "vp build", dependsOn: gen },
+      "build-agent": {
+        command: "bun build src/agent.ts --target=bun --outfile=dist/agent.js",
+        dependsOn: gen,
+        cache: { output: ["dist/agent.js"] },
+      },
       // --force: overwrite like `wrangler deploy` did; CI has no one to answer a prompt.
       deploy: { command: "vp build && cf deploy --prebuilt --force", dependsOn: gen, cache: false },
       test: { command: "vp test --run", dependsOn: genWithApi },

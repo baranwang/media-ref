@@ -1551,6 +1551,32 @@ describe("review agent (#75)", () => {
     expect(system).toContain("does not make them the feature");
   });
 
+  test("the review prompt does not veto a travel show's 「带你看」 episode title (#572)", async () => {
+    const ctx = track(await setup(approvesLikeLinglong));
+    await ctx.submit();
+    await ctx.drain();
+    const system = ctx.outbound.modelRequests[0]!.messages.find(
+      (m) => m.role === "system",
+    )!.content;
+    expect(system).toContain("a veto only when it says the entry is about a film or series");
+    expect(system).toContain("第2期：尼格买提月亮姐姐带你看延吉美景");
+    expect(system).toContain("A collection titled as a guide to the work stays a veto");
+  });
+
+  test("the review prompt keeps specials the catalog lists in season 0 out of the derivative veto (#591)", async () => {
+    const ctx = track(await setup(approvesLikeLinglong));
+    await ctx.submit();
+    await ctx.drain();
+    const system = ctx.outbound.modelRequests[0]!.messages.find(
+      (m) => m.role === "system",
+    )!.content;
+    expect(system).toContain("A special the catalog itself lists in season 0 is part of the work");
+    expect(system).toContain("向往的生活老友记");
+    // Fan works stay vetoed, and such a collection covers no regular season.
+    expect(system).toContain("The vetoes above on 同人, 导看, 解说");
+    expect(system).toContain("never covers a regular season");
+  });
+
   test("a model outage puts the review back for an hour instead of rejecting", async () => {
     const failing: ScriptedModel = () => {
       throw new Error("upstream 503");
@@ -4164,6 +4190,10 @@ describe("review agent: people comment, the agent verifies and replies (amendmen
     const system = ctx.outbound.modelRequests[0]!.messages.find((m) => m.role === "system")!;
     expect(system.content).toMatch(/comment/i);
     expect(system.content).toMatch(/verify/i);
+    // Lookups go out side by side, so a session does not spend a turn on each (#566).
+    expect(system.content).toMatch(
+      /lookups that do not depend on each other's results in the same turn/,
+    );
   });
 
   test("「这是第 8 季」 on a rejected request: the agent rejects with the correction, writes the lead and replies", async () => {
@@ -7757,4 +7787,532 @@ describe("review agent: 吉伊卡哇「第二季」corrected to season 1 from ep
     });
     expect(leads).toEqual([]);
   });
+});
+
+// 炫卡斗士之虫族危机 (#581): Douban 37468733 has 26 episodes and the year 2030, still to come; the
+// platforms released all 26 in 2026. The review rejected them for the year alone, not knowing today.
+function xuankaStub(collectionYear = 2026, catalogYear = "2030") {
+  return (request: ExternalHttpRequest): ExternalHttpResponse => {
+    if (request.namespace === "douban" && new URL(request.url).pathname.endsWith("/37468733")) {
+      return jsonResponse(request.url, {
+        id: "37468733",
+        title: "炫卡斗士之虫族危机",
+        original_title: "",
+        year: catalogYear,
+        type: "tv",
+        is_tv: true,
+        episodes_count: 26,
+      });
+    }
+    if (request.namespace === "bilibili" && request.url.includes("season_id=58100")) {
+      return jsonResponse(request.url, {
+        code: 0,
+        message: "success",
+        result: {
+          season_id: 58100,
+          title: "炫卡斗士之虫族危机",
+          type: 4,
+          ...premieredOn(`${collectionYear}-06-03 00:00:00`),
+          episodes: Array.from({ length: 26 }, (_, i) => ({
+            id: 5810000 + i,
+            title: String(i + 1),
+            long_title: i === 25 ? "时空旅行者的告别" : "",
+            badge: "",
+            badge_type: 0,
+            section_type: 0,
+            duration: 900000,
+          })),
+        },
+      });
+    }
+    return httpStub(request);
+  };
+}
+
+describe("review agent: a catalog year still to come (#581)", () => {
+  const handles: TestDbHandle[] = [];
+
+  afterEach(async () => {
+    while (handles.length > 0) {
+      await handles.pop()!.cleanup();
+    }
+  });
+
+  const run = async (
+    conclusion: (request: ModelInvocationRequest) => [string, ModelToolCall["arguments"]],
+    { stub = xuankaStub(), episodeEnd = 26 } = {},
+  ) => {
+    const model: ScriptedModel = (request) => {
+      const turn = turnOf(request);
+      return turn === 0
+        ? reply(turn, [
+            ["get_collection", { namespace: "bilibili", id: "ss58100" }],
+            ["get_catalog_season", { season: 1 }],
+          ])
+        : reply(turn, [conclusion(request)]);
+    };
+    const ctx = await setup(model, {}, createDefaultAdapterRegistry(), {}, stub);
+    handles.push(ctx.testDb);
+    const id = await ctx.submit("ss58100", {
+      targetExternalKey: "douban:37468733",
+      segments: [
+        { season: 1, episodeStart: 1, episodeEnd, targetEpisodeStart: 1, baseline: "douban" },
+      ],
+    });
+    await ctx.drain();
+    const messages = ctx.outbound.modelRequests[0]!.messages;
+    const prompt = messages.find((m) => m.role === "user")!.content;
+    return {
+      system: messages.find((m) => m.role === "system")!.content,
+      payload: JSON.parse(prompt.slice(prompt.indexOf("{"))) as Record<string, unknown>,
+      codes: conflictCodes(ctx.outbound.modelRequests[0]!),
+      cr: await ctx.changeRequest(id),
+    };
+  };
+  const approves = (request: ModelInvocationRequest): [string, ModelToolCall["arguments"]] => [
+    "approve",
+    {
+      reasons: conflictCodes(request).map((code) => ({
+        code,
+        reason: "豆瓣的 2030 年尚未到来，26 集已在 2026 年全部上线，是目录年份错误",
+      })),
+    },
+  ];
+  const rejects = (): [string, ModelToolCall["arguments"]] => [
+    "reject",
+    { opinion: "不是同一部作品" },
+  ];
+
+  test("炫卡斗士之虫族危机: the session is told the catalog's 2030 is still to come, and its approval holds", async () => {
+    const { system, payload, codes, cr } = await run(approves);
+    expect(codes).toEqual(["year_mismatch", "segment_year_mismatch"]);
+    expect(payload.futureCatalogYear).toEqual({ catalogYear: 2030, today: "2026-11-26" });
+    expect(system).toContain("is not by itself evidence of another work");
+    expect(system).toContain("when the title, type, episode count or people differ");
+    expect(cr.status).toBe("approved");
+  });
+
+  test("the future year approves nothing by itself: a session that finds another work still rejects", async () => {
+    const { payload, cr } = await run(rejects);
+    expect(payload.futureCatalogYear).toBeDefined();
+    expect(cr.status).toBe("rejected");
+  });
+
+  test("the future year lifts no code check: episodes the season does not have still cannot be approved", async () => {
+    const { payload, cr } = await run(approves, { episodeEnd: 27 });
+    expect(payload.futureCatalogYear).toBeDefined();
+    expect(cr).toMatchObject({
+      status: "rejected",
+      evidence: {
+        reviewAgent: { fallback: expect.stringContaining("non_overridable_conflict") },
+      },
+    });
+  });
+
+  test("a catalog year already here is an ordinary year conflict", async () => {
+    const { payload, codes } = await run(rejects, { stub: xuankaStub(2020, "2026") });
+    expect(codes).toContain("year_mismatch");
+    expect(payload).not.toHaveProperty("futureCatalogYear");
+  });
+
+  test("a coming season of a show with a season already out is not flagged as a wrong year", async () => {
+    // 妻子的浪漫旅行 with season 8 dated 2030 on TMDB, against a collection of the 2026 season.
+    const model: ScriptedModel = (request) => reply(turnOf(request), [rejects()]);
+    const ctx = await setup(model, {}, createDefaultAdapterRegistry(), {}, (request) => {
+      const response = httpStub(request);
+      return request.namespace === "tmdb"
+        ? { ...response, body: String(response.body).replaceAll("2026-03-01", "2030-03-01") }
+        : response;
+    });
+    handles.push(ctx.testDb);
+    await ctx.submit("ss77777", {
+      targetExternalKey: "tmdb:tv:70001",
+      segments: [
+        { season: 8, episodeStart: 1, episodeEnd: 10, targetEpisodeStart: 1, baseline: "tmdb" },
+      ],
+    });
+    await ctx.drain();
+    const request = ctx.outbound.modelRequests[0]!;
+    expect(conflictCodes(request)).toContain("segment_year_mismatch");
+    expect(request.messages.find((m) => m.role === "user")!.content).not.toContain(
+      "futureCatalogYear",
+    );
+  });
+});
+
+// Collections as listed live on 2026-12-26, for change requests the review agent had to reject
+// after checking them (c033aee3, 94cbf33d, 33145376).
+describe("review agent: correct mappings a code check refused (#573, #574, #575)", () => {
+  const handles: TestDbHandle[] = [];
+
+  afterEach(async () => {
+    while (handles.length > 0) {
+      await handles.pop()!.cleanup();
+    }
+  });
+
+  const episodesOf = (rows: ReadonlyArray<readonly [string, number, string]>) => ({
+    featureEpisodeCount: rows.length,
+    featureEpisodes: rows.map(([title, durationSeconds, airDate], i) => ({
+      index: i + 1,
+      title,
+      longTitle: title,
+      durationSeconds,
+      airDate,
+    })),
+  });
+  const collections: Record<string, CollectionInfo> = {
+    ss37835: {
+      namespace: "bilibili",
+      canonicalId: "ss37835",
+      title: "逃避虽可耻但有用 特别篇",
+      aliases: ["逃避虽可耻但有用"],
+      year: 2021,
+      mediaType: "tv",
+      ...episodesOf([["1", 7322, "2021-04-09"]]),
+    },
+    ijx52i2lw45t21t: {
+      namespace: "tencent",
+      canonicalId: "ijx52i2lw45t21t",
+      title: "沙丘之子",
+      year: 2003,
+      mediaType: "movie",
+      ...episodesOf([
+        ["沙丘之子（上）(原声版)", 4990, "2010-01-01"],
+        ["沙丘之子（中）(原声版)", 4968, "2010-01-01"],
+        ["沙丘之子（下）(原声版)", 5008, "2010-01-01"],
+        ["沙丘之子（上）(普通话版)", 4990, "2010-01-01"],
+        ["沙丘之子（中）(普通话版)", 4968, "2010-01-01"],
+        ["沙丘之子（下）(普通话版)", 5008, "2010-01-01"],
+      ]),
+    },
+    mzc00200ljlpzr3: {
+      namespace: "tencent",
+      canonicalId: "mzc00200ljlpzr3",
+      title: "五十公里桃花坞 第2季",
+      year: 2022,
+      mediaType: "tv",
+      ...episodesOf([
+        ["第1期：坞民齐聚海岛合睡大通铺，花式抢活内卷", 7646, "2022-06-19"],
+        ["第2期上：郭麒麟回归，桃花坞联欢会开启", 4745, "2022-06-26"],
+        ["第2期下：孟子义夸张翰版道明寺比王鹤棣演的好", 3972, "2022-06-26"],
+        ["第3期：汪苏泷变卷王？坞民集体挑战海上睡觉", 6384, "2022-07-03"],
+        ["第4期：沙滩运动会！宋丹丹王传君联手", 8225, "2022-07-10"],
+        ["第5期：桃花坞维密秀！宋丹丹携新西游记霸气入场", 7085, "2022-07-17"],
+        ["第6期上：王鹤棣为辣目争风吃醋，孟子义宋丹丹起冲突？", 4930, "2022-07-24"],
+        ["第6期下：李雪琴徐志胜史上最伤感脱口秀引泪崩", 3837, "2022-07-24"],
+        ["第7期上：三傻串吧开业！汪苏泷李雪琴650遇危机", 5175, "2022-07-31"],
+        ["第7期下：海边音乐会！汪苏泷催泪新歌首唱", 3945, "2022-07-31"],
+        ["第8期：宋丹丹回应尴尬9分钟，坞民水枪战玩儿嗨", 6892, "2022-08-07"],
+        ["第9期：王鹤棣吃醋郭麒麟，徐志胜汪苏泷踹开导演门", 7656, "2022-08-14"],
+        ["第10期：王鹤棣王传君凌晨大闹桃花坞惹哭宋丹丹", 8896, "2022-08-21"],
+      ]),
+    },
+  };
+  const SEASONS = [10, 13, 20, 20, 23, 24].map((count, i) => ({
+    season: i + 1,
+    episodeCount: count,
+    airYear: 2021 + i,
+  }));
+
+  /** TMDB as the issues give it; 桃花坞 S2's episodes air with the collection's entries. */
+  const tmdbStub =
+    (movieTitle: string) =>
+    (request: ExternalHttpRequest): ExternalHttpResponse => {
+      const { url } = request;
+      if (request.namespace === "douban" && url.includes("/35211578")) {
+        return jsonResponse(url, {
+          id: "35211578",
+          title: "月薪娇妻 新春SP",
+          original_title: "逃げるは恥だが役に立つ ガンバレ人類！新春スペシャル！！",
+          aka: ["逃避虽可耻但有用 特别篇"],
+          year: "2021",
+          pubdate: ["2021-01-02(日本)"],
+          type: "movie",
+          subtype: "movie",
+          is_tv: false,
+          durations: ["122分钟"],
+        });
+      }
+      if (url.includes("/movie/960478")) {
+        return jsonResponse(url, {
+          id: 960478,
+          title: movieTitle,
+          original_title: "逃げるは恥だが役に立つ ガンバレ人類！新春スペシャル！！",
+          release_date: "2021-01-02",
+          runtime: 122,
+          external_ids: { imdb_id: null },
+        });
+      }
+      if (url.includes("/tv/9156/season/1")) {
+        return jsonResponse(url, {
+          episodes: [1, 2, 3].map((n) => ({
+            episode_number: n,
+            name: `第 ${n} 集`,
+            air_date: `2003-03-${15 + n}`,
+            runtime: 88,
+          })),
+        });
+      }
+      if (url.includes("/tv/9156")) {
+        return jsonResponse(url, {
+          id: 9156,
+          name: "沙丘之子",
+          original_name: "Frank Herbert's Children of Dune",
+          first_air_date: "2003-03-16",
+          seasons: [{ season_number: 1, episode_count: 3, air_date: "2003-03-16" }],
+          external_ids: { imdb_id: null, tvdb_id: null },
+        });
+      }
+      if (url.includes("/tv/126398/season/2")) {
+        return jsonResponse(url, {
+          episodes: collections.mzc00200ljlpzr3!.featureEpisodes.map((ep) => ({
+            episode_number: ep.index,
+            name: `第 ${ep.index} 集`,
+            air_date: ep.airDate,
+          })),
+        });
+      }
+      if (url.includes("/tv/126398")) {
+        return jsonResponse(url, {
+          id: 126398,
+          name: "五十公里桃花坞",
+          original_name: "五十公里桃花坞",
+          first_air_date: "2021-05-23",
+          seasons: SEASONS.map((s) => ({
+            season_number: s.season,
+            episode_count: s.episodeCount,
+            air_date: `${s.airYear}-05-23`,
+          })),
+          external_ids: { imdb_id: null, tvdb_id: null },
+        });
+      }
+      return httpStub(request);
+    };
+
+  const start = async (
+    namespace: "bilibili" | "tencent",
+    nativeId: string,
+    { season = null as number | null, movieTitle = "逃避虽可耻但有用 新春特别篇", year = 0 } = {},
+  ) => {
+    let info: CollectionInfo = { ...collections[nativeId]!, ...(year ? { year } : {}) };
+    const adapter = {
+      ...(namespace === "bilibili" ? bilibiliAdapter : tencentAdapter),
+      fetchCollection: async () => ({ status: "found" as const, info }),
+    };
+    const model: ScriptedModel = (request) => {
+      const turn = turnOf(request);
+      if (turn === 0) {
+        return reply(turn, [
+          ["get_collection", { namespace, id: nativeId }],
+          ...(season === null
+            ? []
+            : [["get_catalog_season", { season }] as [string, ModelToolCall["arguments"]]]),
+        ]);
+      }
+      return reply(turn, [
+        [
+          "approve",
+          {
+            reasons: conflictCodes(request).map((code) => ({
+              code,
+              reason: "标题、年份、时长和播出日期与目录逐条核对一致",
+            })),
+          },
+        ],
+      ]);
+    };
+    const ctx = await setup(model, {}, createAdapterRegistry([adapter]), {}, tmdbStub(movieTitle));
+    handles.push(ctx.testDb);
+    const serve = (page: CollectionInfo) => {
+      info = page;
+    };
+    return { ...ctx, serve };
+  };
+  /** A recheck of the approved association against the same page. */
+  const recheck = async (ctx: Awaited<ReturnType<typeof start>>, nativeId: string) => {
+    const db = ctx.testDb.writeDb;
+    const { id } = await db
+      .selectFrom("associations")
+      .select("id")
+      .where("native_id", "=", nativeId)
+      .executeTakeFirstOrThrow();
+    const { job } = await enqueueJob(db, {
+      jobType: "invalidation_recheck",
+      payload: { associationId: id },
+      dedupeKey: `invalidation_recheck:${id}`,
+      runAfter: T0,
+    });
+    await ctx.drain();
+    return (await getJobById(db, job.id))!.result;
+  };
+
+  // The 豆瓣 entry stands for one that names the film 特别篇 only in its aliases.
+  test.each(["tmdb:movie:960478", "douban:35211578"])(
+    "逃避虽可耻但有用 新春特别篇 (%s): a TV film named 特别篇 is approved, and stays so on a recheck (#574)",
+    async (targetExternalKey) => {
+      const ctx = await start("bilibili", "ss37835");
+      const id = await ctx.submit("ss37835", { targetExternalKey, segments: [] });
+      await ctx.drain();
+      expect(conflictCodes(ctx.outbound.modelRequests[0]!)).toContain(
+        "media_type_platform_category",
+      );
+      expect((await ctx.changeRequest(id)).status).toBe("approved");
+      expect(await recheck(ctx, "ss37835")).toMatchObject({ outcome: "still_valid" });
+    },
+  );
+
+  test("a film approved by its 豆瓣 entry's alias stays so once the media gains a TMDB ID (#574)", async () => {
+    const ctx = await start("bilibili", "ss37835");
+    const id = await ctx.submit("ss37835", { targetExternalKey: "douban:35211578", segments: [] });
+    await ctx.drain();
+    expect((await ctx.changeRequest(id)).status).toBe("approved");
+    const { media_id } = await ctx.testDb.writeDb
+      .selectFrom("associations")
+      .select("media_id")
+      .where("native_id", "=", "ss37835")
+      .executeTakeFirstOrThrow();
+    await ctx.testDb.writeDb
+      .insertInto("associations")
+      .values({
+        media_id,
+        namespace: "tmdb",
+        native_id: "movie:960478",
+        status: "confirmed",
+        is_external_id: true,
+        source: "sync",
+      })
+      .execute();
+    expect(await recheck(ctx, "ss37835")).toMatchObject({ outcome: "still_valid" });
+  });
+
+  test("a 特别篇 of a film not named so stays a media_type_mismatch (#574)", async () => {
+    const ctx = await start("bilibili", "ss37835", { movieTitle: "逃避虽可耻但有用" });
+    const id = await ctx.submit("ss37835", {
+      targetExternalKey: "tmdb:movie:960478",
+      segments: [],
+    });
+    await ctx.drain();
+    expect(await ctx.changeRequest(id)).toMatchObject({
+      status: "rejected",
+      evidence: {
+        reviewAgent: {
+          fallback: expect.stringContaining("non_overridable_conflict: media_type_mismatch"),
+        },
+      },
+    });
+  });
+
+  test.each([
+    { targetEpisodeStart: 1, status: "approved" },
+    { targetEpisodeStart: 2, status: "rejected" },
+  ])(
+    "沙丘之子 from entry $targetEpisodeStart of its two language versions is $status (#575)",
+    async ({ targetEpisodeStart, status }) => {
+      const ctx = await start("tencent", "ijx52i2lw45t21t", { season: 1 });
+      const id = await ctx.submit("ijx52i2lw45t21t", {
+        targetExternalKey: "tmdb:tv:9156",
+        namespace: "tencent",
+        segments: [
+          { season: 1, episodeStart: 1, episodeEnd: 3, targetEpisodeStart, baseline: "tmdb" },
+        ],
+      });
+      await ctx.drain();
+      expect((await ctx.changeRequest(id)).status).toBe(status);
+      if (status === "approved") {
+        expect(await recheck(ctx, "ijx52i2lw45t21t")).toMatchObject({ outcome: "still_valid" });
+        // The page losing an entry of the version left unmapped is no longer what was approved.
+        const page = collections.ijx52i2lw45t21t!;
+        ctx.serve({
+          ...page,
+          featureEpisodeCount: 5,
+          featureEpisodes: page.featureEpisodes.slice(0, 5),
+        });
+        expect(await recheck(ctx, "ijx52i2lw45t21t")).toMatchObject({
+          outcome: "content_mismatch",
+        });
+      }
+    },
+  );
+
+  // `year` 2021 (a platform's upload or series year) leaves the gate a conflict for the model.
+  test.each([
+    { name: "at the gate", year: 2022, seasons: SEASONS, status: "approved", reviewed: false },
+    { name: "in review", year: 2021, seasons: SEASONS, status: "approved", reviewed: true },
+    {
+      name: "not where the media counts its seasons otherwise",
+      year: 2022,
+      seasons: SEASONS.map((s) => (s.season === 2 ? { ...s, episodeCount: 10 } : s)),
+      status: "rejected",
+      reviewed: true,
+    },
+  ])(
+    "五十公里桃花坞 S2 counted in Douban is checked against TMDB's parts $name (#573)",
+    async ({ year, seasons, status, reviewed }) => {
+      const ctx = await start("tencent", "mzc00200ljlpzr3", { season: 2, year });
+      const db = ctx.testDb.writeDb;
+      const media = await db
+        .insertInto("media")
+        .values({
+          type: "tv",
+          baseline: "douban",
+          title: "五十公里桃花坞6",
+          original_title: "五十公里桃花坞",
+          year: 2026,
+          seasons: JSON.stringify(seasons),
+        })
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      await db
+        .insertInto("associations")
+        .values({
+          status: "confirmed",
+          is_external_id: true,
+          media_id: media.id,
+          namespace: "tmdb",
+          native_id: "tv:126398",
+        })
+        .execute();
+      const id = await ctx.submit("mzc00200ljlpzr3", {
+        targetExternalKey: "tmdb:tv:126398",
+        namespace: "tencent",
+        segments: [
+          {
+            season: 2,
+            episodeStart: 1,
+            episodeEnd: 10,
+            targetEpisodeStart: 1,
+            baseline: "douban",
+          },
+        ],
+      });
+      // The media's own count bounds a submission: the request reads as c033aee3 did.
+      await db
+        .updateTable("change_requests")
+        .set({
+          segments: JSON.stringify([
+            {
+              season: 2,
+              episodeStart: 1,
+              episodeEnd: 13,
+              targetEpisodeStart: 1,
+              baseline: "douban",
+              nonLinear: false,
+              needsReview: false,
+            },
+          ]),
+        })
+        .where("id", "=", id)
+        .execute();
+      await ctx.drain();
+      const cr = await ctx.changeRequest(id);
+      expect(cr.status).toBe(status);
+      expect(ctx.outbound.modelRequests.length > 0).toBe(reviewed);
+      if (status === "rejected") {
+        expect(cr.evidence).toMatchObject({
+          reviewAgent: { fallback: "segment_split_installment_unverified" },
+        });
+      }
+    },
+  );
 });
