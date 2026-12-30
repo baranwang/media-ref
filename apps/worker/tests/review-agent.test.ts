@@ -2592,13 +2592,13 @@ describe("review agent: reject with correction (#76)", () => {
     "2019-11-30",
   ];
   const yinlangStub =
-    (count = 1): typeof httpStub =>
+    (count = 1, dates = yinlangDates): typeof httpStub =>
     (request) => {
       if (/\/tv\/70001\/season\/1/.test(request.url)) {
         return jsonResponse(request.url, {
-          episodes: yinlangDates.slice(0, count).map((air_date, i) => ({
+          episodes: dates.slice(0, count).map((air_date, i) => ({
             episode_number: i + 1,
-            name: i === 0 ? "第一期 2019-9-14" : `第 ${i + 1} 集`,
+            name: i === 0 && dates === yinlangDates ? "第一期 2019-9-14" : `第 ${i + 1} 集`,
             air_date,
           })),
         });
@@ -2615,31 +2615,37 @@ describe("review agent: reject with correction (#76)", () => {
       }
       return httpStub(request);
     };
-  const yinlangCollection = createAdapterRegistry([
-    {
-      ...bilibiliAdapter,
-      async fetchCollection(id, outbound) {
-        const result = await bilibiliAdapter.fetchCollection(id, outbound);
-        if (result.status !== "found") return result;
-        const featureEpisodes = yinlangDates.map((airDate, i) => ({
-          index: i + 1,
-          title: i === 10 ? "李宇春携《新物种》劲爆开场，袁娅维温柔献唱《故乡的云》" : "合伙人开唱",
-          airDate,
-          durationSeconds: 4000,
-        }));
-        return {
-          ...result,
-          info: {
-            ...result.info,
-            title: "音浪合伙人",
-            year: 2019,
-            featureEpisodes,
-            featureEpisodeCount: featureEpisodes.length,
-          },
-        };
+  const yinlangRegistry = (entries: { title: string; airDate: string }[]) =>
+    createAdapterRegistry([
+      {
+        ...bilibiliAdapter,
+        async fetchCollection(id, outbound) {
+          const result = await bilibiliAdapter.fetchCollection(id, outbound);
+          if (result.status !== "found") return result;
+          const featureEpisodes = entries.map((entry, i) => ({
+            ...entry,
+            index: i + 1,
+            durationSeconds: 4000,
+          }));
+          return {
+            ...result,
+            info: {
+              ...result.info,
+              title: "音浪合伙人",
+              year: 2019,
+              featureEpisodes,
+              featureEpisodeCount: featureEpisodes.length,
+            },
+          };
+        },
       },
-    },
-  ]);
+    ]);
+  const yinlangCollection = yinlangRegistry(
+    yinlangDates.map((airDate, i) => ({
+      title: i === 10 ? "李宇春携《新物种》劲爆开场，袁娅维温柔献唱《故乡的云》" : "合伙人开唱",
+      airDate,
+    })),
+  );
   const yinlangSegments: SegmentInput[] = [{ ...baijiaSegments[0]!, season: 1 }];
   const finaleReport = "新快报 2019-12-04：收官盛典李宇春《新物种》、袁娅维《故乡的云》";
   /** Fetches both sides (and a page, when told to), then concludes. */
@@ -2683,10 +2689,16 @@ describe("review agent: reject with correction (#76)", () => {
     };
   const reviewYinlang = async (
     model: ScriptedModel,
-    { page = finaleReport, count = 1, segments = yinlangSegments } = {},
+    {
+      page = finaleReport,
+      count = 1,
+      segments = yinlangSegments,
+      collection = yinlangCollection,
+      dates = yinlangDates,
+    } = {},
   ) => {
     const ctx = track(
-      await setup(model, {}, yinlangCollection, {}, yinlangStub(count), () => {
+      await setup(model, {}, collection, {}, yinlangStub(count, dates), () => {
         if (!page) throw new Error("fetch failed");
         return page;
       }),
@@ -2720,6 +2732,31 @@ describe("review agent: reject with correction (#76)", () => {
   test("音浪合伙人: a catalog season of two episodes still holds the approval back (#555)", async () => {
     const cr = await reviewYinlang(concludesYinlang(true, "approve"), { count: 2 });
     expect(cr).toMatchObject({
+      status: "rejected",
+      evidence: { reviewAgent: { concluded: "approve", fallback: "season_finale_unverified" } },
+    });
+  });
+
+  test("a catalog season cut off after five weekly broadcasts of ten, listed as 上 and 下, needs the page too (#593)", async () => {
+    const dates = Array.from({ length: 10 }, (_, i) =>
+      new Date(Date.UTC(2019, 7, 16 + 7 * i)).toISOString().slice(0, 10),
+    );
+    const collection = yinlangRegistry(
+      dates.flatMap((airDate) =>
+        ["上：合伙人开唱第一场", "下：合伙人开唱第二场", "爆笑加更：后台"].map((title) => ({
+          title,
+          airDate,
+        })),
+      ),
+    );
+    const options = { count: 5, dates, collection };
+    const verified = await reviewYinlang(concludesYinlang(true, "approve"), options);
+    expect(verified.evidence).toMatchObject({
+      gate: { conflicts: [{ code: "season_finale_unverified" }] },
+      reviewAgent: { verdict: "approve", fallback: null },
+    });
+    expect(verified.status).toBe("approved");
+    expect(await reviewYinlang(concludesYinlang(false, "approve"), options)).toMatchObject({
       status: "rejected",
       evidence: { reviewAgent: { concluded: "approve", fallback: "season_finale_unverified" } },
     });
