@@ -5,6 +5,8 @@ import {
   episodeHalf,
   episodeInstallment,
   hasVarietyExtraMarker,
+  isImmersiveHeadline,
+  isTrainingStory,
   isVarietyExtraCollection,
   isVarietyExtraEpisode,
   numberedPart,
@@ -766,16 +768,102 @@ function halfPairs(
   return pairs;
 }
 
+/** A season or part number in a name: 第一季, 第1部, Season 1, Series 1, S01, 1st season. */
+const SEASON_MARK_PATTERN =
+  /第\s*([0-9一二三四五六七八九十]{1,3})\s*(?:季|部(?!分))|\b(?:season|series)\s*(\d{1,2})\b|\bS(\d{1,2})\b|\b(\d{1,2})(?:st|nd|rd|th)\s+(?:season|series)\b/giu;
+
+/**
+ * What is left of a name, its marks taken off, that still speaks of seasons or parts: 第1-3季, 全三季,
+ * 3季, 上半季, 最终季, Season Two, Final Season, a range, 「… 上」 set apart at the end. A word of the title
+ * itself (「四季小火车」, 「The Four Seasons」, 「掌上」) is no such mark.
+ */
+const UNREAD_SEASON_PATTERN = new RegExp(
+  [
+    "第[^季]{1,8}季",
+    "[\\d全上中下前后半终本新首末尾]\\s*季",
+    "全[一二三四五六七八九十两]+季",
+    "[一二三四五六七八九十]\\s*[-~–—至到、&+]\\s*[一二三四五六七八九十]+\\s*季",
+    "\\b(?:seasons?|series)\\s+(?:\\d|(?:one|two|three|four|five|six|seven|eight|nine|ten|[ivx]+)\\b)",
+    "\\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|final|last|new)\\s+(?:season|series)\\b",
+    "\\d\\s*[-~–—至到、&+]\\s*\\d",
+    "(?:^|[^\\p{L}])[上中下]$",
+  ].join("|"),
+  "iu",
+);
+
+/** Every season a name speaks of, and the name without them; null when one cannot be read. */
+function seasonMarks(raw: string): { base: string; seasons: Set<number> } | null {
+  const name = raw.normalize("NFKC").trim();
+  const seasons = new Set<number>();
+  let unread = false;
+  const base = name.replace(SEASON_MARK_PATTERN, (_, cn?: string, ...rest: unknown[]) => {
+    const digits = rest.slice(0, 3).find((group) => typeof group === "string") as string;
+    const number = cn ? parseSmallNumeral(cn) : Number(digits);
+    if (number) seasons.add(number);
+    else unread = true;
+    return " ";
+  });
+  // A range (第1-3季, Season 1-2) leaves 季 or its other end behind.
+  if (unread || UNREAD_SEASON_PATTERN.test(base.trim()) || /[-~–—至到、&+]\s*\d+\s*$/u.test(base))
+    return null;
+  // A bare trailing number or roman numeral (「恰恰特快车2」, 「Ⅱ」) may name a season too.
+  const bare = titleSeasonSuffix(raw.trim())?.season;
+  if (bare) seasons.add(bare);
+  return { base: base.trim(), seasons };
+}
+
+/**
+ * Whether a name speaks of no season or part but this one, however it writes them (第二部, Series 2, S2,
+ * a bare trailing 2), and of no part of a season or extra cut; false when it cannot be read.
+ */
+function namesNoOtherSeason(name: string, season: number): boolean {
+  const marks = seasonMarks(name);
+  return (
+    marks !== null &&
+    [...marks.seasons].every((named) => named === season) &&
+    !namesNoWholeSeason(marks.base)
+  );
+}
+
+/**
+ * Whether the collection's aliases alone name this season (#624): Youku titles 恰恰特快车 S1 with the
+ * bare 「恰恰特快车」 and aliases it 「恰恰特快车 第一季」 and 「Chuggington Series 1」. At least one alias must be
+ * the collection's own title with this season explicitly (第N季, Season N) and nothing else, and
+ * no title or alias may speak of another (`namesNoOtherSeason`). The collection's year, where both are
+ * known, must be the season's.
+ */
+function aliasesNameSeason(info: CollectionInfo, season: number, airYear: number | null): boolean {
+  if (info.year && airYear !== null && info.year !== airYear) return false;
+  const names = [info.title, info.originalTitle, ...(info.aliases ?? [])].filter(
+    (name): name is string => !!name?.trim(),
+  );
+  return (
+    names.every((name) => namesNoOtherSeason(name, season)) &&
+    (info.aliases ?? []).some(
+      (alias) =>
+        titleSeasonNumber(alias) === season &&
+        bareName(seasonMarks(alias)?.base ?? "") === bareName(info.title),
+    )
+  );
+}
+
+/** An extra by its label, unless it may be a story named after training (`isTrainingStory`). */
+const isExtraButStory = (entry: FeatureEpisode) =>
+  isVarietyExtraEpisode(entry) && !isTrainingStory(entry);
+
 /**
  * Whether a collection reaches the finale of a season, one story per catalog episode, whose
  * stories the catalog names only in another script than the platform's labels (#412): TMDB lists
  * 托马斯和他的朋友们 S21 in English only, Youku and iQIYI in Chinese, so no title can find the finale.
  * Counts and lengths stand in only where the collection's title names this season (第21季,
- * 第二十一季), every catalog episode is named and lists a runtime, all alike, and the collection
- * holds at least as many entries as the catalog has episodes (and at most a few more), at least
- * that many each about one episode long; or every entry is half of one, 上 then 下 of the same
- * story, at least as many pairs as the catalog has episodes each running about one together. A
- * collection one entry short, of another season, or of entries running two episodes is no proof.
+ * 第二十一季), or, the title naming none, its aliases do (`aliasesNameSeason`, #624), the counts are
+ * exactly equal and the entries are the whole list, no two named alike; and neither a title naming
+ * it nor an alias beside it names another season. Every catalog episode must be named and list a
+ * runtime, all alike, and the collection hold at least as many entries as the catalog has episodes
+ * (and at most a few more), at least that many each about one episode long; or every entry is half
+ * of one, 上 then 下 of the same story, at least as many pairs as the catalog has episodes each
+ * running about one together. A collection one entry short, of another season, or of entries
+ * running two episodes is no proof.
  */
 function countedFinale(
   regular: readonly SeasonEpisode[],
@@ -783,9 +871,21 @@ function countedFinale(
   storyNames: (entry: FeatureEpisode) => readonly string[],
   info: CollectionInfo,
   season: number,
+  airYear: number | null,
 ): boolean {
   const count = regular.length;
-  if (count < 2 || isVarietyExtraCollection(info.title) || titleSeasonNumber(info.title) !== season)
+  if (count < 2 || isVarietyExtraCollection(info.title)) return false;
+  const titled = titleSeasonNumber(info.title);
+  if (
+    titled === null
+      ? !aliasesNameSeason(info, season, airYear) ||
+        wholeListing(info, isExtraButStory)?.length !== entries.length ||
+        info.featureEpisodeCount !== entries.length ||
+        !namedApart(entries, storyNames)
+      : titled !== season ||
+        !namesNoOtherSeason(info.title, season) ||
+        (info.aliases ?? []).some((alias) => (titleSeasonNumber(alias) ?? season) !== season)
+  )
     return false;
   const catalogNames = regular.map((ep) => subtitle(ep.title ?? "", info.title));
   if (catalogNames.some((name) => name === null)) return false;
@@ -802,7 +902,7 @@ function countedFinale(
     seconds / 60 / story >= ONE_EPISODE_RUNTIME_RATIO[0] &&
     seconds / 60 / story <= ONE_EPISODE_RUNTIME_RATIO[1];
   const enough = (n: number, long: number) =>
-    n >= count && n <= count + countedExtraEntries(count) && long >= count;
+    n >= count && n <= count + (titled === null ? 0 : countedExtraEntries(count)) && long >= count;
   if (enough(entries.length, entries.filter((ep) => oneEpisode(ep.durationSeconds ?? 0)).length))
     return true;
   const pairs = halfPairs(entries);
@@ -825,13 +925,16 @@ const TRAILER_OR_CLIP_PATTERN = /预告|花絮|片段|集锦|幕后|\b(?:trailer
  * The collection's entries in order when they are all of its list and all episodes: numbered 1..n
  * without a gap, none an extra, a trailer or a clip; null otherwise.
  */
-function wholeListing(info: CollectionInfo): FeatureEpisode[] | null {
+function wholeListing(
+  info: CollectionInfo,
+  isExtra: (entry: FeatureEpisode) => boolean = isVarietyExtraEpisode,
+): FeatureEpisode[] | null {
   const ordered = info.featureEpisodes.toSorted((a, b) => a.index - b.index);
   return ordered.length > 0 &&
     ordered.every(
       (ep, i) =>
         ep.index === i + 1 &&
-        !isVarietyExtraEpisode(ep) &&
+        !isExtra(ep) &&
         ![ep.title, ep.longTitle].some((label) => label && TRAILER_OR_CLIP_PATTERN.test(label)),
     )
     ? ordered
@@ -1150,6 +1253,10 @@ function otherVersionCut(entry: FeatureEpisode, collectionTitle: string): boolea
  * are known: an entry naming a part must name the catalog episode's (「超前聚会上：…」 for
  * 「超前聚会（上）」), one naming none stands for a catalog part only by its length, and an unsplit
  * catalog preview may be the platform's parts covering it whole, their lengths taken together.
+ * One broadcast before the finale may be headlined like an extra, 「沉浸式感受旋律里的烟火暖意！…」 (#622,
+ * `isImmersiveHeadline`): only where no other broadcast is dated within DATED_BROADCAST_DAYS of the
+ * catalog episode, and the one entry so headlined there runs its listed runtime to within
+ * DATED_RUNTIME_SHARE. A second such episode is a series of extras, not a headline, and refused.
  * A collection missing the finale's day, a season dated weeks or a year apart, or a finale day
  * holding only extras or short cuts does not reach the finale.
  */
@@ -1189,6 +1296,24 @@ function airDatesReachFinale(
     const at = dayOf(entry.airDate);
     if (!Number.isNaN(at)) byDay.set(at, [...(byDay.get(at) ?? []), entry]);
   }
+  const headlines = entries.filter(
+    (entry) => isImmersiveHeadline(entry) && !otherVersionCut(entry, collectionTitle),
+  );
+  /** Whether the broadcast of `ep` is the lone entry headlined like an extra near its date (#622). */
+  const headlinedBroadcast = (ep: SeasonEpisode, at: number) => {
+    const near = headlines.filter(
+      (entry) => Math.abs(dayOf(entry.airDate) - at) <= DATED_BROADCAST_DAYS * dayMs,
+    );
+    const plain = [0, -DATED_BROADCAST_DAYS, DATED_BROADCAST_DAYS].some((offset) =>
+      byDay.has(at + offset * dayMs),
+    );
+    return (
+      !plain &&
+      near.length === 1 &&
+      !PREVIEW_CLIP_PATTERN.test(near[0]!.title ?? "") &&
+      runsFor(ep.runtimeMinutes, near) === true
+    );
+  };
   const slotRuntime = listsSlotRuntime(regular);
   /** The installment an entry's labels name; undefined when its labels name different ones. */
   const labelled = (entry: FeatureEpisode): { number: number; part: string } | null | undefined => {
@@ -1402,6 +1527,7 @@ function airDatesReachFinale(
     return assign(0);
   };
   const passedOver: SeasonEpisode[] = [];
+  let headlined = 0;
   for (const [i, { episodes, at }] of installments.entries()) {
     let number: number | null | false = false;
     for (const offset of [0, -DATED_BROADCAST_DAYS, DATED_BROADCAST_DAYS]) {
@@ -1414,6 +1540,13 @@ function airDatesReachFinale(
         passedOver.push(...episodes);
         continue;
       }
+      if (
+        i < installments.length - 1 &&
+        episodes.length === 1 &&
+        headlinedBroadcast(episodes[0]!, at) &&
+        ++headlined === 1
+      )
+        continue;
       return false;
     }
     if (number !== null && number !== expectedNumber(episodes)) return false;
@@ -1668,12 +1801,19 @@ function matchesSeasonEpisodes(
     labeledEpisodes.size === 0 &&
     (countedFinale(
       regular,
+      // An entry named 「…训练…」 is a story only where the collection holds exactly one entry for each
+      // catalog episode, so that each must run one episode's length (#624).
       featureEpisodes
-        .filter((ep) => !isVarietyExtraEpisode(ep))
+        .filter((ep) =>
+          featureEpisodes.length === regular.length
+            ? !isExtraButStory(ep)
+            : !isVarietyExtraEpisode(ep),
+        )
         .toSorted((a, b) => a.index - b.index),
       (ep) => storyNames([ep.title, ep.longTitle]),
       info,
       scope.season,
+      catalog.seasons.find((s) => s.season === scope.season)?.airYear ?? null,
     ) ||
       splitTitlesFinale(regular, info, scope.season) ||
       (finishedLongAgo(finale, catalog) &&

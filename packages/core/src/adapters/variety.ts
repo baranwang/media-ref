@@ -105,6 +105,47 @@ export function isVarietyExtraEpisode(episode: FeatureEpisode): boolean {
   );
 }
 
+/** A headline's opening clause, 「沉浸式感受旋律里的烟火暖意」, then the punctuation that ends it. */
+const IMMERSIVE_HEADLINE_PATTERN = /^沉浸式([^\s:：，,。！!？?、～~|｜（(]{4,})[，,。！!？?]/u;
+
+/**
+ * Whether an entry `isVarietyExtraEpisode` takes for an extra may instead be a broadcast whose
+ * editorial headline merely opens with 「沉浸式」: Youku's 「沉浸式感受旋律里的烟火暖意！陈小春哽咽献唱
+ * 粤语版《父亲》」 is the 11th broadcast of 国乐无双 (#622). Its only label must be a sentence, with no
+ * name set apart by a colon or space, and name no extra or version (陪看, 纯享 … anywhere, 版 in the
+ * opening clause). The words alone prove no broadcast: a caller must check its date and length too.
+ */
+export function isImmersiveHeadline(episode: FeatureEpisode): boolean {
+  const [label, ...others] = labels(episode);
+  if (!label || others.some((other) => other !== label) || /[:：\s]/u.test(label)) return false;
+  const clause = label.match(IMMERSIVE_HEADLINE_PATTERN)?.[1];
+  return (
+    !!clause &&
+    !clause.includes("版") &&
+    !hasVarietyExtraMarker(label) &&
+    !EXTRA_PREFIX_PATTERN.test(label.slice("沉浸式".length))
+  );
+}
+
+/**
+ * Whether an entry `isVarietyExtraEpisode` takes for an extra only because its name holds 「训练」 may be a
+ * story so named: 「可可的小狗训练」 and the closing 「哈里森的训练时间」 of 恰恰特快车 S1 (#624). 训练室 and 训练营
+ * stay extras, as does a name set apart by a colon or space. The words alone prove no episode: a
+ * caller must check the collection's count and lengths too.
+ */
+export function isTrainingStory(episode: FeatureEpisode): boolean {
+  const all = labels(episode);
+  return (
+    all.length > 0 &&
+    all.every(
+      (label) =>
+        !/[:：\s]/u.test(label) &&
+        !hasVarietyExtraMarker(label) &&
+        !EXTRA_PREFIX_PATTERN.test(label.replace(/训练(?![室营])/gu, "")),
+    )
+  );
+}
+
 export interface EpisodeInstallment {
   number: number;
   /** 上, 中 or 下; "" when the label has none. */
