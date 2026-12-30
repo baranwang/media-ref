@@ -772,8 +772,24 @@ function halfPairs(
 const SEASON_MARK_PATTERN =
   /第\s*([0-9一二三四五六七八九十]{1,3})\s*(?:季|部(?!分))|\b(?:season|series)\s*(\d{1,2})\b|\bS(\d{1,2})\b|\b(\d{1,2})(?:st|nd|rd|th)\s+(?:season|series)\b/giu;
 
-/** What is left of a name, its marks taken off, that still speaks of seasons: 第1-3季, Season Two. */
-const UNREAD_SEASON_PATTERN = /季|\b(?:seasons?|series)\b|\d\s*[-~–—至到、&+]\s*\d|[上中下]$/iu;
+/**
+ * What is left of a name, its marks taken off, that still speaks of seasons or parts: 第1-3季, 全三季,
+ * 3季, 上半季, 最终季, Season Two, Final Season, a range, 「… 上」 set apart at the end. A word of the title
+ * itself (「四季小火车」, 「The Four Seasons」, 「掌上」) is no such mark.
+ */
+const UNREAD_SEASON_PATTERN = new RegExp(
+  [
+    "第[^季]{1,8}季",
+    "[\\d全上中下前后半终本新首末尾]\\s*季",
+    "全[一二三四五六七八九十两]+季",
+    "[一二三四五六七八九十]\\s*[-~–—至到、&+]\\s*[一二三四五六七八九十]+\\s*季",
+    "\\b(?:seasons?|series)\\s+(?:\\d|(?:one|two|three|four|five|six|seven|eight|nine|ten|[ivx]+)\\b)",
+    "\\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|final|last|new)\\s+(?:season|series)\\b",
+    "\\d\\s*[-~–—至到、&+]\\s*\\d",
+    "(?:^|[^\\p{L}])[上中下]$",
+  ].join("|"),
+  "iu",
+);
 
 /** Every season a name speaks of, and the name without them; null when one cannot be read. */
 function seasonMarks(raw: string): { base: string; seasons: Set<number> } | null {
@@ -864,6 +880,7 @@ function countedFinale(
     titled === null
       ? !aliasesNameSeason(info, season, airYear) ||
         wholeListing(info, isExtraButStory)?.length !== entries.length ||
+        info.featureEpisodeCount !== entries.length ||
         !namedApart(entries, storyNames)
       : titled !== season ||
         !namesNoOtherSeason(info.title, season) ||
