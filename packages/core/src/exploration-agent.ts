@@ -3491,6 +3491,9 @@ function createTmdbLookup(
   ) => {
     // A film the agent inspected holds no season, whatever its titles.
     if (rival.type !== candidate.type) return false;
+    // Nor does a show whose external IDs already say it is another work.
+    const identity = evaluateTmdbIdentityMatch(ctx.media, source, finds, rival);
+    if ("reason" in identity && identity.reason === "external_id_conflict") return false;
     const titles = countMatchedIndependentTitles(ctx.media, source, rival);
     if (titles === 0) return false;
     const listed = rival.snapshot.seasons.find((s) => s.season === season);
