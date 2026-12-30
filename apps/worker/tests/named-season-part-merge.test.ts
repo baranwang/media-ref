@@ -33,6 +33,8 @@ interface Series {
   seasons: Season[];
   /** Each season's runs: from episode n, weekly (or `step` days apart) from that date. */
   runs: Record<number, [firstEpisode: number, date: string, step?: number][]>;
+  /** TMDB's names of the seasons that have one of their own. */
+  names?: Record<number, string>;
 }
 const DR_STONE: Series = {
   tmdb: "tv:86031",
@@ -672,7 +674,7 @@ function httpStub(series: Series, entries: readonly Entry[]) {
             season_number: s.season,
             episode_count: s.episodeCount,
             air_date: s.airYear === null ? null : `${s.airYear}-01-01`,
-            name: `第 ${s.season} 季`,
+            name: series.names?.[s.season] ?? `第 ${s.season} 季`,
           })),
           external_ids: { imdb_id: series.imdb },
         });
@@ -1218,4 +1220,75 @@ describe("the season re-check moves an entry to the season its title names (#548
       result: { outcome: "kept", reason: "no_single_season" },
     });
   });
+});
+
+// tv:45790 on 2026-12-30: the parent holds S5's Part.2 alone.
+const JOJO: Series = {
+  tmdb: "tv:45790",
+  imdb: "tt2359704",
+  title: "JOJO的奇妙冒险",
+  originalTitle: "ジョジョの奇妙な冒険",
+  baseline: "tmdb",
+  seasons: [
+    [26, 2012],
+    [48, 2014],
+    [39, 2016],
+    [39, 2018],
+    [38, 2022],
+    [24, 2026],
+  ].map(([episodeCount, airYear], i) => ({
+    season: i + 1,
+    episodeCount: episodeCount!,
+    airYear: airYear!,
+  })),
+  runs: {
+    5: [
+      [1, "2022-01-08"],
+      [13, "2022-10-08"],
+      [25, "2023-01-07"],
+    ],
+  },
+  names: { 4: "黄金之风篇", 5: "石之海篇", 6: "飙马野郎篇" },
+};
+const STONE_OCEAN_3: Entry = {
+  id: "36056267",
+  title: "JOJO的奇妙冒险 石之海 Part.3",
+  originalTitle: "ジョジョの奇妙な冒険 ストーンオーシャン 第3クール",
+  episodes: 14,
+  year: 2022,
+  premiere: "2022-12-01",
+};
+const STONE_OCEAN_2: Mapped = { id: "35819151", title: null, episodes: 12, segment: [5, 13, 24] };
+
+describe("a conflict exploration left on an arc's part is retried (#629)", () => {
+  const retry = async (entry: Entry, mapped: Mapped[], series = JOJO) => {
+    const db = await freshDb();
+    const parentId = await addParent(db, series, mapped);
+    const orphanId = await addOrphan(db, entry);
+    await converge(db, series, entry, orphanId, parentId, "conflicting_catalog_association:douban");
+    return { merged: (await mergedInto(db, orphanId)) === parentId, db };
+  };
+
+  test("石之海 Part.3 merges on S5 E25–38, also dated by its broadcast", async () => {
+    for (const over of [{}, { year: 2023, premiere: null }, { premiere: "2023-01-07" }]) {
+      const { merged, db } = await retry({ ...STONE_OCEAN_3, ...over }, [STONE_OCEAN_2]);
+      expect(merged).toBe(true);
+      expect(await segmentsOf(db, "36056267")).toEqual(["tmdb/S5:25-38@1"]);
+      expect(await segmentsOf(db, "35819151")).toEqual(["tmdb/S5:13-24@1"]);
+    }
+  }, 20_000);
+
+  test("a part aired two years after the arc began merges by its first episode's year", async () => {
+    const late = { ...STONE_OCEAN_3, year: 2024, premiere: null };
+    const runs = { ...JOJO.runs, 5: [...JOJO.runs[5]!.slice(0, 2), [25, "2024-01-06"]] };
+    const { merged, db } = await retry(late, [STONE_OCEAN_2], { ...JOJO, runs } as Series);
+    expect(merged).toBe(true);
+    expect(await segmentsOf(db, "36056267")).toEqual(["tmdb/S5:25-38@1"]);
+  }, 20_000);
+
+  test("it stays apart while Part.2 isn't mapped, or in a year its episodes didn't air", async () => {
+    expect((await retry(STONE_OCEAN_3, [])).merged).toBe(false);
+    const late = { ...STONE_OCEAN_3, year: 2024, premiere: null };
+    expect((await retry(late, [STONE_OCEAN_2])).merged).toBe(false);
+  }, 20_000);
 });

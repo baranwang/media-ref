@@ -65,6 +65,13 @@ export interface CatalogEntryPremiere {
    * aired weekly from 2023-04-12 and E12 a year later, so 11. Set only for a premiere on episode 1.
    */
   firstBatchEpisodes?: number;
+  /**
+   * How many episodes that season aired in its first year, when its one long break follows them
+   * (#627): tv:615's S6 is two of Douban's seasons, E1–13 of 2010 and E14–26 from 2011-06, so 13.
+   * Unlike `firstBatchEpisodes` it reaches past a shorter break (`firstYearRunLength`). Set only
+   * for a premiere on episode 1.
+   */
+  firstYearEpisodes?: number;
 }
 
 /**
@@ -115,8 +122,9 @@ export function locateCatalogEntryPremiere(
     if (new Set(hits.map((h) => h.season)).size > 1) return null;
     const first = hits.reduce((a, b) => (b.episode < a.episode ? b : a));
     const seasonEpisodes = seasonEpisodesWithoutPlaceholders(first.season, episodes, now);
-    const firstBatchEpisodes =
-      first.episode === 1 ? firstBatchLength(episodes.get(first.season) ?? []) : null;
+    const premiered = first.episode === 1 ? (episodes.get(first.season) ?? []) : [];
+    const firstBatchEpisodes = firstBatchLength(premiered);
+    const firstYearEpisodes = firstYearRunLength(premiered);
     return {
       season: first.season,
       firstEpisode: first.episode,
@@ -124,6 +132,7 @@ export function locateCatalogEntryPremiere(
       airDate: first.airDate,
       ...(seasonEpisodes === null ? {} : { seasonEpisodes }),
       ...(firstBatchEpisodes === null ? {} : { firstBatchEpisodes }),
+      ...(firstYearEpisodes === null ? {} : { firstYearEpisodes }),
     };
   }
   return locateLeadInPremiere(dates, episodes, now);
@@ -146,6 +155,33 @@ function firstBatchLength(
     previous = aired;
   }
   return null;
+}
+
+/**
+ * The episodes of a season's first broadcast run where that run is its first calendar year (#627):
+ * E1 to the last episode of E1's year, when the break after it is the season's one long break, at
+ * least `BATCH_BREAK_DAYS` and twice any other. Futurama's S6 aired E1–12 weekly to 2010-09-02, a
+ * holiday special as E13 on 2010-11-21, 80 days later, and E14 on 2011-06-23, 214 days after that:
+ * 13, where `firstBatchLength` stops at the special. A season of several like breaks has no such
+ * run. Null as well when an episode is missing, undated or dated before its predecessor.
+ */
+function firstYearRunLength(
+  episodes: readonly { episode: number; airDate: string | null }[],
+): number | null {
+  const list = episodes.toSorted((a, b) => a.episode - b.episode);
+  const days = list.map(({ airDate }) =>
+    airDate ? Date.parse(`${airDate}T00:00:00Z`) / DAY_MS : Number.NaN,
+  );
+  if (list.some((ep, i) => ep.episode !== i + 1) || days.some(Number.isNaN)) return null;
+  const year = list[0]?.airDate?.slice(0, 4);
+  const end = list.findIndex((ep) => ep.airDate!.slice(0, 4) !== year);
+  if (end < 1) return null;
+  // `breaks[i]` lies before episode i + 2.
+  const breaks = days.slice(1).map((day, i) => day - days[i]!);
+  if (breaks.some((b) => b < 0)) return null;
+  const after = breaks[end - 1]!;
+  const longestOther = Math.max(0, ...breaks.filter((_, i) => i !== end - 1));
+  return after >= BATCH_BREAK_DAYS && after >= 2 * longestOther ? end : null;
 }
 
 /**
