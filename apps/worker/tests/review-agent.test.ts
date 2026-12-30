@@ -1551,6 +1551,18 @@ describe("review agent (#75)", () => {
     expect(system).toContain("does not make them the feature");
   });
 
+  test("the review prompt does not veto a travel show's 「带你看」 episode title (#572)", async () => {
+    const ctx = track(await setup(approvesLikeLinglong));
+    await ctx.submit();
+    await ctx.drain();
+    const system = ctx.outbound.modelRequests[0]!.messages.find(
+      (m) => m.role === "system",
+    )!.content;
+    expect(system).toContain("a veto only when it says the entry is about a film or series");
+    expect(system).toContain("第2期：尼格买提月亮姐姐带你看延吉美景");
+    expect(system).toContain("A collection titled as a guide to the work stays a veto");
+  });
+
   test("the review prompt keeps specials the catalog lists in season 0 out of the derivative veto (#591)", async () => {
     const ctx = track(await setup(approvesLikeLinglong));
     await ctx.submit();
