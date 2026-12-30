@@ -220,8 +220,8 @@ function createHttpStub({
         })),
       });
     }
-    if (url.hostname === "api.douban.com") {
-      return jsonResponse(request.url, { msg: "movie_not_found", code: 5000 });
+    if (url.pathname === "/api/v2/search/subjects") {
+      return jsonResponse(request.url, { subjects: { items: [] } });
     }
     if (url.hostname === "search.youku.com") {
       return jsonResponse(request.url, { message: "success", pageComponentList: [] });
@@ -2284,8 +2284,8 @@ describe("Exploration agent: discover → judge → gate", () => {
             },
           });
         }
-        if (url.hostname === "api.douban.com") {
-          return jsonResponse(request.url, { msg: "not_found", code: 5000 });
+        if (url.pathname === "/api/v2/search/subjects") {
+          return jsonResponse(request.url, { subjects: { items: [] } });
         }
         if (url.hostname === "search.youku.com") {
           return jsonResponse(request.url, { message: "success", pageComponentList: [] });
@@ -2636,8 +2636,8 @@ describe("Exploration agent: discover → judge → gate", () => {
             },
           });
         }
-        if (url.hostname === "api.douban.com") {
-          return jsonResponse(request.url, { msg: "not_found", code: 5000 });
+        if (url.pathname === "/api/v2/search/subjects") {
+          return jsonResponse(request.url, { subjects: { items: [] } });
         }
         if (url.hostname === "search.youku.com") {
           return jsonResponse(request.url, { message: "success", pageComponentList: [] });
@@ -2875,8 +2875,8 @@ describe("Exploration agent: discover → judge → gate", () => {
             },
           });
         }
-        if (url.hostname === "api.douban.com") {
-          return jsonResponse(request.url, { msg: "not_found", code: 5000 });
+        if (url.pathname === "/api/v2/search/subjects") {
+          return jsonResponse(request.url, { subjects: { items: [] } });
         }
         if (url.hostname === "search.youku.com") {
           return jsonResponse(request.url, { message: "success", pageComponentList: [] });
@@ -3064,8 +3064,8 @@ describe("Exploration agent: discover → judge → gate", () => {
         if (url.hostname === "api.so.360kan.com") {
           return jsonResponse(request.url, { code: 0, data: { longData: { rows: [] } } });
         }
-        if (url.hostname === "api.douban.com") {
-          return jsonResponse(request.url, { msg: "not_found", code: 5000 });
+        if (url.pathname === "/api/v2/search/subjects") {
+          return jsonResponse(request.url, { subjects: { items: [] } });
         }
         if (url.hostname === "search.youku.com") {
           return jsonResponse(request.url, { message: "success", pageComponentList: [] });
