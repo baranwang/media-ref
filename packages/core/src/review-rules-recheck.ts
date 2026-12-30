@@ -311,7 +311,7 @@ export function createReviewRulesRecheckJobHandler(
       ? catalogRuntimeSeconds(
           Object.entries(withEpisodes.seasonEpisodes ?? {})
             .filter(([season]) => mappedSeasons.has(Number(season)))
-            .flatMap(([, episodes]) => episodes),
+            .map(([, episodes]) => episodes),
         )
       : null;
     const seasonEpisodeCount = (season: number) =>
