@@ -77,6 +77,7 @@ import {
 } from "./exploration-agent.ts";
 import {
   DEFAULT_EXPLORATION_DAILY_TOKEN_BUDGET,
+  type ExplorationSchedulerConfig,
   recordExplorationTokens,
 } from "./exploration-scheduler.ts";
 import {
@@ -267,7 +268,7 @@ export interface ReviewAgentJobOptions extends ReviewAgentConfig {
   tmdbConfig?: TmdbGatewayConfig;
   tmdbGateway?: TmdbGateway;
   /** The day's model token cap, shared with the exploration agent. */
-  dailyTokenBudget?: number;
+  dailyTokenBudget?: ExplorationSchedulerConfig["dailyTokenBudget"];
 }
 
 interface ReviewReason {
@@ -534,31 +535,33 @@ async function writeReplyInTx(
 }
 
 /**
- * Takes one of today's review slots; false when the daily count or the shared token cap is spent.
+ * Takes one review slot under the daily count and any local token cap.
  * One statement, so concurrent reviews cannot overshoot the count.
  */
 async function claimDailyReview(
   db: Db,
   now: Date,
   dailyBudget: number,
-  dailyTokenBudget: number,
+  dailyTokenBudget: ExplorationSchedulerConfig["dailyTokenBudget"],
 ): Promise<boolean> {
-  if (dailyBudget <= 0 || dailyTokenBudget <= 0) {
+  if (dailyBudget <= 0 || (dailyTokenBudget !== "gateway" && dailyTokenBudget <= 0)) {
     return false;
   }
   const row = await db
     .insertInto("exploration_daily_budget")
     .values({ budget_date: formatUtcDate(now), consumed: 0, review_consumed: 1, updated_at: now })
-    .onConflict((oc) =>
-      oc
+    .onConflict((oc) => {
+      const claim = oc
         .column("budget_date")
         .doUpdateSet({
           review_consumed: sql`exploration_daily_budget.review_consumed + 1`,
           updated_at: now,
         })
-        .where("exploration_daily_budget.review_consumed", "<", dailyBudget)
-        .where("exploration_daily_budget.tokens_used", "<", String(dailyTokenBudget)),
-    )
+        .where("exploration_daily_budget.review_consumed", "<", dailyBudget);
+      return dailyTokenBudget === "gateway"
+        ? claim
+        : claim.where("exploration_daily_budget.tokens_used", "<", String(dailyTokenBudget));
+    })
     .returning("review_consumed")
     .executeTakeFirst();
   return row !== undefined;
@@ -567,7 +570,7 @@ async function claimDailyReview(
 /**
  * Gives back the slot `claimDailyReview` took, for a session that decided nothing because the model
  * call failed: a gateway that rejects every call (#341) must not spend the day's reviews on
- * nothing. Its tokens stay counted, so the shared token cap still bounds the retries.
+ * nothing. Its tokens stay counted even when the gateway enforces the budget.
  */
 async function releaseDailyReview(db: Db, now: Date): Promise<void> {
   await db

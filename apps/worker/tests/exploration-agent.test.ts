@@ -1728,40 +1728,48 @@ describe("Exploration agent: discover → judge → gate", () => {
     expect(subjects).toEqual(["35000001"]);
   });
 
-  test("scheduling stops for the day once the agent's token budget is spent", async () => {
-    const testDb = await createTestDb();
-    handles.push(testDb);
-    const media = await testDb.writeDb
-      .insertInto("media")
-      .values({ type: "movie", baseline: "tmdb", title: "x", year: 2020, seasons: "[]" })
-      .returning("id")
-      .executeTakeFirstOrThrow();
-    await testDb.writeDb
-      .insertInto("demands")
-      .values({
-        media_id: media.id,
-        season: null,
-        namespace_group: "platform",
-        status: "open",
-        next_eligible_at: T0,
-        last_demanded_at: T0,
-      })
-      .execute();
-    await testDb.writeDb
-      .insertInto("exploration_daily_budget")
-      .values({ budget_date: "2026-11-24", consumed: 0, tokens_used: "1000", updated_at: T0 })
-      .execute();
-    const config = { dailyBudget: 10, dailyTokenBudget: 1000 };
+  test.each([1_000_000_002, "gateway"] as const)(
+    "after a local token stop, scheduling resumes with budget %s",
+    async (limit) => {
+      const testDb = await createTestDb();
+      handles.push(testDb);
+      const media = await testDb.writeDb
+        .insertInto("media")
+        .values({ type: "movie", baseline: "tmdb", title: "x", year: 2020, seasons: "[]" })
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      await testDb.writeDb
+        .insertInto("demands")
+        .values({
+          media_id: media.id,
+          season: null,
+          namespace_group: "platform",
+          status: "open",
+          next_eligible_at: T0,
+          last_demanded_at: T0,
+        })
+        .execute();
+      await testDb.writeDb
+        .insertInto("exploration_daily_budget")
+        .values({
+          budget_date: "2026-11-24",
+          consumed: 0,
+          tokens_used: "1000000001",
+          updated_at: T0,
+        })
+        .execute();
+      const config = { dailyBudget: 10, dailyTokenBudget: 1_000_000_001 };
 
-    const spent = await scheduleExplorationJobs(testDb.writeDb, { now: T0, config });
-    expect(spent.scheduledCount).toBe(0);
+      const spent = await scheduleExplorationJobs(testDb.writeDb, { now: T0, config });
+      expect(spent.scheduledCount).toBe(0);
 
-    const room = await scheduleExplorationJobs(testDb.writeDb, {
-      now: T0,
-      config: { ...config, dailyTokenBudget: 1001 },
-    });
-    expect(room.scheduledCount).toBe(1);
-  });
+      const room = await scheduleExplorationJobs(testDb.writeDb, {
+        now: T0,
+        config: { ...config, dailyTokenBudget: limit },
+      });
+      expect(room.scheduledCount).toBe(1);
+    },
+  );
 
   async function confirmBilibiliSeasonOne(testDb: TestDbHandle, mediaId: string) {
     const variant = await testDb.writeDb

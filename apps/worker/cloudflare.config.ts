@@ -1,5 +1,8 @@
 import { bindings, defineConfig, triggers } from "cf/config";
-import { parseDockerAgentJobs } from "./src/agent-jobs.ts";
+import { explorationLimits, parseDockerAgentJobs } from "./src/agent-jobs.ts";
+
+const dockerJobs = parseDockerAgentJobs(process.env.DOCKER_AGENT_JOBS);
+const limits = explorationLimits(dockerJobs, process.env);
 
 export default defineConfig({
   worker: {
@@ -34,10 +37,7 @@ export default defineConfig({
         // 15-minute wall clock, and an exploration job may take its full 5-minute budget.
         maxBatchSize: 1,
         maxBatchTimeout: 5,
-        // Shared by every job type. EXPLORATION_BATCH_SIZE sets how many explorations start per
-        // minute; this only has to keep up with them: 3 a minute for up to 5 minutes each is ~15
-        // at once, beside evidence checks, reviews and refreshes. Fewer slots left messages
-        // waiting in the queue until their jobs were superseded or ran out of attempts (#284).
+        // Leave room for evidence checks and refreshes when exploration falls back to the queue (#284).
         maxConcurrency: 30,
         name: "media-ref-jobs",
       }),
@@ -49,21 +49,13 @@ export default defineConfig({
       TMDB_ACCESS_TOKEN: bindings.secret(),
       TMDB_API_KEY: bindings.secret(),
       TRAKT_CLIENT_ID: bindings.secret(),
-      // Demands explored per UTC day; EXPLORATION_DAILY_TOKEN_BUDGET still bounds model spend.
-      EXPLORATION_DAILY_BUDGET: bindings.text("5000"),
-      // Model tokens per UTC day across exploration and review, cache reads included. A demand
-      // takes ~66K, so this is a runaway guard (~6000 demands), not the working limit.
-      EXPLORATION_DAILY_TOKEN_BUDGET: bindings.text("400000000"),
-      // Exploration jobs per cron tick. Each queue message gets its own consumer invocation
-      // (maxBatchSize 1 above), so these run in parallel instead of one after another.
-      // 3 per minute spreads platform traffic over the day; it caps exploration at ~4300 a day.
-      EXPLORATION_BATCH_SIZE: bindings.text("3"),
+      EXPLORATION_DAILY_BUDGET: bindings.text(String(limits.dailyJobs)),
+      EXPLORATION_DAILY_TOKEN_BUDGET: bindings.text(String(limits.tokens)),
+      EXPLORATION_BATCH_SIZE: bindings.text(String(limits.batch)),
       // Change requests the review agent reviews with a model per UTC day (ADR 0003). Beyond it they
       // wait for the next day; nothing is left for a person (CONSTITUTION.md).
       REVIEW_AGENT_DAILY_BUDGET: bindings.text("1000"),
-      DOCKER_AGENT_JOBS: bindings.text(
-        parseDockerAgentJobs(process.env.DOCKER_AGENT_JOBS).join(","),
-      ),
+      DOCKER_AGENT_JOBS: bindings.text(dockerJobs.join(",")),
       ENABLE_DAILY_TMDB_EXPORTS_SYNC: bindings.text("false"),
       // Bilibili answers HTTP 412 and Youku its CAPTCHA to Cloudflare egress IPs; send them out of
       // greencloud-hk instead.
