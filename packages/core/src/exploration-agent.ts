@@ -135,6 +135,7 @@ import {
 } from "./tmdb.ts";
 import {
   BUDGET_EXCEEDED,
+  PARALLEL_LOOKUPS_RULE,
   createSessionBudget,
   runToolSession,
   type SessionBudget,
@@ -862,6 +863,7 @@ function buildAgentSystemPrompt(namespaces: readonly Namespace[]): string {
     "7. mark_not_found only after you looked: the platform may simply not carry it, which is common.",
     "   Include rejectedCandidates for each collection that passes with the default mapping, a suggested mapping or an open end while airing. Explain the mismatch, such as another season, a recut or animation for live action.",
     "8. Steps and tokens are limited; stop searching a namespace once the evidence is clear.",
+    `   ${PARALLEL_LOOKUPS_RULE}`,
   ].join("\n");
 }
 
@@ -2632,7 +2634,7 @@ async function writeTmdbExternalIdsInTx(
       (await withCatalogEntryPremieres(
         seriesSeasons,
         [{ mediaId: ctx.media.id, doubanId: doubanSources[0]!.id }],
-        { tmdb: ctx.tmdbGateway, outbound: ctx.outbound, signal: budget?.signal },
+        { tmdb: ctx.tmdbGateway, outbound: ctx.outbound, signal: budget?.signal, db: ctx.db },
       )) ?? seriesSeasons;
   const submitted = {
     namespace,
@@ -3040,9 +3042,13 @@ function createTmdbLookup(
           );
           return episodes
             ? findCatalogEntryPremiere(
-                { doubanId: doubanSources[0]!.id, dates },
-                { tvId: parsed.id, episodes },
-                { tmdb: gateway, outbound: ctx.outbound, signal },
+                {
+                  doubanId: doubanSources[0]!.id,
+                  dates,
+                  titles: [ctx.media.snapshot.title, ctx.media.snapshot.originalTitle],
+                },
+                { tvId: parsed.id, episodes, seasons: candidate.snapshot.seasons },
+                { tmdb: gateway, outbound: ctx.outbound, signal, db: ctx.db },
               )
             : null;
         });
@@ -3696,6 +3702,7 @@ async function runTmdbAgentFallback(
           "Verify a reciprocal external ID or a title from the linked catalogs (including TMDB translations and aliases) supported by independent titles, credits or a matching season's air year and episode count. Inspect competing hits before relying on titles. If uncertain, call `mark_not_found`.",
           "A target that is one season of a series (a Douban/Bangumi entry such as 「X 第二季」 with a single season) belongs to the TMDB series when TMDB has no separate entry for it: submit the series ID with `season` set to the matching TMDB season. That season must air the same year and either have the same episode count or a count TMDB's splitting explains: each episode listed in parts (上/下), so an integer multiple of the target's count or about twice it ±1 (12 期 listed as 23 parts). An episode count of 0 means Douban doesn't list the count yet (a season just started), not a mismatch: when the title names the season (「第3季」, 「第三季」, a trailing 「3」) and that TMDB season airs in the same year, submit it with `season`; code accepts it when the TMDB series is already linked to another media in the library. A target not released yet (an episode count of 0, this year or a later one) whose title names the season (「第二季」, 「Season 2」) and whose TMDB series, the same work by its titles or credits, lists that season without an air date (0 or placeholder episodes) as its last one is that season too: TMDB has not dated it, so there is no year to match and the earlier seasons' years are no mismatch. Submit it with `season`; do not call `mark_not_found` because TMDB can't confirm the year. Code checks that the series is already linked to another media in the library and that no earlier season aired after the target's year. The target's premiere date (Douban's 首播) is evidence too: when the TMDB series is already linked to another media in the library and the first episode of one of its seasons aired on that date, submit that season with `season` even if the counts differ, as when TMDB lists each 期 in parts (「第1期（上）」「第1期（下）」…, 10 期 as 19 episodes) or names the season by its year (「2026」) while Douban's count is still 0; code checks the date, and refuses it when the title names another season. Never submit a series for a spin-off or special (特别篇, 衍生), for a season 0 special, or for a same-title show from another year.",
           "A yearly part (年番2, 年番3 …) of a show TMDB lists as one long season numbered on across years (牧神记 年番2 is 第53-104集 of TMDB S1, 115 episodes from 2024) is that show, not a show TMDB lacks: when titles, credits and story confirm the same work, submit the series ID with `season` and `episodeStart` set to the TMDB episode the part starts at (53), found from its aliases (第53-104集), the earlier parts' episode counts or web search. Code checks that TMDB's episode episodeStart of that season first aired in the part's year. Do not call `mark_not_found` because the TMDB season's year or episode count differs from the part's. A spin-off with its own title (牧神记之延康变法) is still another work.",
+          PARALLEL_LOOKUPS_RULE,
         ].join("\n"),
       },
       {
@@ -3818,7 +3825,7 @@ async function runTmdbAgentFallback(
           return {
             ok: false,
             error: "SEASON_NOT_PLACEABLE",
-            message: `The target's premiere date places it on TMDB season ${String(byPremiere.refused.details.season)}, but ${byPremiere.refused.reason === "premiere_imdb_conflict" ? "Douban files that season's first episode under another subject" : "its title names another season"}. If no season fits, call \`mark_not_found\`.`,
+            message: `The target's premiere date places it on TMDB season ${String(byPremiere.refused.details.season)}, but ${byPremiere.refused.reason === "premiere_imdb_conflict" ? "Douban files that season's first episode under another subject" : byPremiere.refused.reason === "premiere_title_part_conflict" ? "its title names a later part of that season" : "its title names another season"}. If no season fits, call \`mark_not_found\`.`,
             reason: byPremiere.refused.reason,
           };
         }
