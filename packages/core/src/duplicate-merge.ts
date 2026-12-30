@@ -16,6 +16,7 @@ import {
   doesCatalogTargetMatchMediaSnapshot,
   loadMediaMergeCandidateSnapshotInTx,
   resolveCanonicalMediaIdInTx,
+  titlesWithoutPlacedArcPart,
   titlesWithoutPlacedSeasonNumber,
   titlesWithoutPlacedSeasonYear,
   tmdbSeasonStructure,
@@ -674,6 +675,14 @@ async function recheckConflict(
           placedSeason === null
             ? null
             : seriesSeasons?.seasons.find((s) => s.season === placedSeason)?.airYear,
+        ),
+        // 「石之海 Part.3」 of the season TMDB calls 「石之海篇」 (#629).
+        ...titlesWithoutPlacedArcPart(
+          [source.title, source.originalTitle],
+          placedSeason,
+          seriesSeasons?.seasonNames
+            ? { names: seriesSeasons.seasonNames, seriesTitles: seriesSeasons.titles ?? [] }
+            : null,
         ),
       ]) ||
       !corroborates(target, [])

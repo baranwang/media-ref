@@ -431,6 +431,7 @@ export {
   heldEntryPremiere,
   placeCatalogEntryByPremiere,
   placeCatalogEntryInEpisodeGap,
+  placeNamedArcPart,
   placeNamedSeasonPart,
   placeCatalogEntrySeason,
   placeCatalogEntrySeasonWithTmdb,

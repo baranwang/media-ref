@@ -1041,3 +1041,98 @@ test("the merge's premiere carries the season's count without placeholders (#464
   );
   expect(structure?.entryPremieres?.ab85ef71).toMatchObject({ season: 11, seasonEpisodes: 13 });
 });
+
+describe("the first of two Douban seasons TMDB folds into one (#627)", () => {
+  const FUTURAMA = [
+    { season: 0, episodeCount: 6, airYear: 2007 },
+    { season: 1, episodeCount: 9, airYear: 1999 },
+    { season: 2, episodeCount: 20, airYear: 1999 },
+    { season: 3, episodeCount: 15, airYear: 2000 },
+    { season: 4, episodeCount: 12, airYear: 2001 },
+    { season: 5, episodeCount: 16, airYear: 2002 },
+    { season: 6, episodeCount: 26, airYear: 2010 },
+    { season: 7, episodeCount: 26, airYear: 2012 },
+  ];
+  // tv:615 S6 as TMDB dates it.
+  const S6_DATES = [
+    "2010-06-24",
+    "2010-06-24",
+    "2010-07-01",
+    "2010-07-08",
+    "2010-07-15",
+    "2010-07-22",
+    "2010-07-29",
+    "2010-08-05",
+    "2010-08-12",
+    "2010-08-19",
+    "2010-08-26",
+    "2010-09-02",
+    "2010-11-21",
+    "2011-06-23",
+    "2011-06-23",
+    "2011-06-30",
+    "2011-07-07",
+    "2011-07-14",
+    "2011-07-21",
+    "2011-07-28",
+    "2011-08-04",
+    "2011-08-11",
+    "2011-08-18",
+    "2011-08-25",
+    "2011-09-01",
+    "2011-09-08",
+  ];
+  const located = locateCatalogEntryPremiere(
+    ["2010-06-24"],
+    new Map([[6, S6_DATES.map((airDate, i) => ({ episode: i + 1, airDate }))]]),
+  )!;
+  const entry = (matchedSeriesId?: boolean) => ({
+    baseline: "douban" as const,
+    seasons: [{ season: 1, episodeCount: 13, airYear: 2010 }],
+    title: "飞出个未来 第七季",
+    originalTitle: "Futurama Season 7",
+    ...(matchedSeriesId === undefined ? {} : { matchedSeriesId }),
+  });
+  const placement = {
+    season: 6,
+    rule: "first_annual_part",
+    entryEpisodes: 13,
+    premiere: { date: "2010-06-24", airDate: "2010-06-24" },
+  };
+
+  test("the first year's run reaches past the holiday special, the first batch doesn't", () => {
+    expect(located).toMatchObject({ season: 6, firstBatchEpisodes: 12, firstYearEpisodes: 13 });
+  });
+
+  test("飞出个未来 第七季 is S6 E1–13, whatever TMDB has added to the specials since", () => {
+    const parent = (specials: number) => ({
+      baseline: "tmdb" as const,
+      title: "飞出个未来",
+      seasons: FUTURAMA.map((s) => (s.season === 0 ? { ...s, episodeCount: specials } : s)),
+    });
+    for (const specials of [6, 5])
+      expect(
+        placeCatalogEntrySeasonWithTmdb(entry(true), parent(specials), FUTURAMA, null, located),
+      ).toMatchObject({ placement });
+    // A parent numbering an earlier season otherwise is not on TMDB's numbers.
+    const other = parent(6).seasons.map((s) => (s.season === 5 ? { ...s, episodeCount: 5 } : s));
+    expect(
+      placeCatalogEntrySeasonWithTmdb(
+        entry(true),
+        { ...parent(6), seasons: other },
+        FUTURAMA,
+        null,
+        located,
+      ).placement,
+    ).toBeNull();
+  });
+
+  test("a merge that matched no ID of the series, or Douban's filing elsewhere, refuses it", () => {
+    expect(placeCatalogEntryByPremiere(entry(false), FUTURAMA, located)).toMatchObject({
+      refused: { reason: "premiere_title_season_conflict" },
+    });
+    expect(
+      placeCatalogEntryByPremiere(entry(true), FUTURAMA, { ...located, imdbConflict: "1" }),
+    ).toMatchObject({ refused: { reason: "premiere_imdb_conflict" } });
+  });
+});

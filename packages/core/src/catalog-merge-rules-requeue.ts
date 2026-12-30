@@ -84,8 +84,18 @@ import { sql } from "kysely";
  * - 14: a TMDB entry of the parent's show that splits its seasons otherwise, with IMDb/TVDB IDs of
  *   its own, no longer makes the season the title names on the parent ambiguous
  *   (`isSameWorkSplitOtherwise`, #614).
+ * - 15: on a confirmed parent, a search cut short no longer blocks a season TMDB names by the
+ *   entry's title and number after a rename (`renamedSeasonOfEntry`, #625);
+ *   the first of two seasons TMDB folds into one, numbered higher by its title, is that season's
+ *   first year's run, not `premiere_title_season_conflict` (`isFirstRunOfRenumberedSeason`, #627);
+ *   an unreleased entry Douban gives a count already is on the last season its title names, which
+ *   TMDB lists with neither date nor episode (`namedSeasonAnnounced`, #628); a
+ *   later part of an arc goes on the one open range of its count in the season TMDB names after the
+ *   arc (`placeNamedArcPart`, #629); an
+ *   approved film's runtime with seconds on one side and whole minutes on the other agrees when
+ *   under a minute apart (`filmCreditsAgree`, #623).
  */
-export const CATALOG_MERGE_RULES_VERSION = 14;
+export const CATALOG_MERGE_RULES_VERSION = 15;
 
 /** Demands moved per sweep. The scheduler's daily budget still bounds how many run. */
 export const CATALOG_MERGE_RULES_REQUEUE_BATCH_SIZE = 100;

@@ -2,6 +2,7 @@ import { describe, expect, test } from "vite-plus/test";
 import {
   placeCatalogEntrySeason,
   placeCatalogEntrySeasonWithTmdb,
+  placesOnUndatedNamedSeason,
 } from "../src/duplicate-merge-policy.ts";
 
 type Season = { season: number; episodeCount: number; airYear: number | null };
@@ -97,5 +98,48 @@ describe("a named season TMDB lists undated, at the entry's count (#436)", () =>
         null,
       ).placement,
     ).toBeNull();
+  });
+});
+
+// tmdb:tv:222766 「豺狼的日子」: S1 of 2024, S2 announced with neither date nor episode.
+const JACKAL: Season[] = [
+  { season: 1, episodeCount: 10, airYear: 2024 },
+  { season: 2, episodeCount: 0, airYear: null },
+];
+// Douban 37128129: 10 集 of 2027.
+const JACKAL2 = entry("豺狼的日子 第二季", 10, 2027, "The Day of the Jackal Season 2");
+
+describe("a named season TMDB lists with neither date nor episode (#628)", () => {
+  const placedOn2 = { season: 2, rule: "named_season_unknown_count" };
+
+  test("豺狼的日子 第二季 is the announced S2 of the series the parent holds", () => {
+    expect(placeCatalogEntrySeason(JACKAL2, confirmed(JACKAL))).toEqual(placedOn2);
+    expect(placesOnUndatedNamedSeason(JACKAL2, placedOn2 as never, JACKAL)).toBe(true);
+    // Without an original title, the title is all there is to agree with.
+    expect(
+      placeCatalogEntrySeason(entry("豺狼的日子 第二季", 10, 2027), confirmed(JACKAL)),
+    ).toEqual(placedOn2);
+  });
+
+  test("anything TMDB or the titles say otherwise places nowhere", () => {
+    const place = (e: ReturnType<typeof entry>, seasons: Season[] = JACKAL) =>
+      placeCatalogEntrySeason(e, confirmed(seasons));
+    const [s1, s2] = JACKAL as [Season, Season];
+    // Titles that disagree, or name the season only by a bare number.
+    expect(place({ ...JACKAL2, originalTitle: "The Day of the Jackal" })).toBeNull();
+    expect(place({ ...JACKAL2, originalTitle: "The Day of the Jackal Season 3" })).toBeNull();
+    expect(place(entry("豺狼的日子2", 10, 2027))).toBeNull();
+    expect(place(entry("豺狼的日子 第一季", 10, 2027))).toBeNull();
+    // Another count on TMDB, placeholders included.
+    expect(place(JACKAL2, [s1, { ...s2, episodeCount: 8 }])).toBeNull();
+    expect(place(JACKAL2, [s1, { ...s2, episodeCount: 1 }])).toBeNull();
+    // Not the last season, or an earlier one missing, undated, empty or of the entry's year.
+    expect(place(JACKAL2, [s1, s2, { season: 3, episodeCount: 0, airYear: null }])).toBeNull();
+    expect(place(JACKAL2, [s2])).toBeNull();
+    expect(place(JACKAL2, [{ ...s1, airYear: null }, s2])).toBeNull();
+    expect(place(JACKAL2, [{ ...s1, episodeCount: 0 }, s2])).toBeNull();
+    expect(place(JACKAL2, [{ ...s1, airYear: 2027 }, s2])).toBeNull();
+    // The series unconfirmed.
+    expect(placeCatalogEntrySeason(JACKAL2, { baseline: "tmdb", seasons: JACKAL })).toBeNull();
   });
 });
