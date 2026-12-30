@@ -378,6 +378,14 @@ export interface CatalogEvidence {
    * finale, so a whole-season non-linear mapping has none to verify.
    */
   seasonsListingNoEpisodes?: readonly number[];
+  /**
+   * Seasons whose finale the review agent says it verified, giving a reason for
+   * `season_finale_unverified` after reading a web page in the session. Counts only where the
+   * catalog's list stops at the season's first broadcast and so cannot tell (音浪合伙人
+   * tmdb:tv:106675 S1, 1 episode of 11: #555). Never set outside a review, so the gate keeps
+   * reporting the conflict.
+   */
+  finaleReviewedSeasons?: readonly number[];
   /** Optional explicit episode count for single-season catalogs (e.g., Douban/Bangumi) or movies. */
   episodeCount?: number | null;
   /**
