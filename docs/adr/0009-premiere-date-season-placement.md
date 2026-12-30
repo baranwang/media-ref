@@ -13,7 +13,7 @@
 豆瓣其实给了更准的信号，只是被丢掉了：
 
 - **完整开播日。** frodo 的 `pubdate` 是 `["2023-07-14(中国大陆)", …]`，`parseDoubanYear` 只留年份。
-- **IMDb 编号豆瓣并不返回。** frodo 和 v2 的条目接口都没有 `imdb` 字段，`loadDoubanSubjectSummary` 和 `extractDoubanExternalIds` 读它的代码在线上恒为空。能用的只有反方向：取 TMDB 某季第 1 集的 IMDb，用 `v2/movie/imdb` 反查豆瓣条目。
+- **IMDb 编号要从条目资料表核实。** 取 TMDB 某季第 1 集的 IMDb 编号，在豆瓣 `/search/subjects` 直接搜索该编号。只有候选条目的 `/subject/<id>/desc` 资料表中 IMDb 编号完全一致，才用它核对季归属。
 
 ## 测量（2026-12-14）
 

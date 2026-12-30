@@ -33,6 +33,14 @@ export interface SessionBudget {
   dispose(): void;
 }
 
+/**
+ * System prompt line for every session: `runToolSession` runs the queries of one turn side by
+ * side, and each further turn sends the whole conversation again, so a model that asks for one
+ * lookup per turn multiplies a session's time and tokens (#566).
+ */
+export const PARALLEL_LOOKUPS_RULE =
+  "Tool calls made in one turn run side by side, while every further turn sends the whole conversation again. Request all lookups that do not depend on each other's results in the same turn (for example, search every platform and fetch every promising candidate at once) instead of one per turn.";
+
 /** An outbound client whose calls all end when the deadline passes. */
 export function createSessionBudget(
   outbound: OutboundClient,

@@ -1,5 +1,6 @@
 import { createDb, type CreateDbOptions, type Db } from "@media-ref/db";
-import { logJobError } from "./worker.ts";
+import type { Tracing } from "@cloudflare/workers-types";
+import { logJobEvent } from "./worker.ts";
 
 // Bounds on the worker's database I/O (#282). A queue invocation once spent its whole 15-minute
 // wall clock on 5 ms of CPU and no log line: it waited on a connection or a query with no limit.
@@ -30,7 +31,6 @@ export const INVOCATION_DEADLINE_MS = 14 * 60_000;
 export const INVOCATION_DEADLINE_EVENT = "invocation_deadline_exceeded";
 
 export class InvocationDeadlineError extends Error {
-  // ETIMEDOUT is one of the codes logJobError names in its message.
   readonly code = "ETIMEDOUT";
 
   constructor(jobType: string, deadlineMs: number) {
@@ -40,6 +40,7 @@ export class InvocationDeadlineError extends Error {
 }
 
 export interface InvocationDeadlineOptions {
+  tracing?: Tracing;
   deadlineMs?: number;
   jobId: string | null;
   jobType: string;
@@ -59,7 +60,14 @@ export async function withInvocationDeadline<T>(
   const expired = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => {
       const error = new InvocationDeadlineError(options.jobType, deadlineMs);
-      logJobError(INVOCATION_DEADLINE_EVENT, options.jobId, options.jobType, error);
+      logJobEvent(
+        options.tracing,
+        "error",
+        INVOCATION_DEADLINE_EVENT,
+        options.jobId,
+        options.jobType,
+        error,
+      );
       reject(error);
     }, deadlineMs);
   });

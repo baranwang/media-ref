@@ -105,8 +105,13 @@ function httpStub(
       startYear: 1999,
     });
   }
-  if (url.hostname === "api.douban.com" && url.pathname === "/v2/movie/imdb/tt0137523") {
-    return json(request.url, { id: "https://api.douban.com/movie/1292000" });
+  if (url.pathname === "/api/v2/search/subjects" && url.searchParams.get("q") === "tt0137523") {
+    return json(request.url, {
+      subjects: { items: [{ target_type: "movie", target_id: "1292000" }] },
+    });
+  }
+  if (url.pathname.endsWith("/subject/1292000/desc")) {
+    return json(request.url, { html: "<td>IMDb</td><td>tt0137523</td>" });
   }
   if (url.hostname === "frodo.douban.com" && url.pathname.endsWith("/subject/1292000")) {
     return json(request.url, {
@@ -1231,13 +1236,18 @@ describe("catalog-group exploration", () => {
         if (url.pathname.endsWith("/tv/1399/season/2/episode/1/external_ids")) {
           return json(request.url, { imdb_id: "tt1971833" });
         }
-        const imdb = url.pathname.match(/^\/v2\/movie\/imdb\/(tt\d+)$/)?.[1];
-        if (url.hostname === "api.douban.com" && imdb) {
+        const imdb = url.searchParams.get("q");
+        if (url.pathname === "/api/v2/search/subjects" && imdb) {
           const subject = subjects[imdb];
-          return json(
-            request.url,
-            subject ? { id: `https://api.douban.com/movie/${subject.id}` } : { code: 5000 },
+          return json(request.url, {
+            subjects: { items: subject ? [{ target_type: "tv", target_id: subject.id }] : [] },
+          });
+        }
+        if (url.pathname.endsWith("/desc")) {
+          const key = Object.keys(subjects).find((k) =>
+            url.pathname.endsWith(`/subject/${subjects[k]?.id}/desc`),
           );
+          return json(request.url, { html: `<td>IMDb</td><td>${key}</td>` });
         }
         const subjectId = url.pathname.match(/\/subject\/(\d+)$/)?.[1];
         const subject = Object.values(subjects).find((s) => s.id === subjectId);
@@ -1266,8 +1276,8 @@ describe("catalog-group exploration", () => {
     // The series ID (season 1's subject) is not asked once the season's own subject is found.
     expect(
       outbound.httpRequests
-        .filter((r) => r.url.includes("/v2/movie/imdb/"))
-        .map((r) => r.url.split("/").at(-1)),
+        .filter((r) => r.url.includes("/api/v2/search/subjects"))
+        .map((r) => new URL(r.url).searchParams.get("q")),
     ).toEqual(["tt1971833"]);
   });
 
@@ -2141,6 +2151,9 @@ describe("catalog-group exploration", () => {
 
     expect(await runJobs()).toEqual([EXPLORATION_JOB_TYPE]);
     expect(systemPrompt).toContain("integer multiple");
+    expect(systemPrompt).toMatch(
+      /lookups that do not depend on each other's results in the same turn/,
+    );
     expect(toolReplies[0]).toMatchObject({ ok: false, error: "SEASON_NOT_PLACEABLE" });
     expect(await externalIds(testDb, mediaId)).toEqual([
       { namespace: "tmdb", native_id: "tv:311842", source: "agent" },

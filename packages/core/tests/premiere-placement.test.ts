@@ -404,14 +404,15 @@ describe("fetching premieres for a merge", () => {
           body: JSON.stringify(body),
           url: request.url,
         });
-        if (request.url.includes("/subject/30000001"))
+        const url = new URL(request.url);
+        if (url.pathname.endsWith("/subject/30000001"))
           return respond({ title: "某剧 第二季", is_tv: true, pubdate: ["2021-03-01(中国大陆)"] });
-        if (request.url.includes("/movie/imdb/"))
-          return respond(
-            imdbSubject
-              ? { id: `https://api.douban.com/movie/${imdbSubject}` }
-              : { msg: "movie_not_found", code: 5000 },
-          );
+        if (url.pathname === "/api/v2/search/subjects" && url.searchParams.get("q") === "tt0000002")
+          return respond({
+            subjects: { items: imdbSubject ? [{ target_type: "tv", target_id: imdbSubject }] : [] },
+          });
+        if (url.pathname.endsWith(`/subject/${imdbSubject}/desc`))
+          return respond({ html: "<td>IMDb</td><td>tt0000002</td>" });
         throw new Error(`unexpected ${request.url}`);
       },
     });
