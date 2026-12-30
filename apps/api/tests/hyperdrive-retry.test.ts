@@ -4,7 +4,8 @@ import type { KyselyPlugin } from "kysely";
 import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import {
   HYPERDRIVE_SEVERED_MESSAGE,
-  retryOnceOnHyperdriveSevered,
+  ORIGIN_CONNECTION_LOST_MESSAGE,
+  retryOnceOnConnectionLost,
 } from "../src/hyperdrive-retry.ts";
 import { createApiApp } from "../src/lib.ts";
 import {
@@ -20,30 +21,37 @@ const TEST_AUTH_SECRET = "test-hyperdrive-retry-secret-8d1e-4f2a-b7c3-5e9d-0a6f-
 
 const severed = () => new Error(`${HYPERDRIVE_SEVERED_MESSAGE}\nat origin`);
 
-describe("retryOnceOnHyperdriveSevered", () => {
+describe("retryOnceOnConnectionLost", () => {
   test("retries once when Hyperdrive severs the connection, then returns", async () => {
     const read = vi.fn().mockRejectedValueOnce(severed()).mockResolvedValueOnce("ok");
-    await expect(retryOnceOnHyperdriveSevered(read)).resolves.toBe("ok");
+    await expect(retryOnceOnConnectionLost(read)).resolves.toBe("ok");
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  test("retries once when the origin connection was lost, then returns", async () => {
+    const lost = new Error(ORIGIN_CONNECTION_LOST_MESSAGE);
+    const read = vi.fn().mockRejectedValueOnce(lost).mockResolvedValueOnce("ok");
+    await expect(retryOnceOnConnectionLost(read)).resolves.toBe("ok");
     expect(read).toHaveBeenCalledTimes(2);
   });
 
   test("does not retry other errors", async () => {
     const other = new Error("Connection terminated unexpectedly");
     const read = vi.fn().mockRejectedValue(other);
-    await expect(retryOnceOnHyperdriveSevered(read)).rejects.toBe(other);
+    await expect(retryOnceOnConnectionLost(read)).rejects.toBe(other);
     expect(read).toHaveBeenCalledTimes(1);
   });
 
   test("does not retry a message that only contains the phrase", async () => {
     const read = vi.fn().mockRejectedValue(new Error(`wrapped: ${HYPERDRIVE_SEVERED_MESSAGE}`));
-    await expect(retryOnceOnHyperdriveSevered(read)).rejects.toThrow("wrapped");
+    await expect(retryOnceOnConnectionLost(read)).rejects.toThrow("wrapped");
     expect(read).toHaveBeenCalledTimes(1);
   });
 
   test("rethrows when the retry is severed too", async () => {
     const second = severed();
     const read = vi.fn().mockRejectedValueOnce(severed()).mockRejectedValueOnce(second);
-    await expect(retryOnceOnHyperdriveSevered(read)).rejects.toBe(second);
+    await expect(retryOnceOnConnectionLost(read)).rejects.toBe(second);
     expect(read).toHaveBeenCalledTimes(2);
   });
 });
@@ -114,6 +122,13 @@ describe("GetMedia when Hyperdrive severs the origin connection", () => {
     severing.arm([1]);
     const err = await expectRpcError(rpc.media.getMedia({ ref: mediaRef("tmdb:tv:1") }));
     // Unknown media: reaching MEDIA_NOT_FOUND means both reads ran to the end.
+    expect(err.code).toBe("MEDIA_NOT_FOUND");
+  });
+
+  test("a read whose origin connection was lost is retried and completes", async () => {
+    const { severing, rpc } = await setup();
+    severing.arm([1], () => new Error(ORIGIN_CONNECTION_LOST_MESSAGE));
+    const err = await expectRpcError(rpc.media.getMedia({ ref: mediaRef("tmdb:tv:1") }));
     expect(err.code).toBe("MEDIA_NOT_FOUND");
   });
 
