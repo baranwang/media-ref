@@ -10,23 +10,23 @@ Cloudflare Background Task Worker (`media-ref-worker`) providing the `scheduled`
 
 ## Environment
 
-For local overrides, copy the entries you need from [`.dev.vars.example`](./.dev.vars.example) into `.dev.vars`. Configure resource bindings in [`cloudflare.config.ts`](./cloudflare.config.ts). The production column describes that checked-in configuration. Only keys declared in `cloudflare.config.ts` reach the Worker in local dev: plain variables keep their configured value, and `.dev.vars` supplies only `bindings.secret()` entries.
+For local overrides, copy the entries you need from [`.dev.vars.example`](./.dev.vars.example) into `.dev.vars`. Configure resource bindings in [`cloudflare.config.ts`](./cloudflare.config.ts). The table shows the checked-in defaults before deployment overrides. Only keys declared in `cloudflare.config.ts` reach the Worker in local dev: plain variables keep their configured value, and `.dev.vars` supplies only `bindings.secret()` entries.
 
-| Settings or bindings                                                                                                                                        | Required for                   | Code default and production configuration                                                                                       |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
-| `HYPERDRIVE_WRITE`, `JOBS_QUEUE`                                                                                                                            | Background processing          | Production binds the database and queue.                                                                                        |
-| `MAGPIE_GATEWAY_KEY`, `HK`                                                                                                                                  | Model calls and web tools      | All model calls go to magpie through `HK`; without both, model calls fail.                                                      |
-| `AI_MODEL`                                                                                                                                                  | Optional                       | A magpie model or routing group; defaults to `group/auto`.                                                                      |
-| `OUTBOUND_PROXY_CONFIG`                                                                                                                                     | Optional                       | Direct by default. Production routes Bilibili and Youku through `HK`.                                                           |
-| `TMDB_ACCESS_TOKEN`, `TMDB_API_KEY`, `TVDB_BEARER_TOKEN`, `TRAKT_CLIENT_ID`                                                                                 | Authenticated catalog requests | TMDB prefers the bearer token over the API key. TVDB and Trakt use their own credentials.                                       |
-| `TMDB_API_BASE_URL`, `TVDB_API_BASE_URL`, `DOUBAN_API_BASE_URL`, `BANGUMI_API_BASE_URL`, `IMDB_API_BASE_URL`, `TRAKT_API_BASE_URL`, `TMDB_EXPORTS_BASE_URL` | Optional                       | Use built-in upstream endpoints by default.                                                                                     |
-| `ENABLE_DAILY_TMDB_EXPORTS_SYNC`                                                                                                                            | Optional                       | Enabled by default. Production sets `false` to disable daily exports.                                                           |
-| `JOB_BATCH_SIZE`, `JOB_LEASE_DURATION_MS`                                                                                                                   | Optional                       | Default batch size 20, lease 300,000 ms.                                                                                        |
-| `EXPLORATION_DAILY_BUDGET`, `EXPLORATION_BATCH_SIZE`                                                                                                        | Optional                       | Defaults are 100 demands per UTC day and 10 per batch. Production uses 5000 and 3.                                              |
-| `EXPLORATION_LEASE_DURATION_MS`, `EXPLORATION_BACKOFF_SECONDS`                                                                                              | Optional                       | Default lease 900,000 ms, retry delays 1, 3, 7 and 30 days.                                                                     |
-| `EXPLORATION_MAX_STEPS`, `EXPLORATION_MAX_DURATION_MS`, `EXPLORATION_MAX_TASK_TOKENS`, `EXPLORATION_DAILY_TOKEN_BUDGET`                                     | Optional                       | Defaults are 64 steps, 300,000 ms and 2,000,000 tokens per task, with 1,000,000,000 tokens per UTC day; production 400,000,000. |
-| `REVIEW_AGENT_DAILY_BUDGET`                                                                                                                                 | Optional                       | Defaults to 0 model reviews per UTC day. Production allows 1000.                                                                |
-| `REVIEW_AGENT_MAX_STEPS`, `REVIEW_AGENT_MAX_DURATION_MS`, `REVIEW_AGENT_MAX_TASK_TOKENS`                                                                    | Optional                       | Defaults are 16 steps, 180,000 ms and 300,000 tokens per review.                                                                |
+| Settings or bindings                                                                                                                                        | Required for                   | Code default and production configuration                                                               |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| `HYPERDRIVE_WRITE`, `JOBS_QUEUE`                                                                                                                            | Background processing          | Production binds the database and queue.                                                                |
+| `MAGPIE_GATEWAY_KEY`, `HK`                                                                                                                                  | Model calls and web tools      | All model calls go to magpie through `HK`; without both, model calls fail.                              |
+| `AI_MODEL`                                                                                                                                                  | Optional                       | A magpie model or routing group; defaults to `group/auto`.                                              |
+| `OUTBOUND_PROXY_CONFIG`                                                                                                                                     | Optional                       | Direct by default. Production routes Bilibili and Youku through `HK`.                                   |
+| `TMDB_ACCESS_TOKEN`, `TMDB_API_KEY`, `TVDB_BEARER_TOKEN`, `TRAKT_CLIENT_ID`                                                                                 | Authenticated catalog requests | TMDB prefers the bearer token over the API key. TVDB and Trakt use their own credentials.               |
+| `TMDB_API_BASE_URL`, `TVDB_API_BASE_URL`, `DOUBAN_API_BASE_URL`, `BANGUMI_API_BASE_URL`, `IMDB_API_BASE_URL`, `TRAKT_API_BASE_URL`, `TMDB_EXPORTS_BASE_URL` | Optional                       | Use built-in upstream endpoints by default.                                                             |
+| `ENABLE_DAILY_TMDB_EXPORTS_SYNC`                                                                                                                            | Optional                       | Enabled by default. Production sets `false` to disable daily exports.                                   |
+| `JOB_BATCH_SIZE`, `JOB_LEASE_DURATION_MS`                                                                                                                   | Optional                       | Default batch size 20, lease 300,000 ms.                                                                |
+| `EXPLORATION_DAILY_BUDGET`, `EXPLORATION_BATCH_SIZE`                                                                                                        | Optional                       | Defaults are 100 jobs per UTC day and 10 per batch. The deploy workflow defaults to 5000 and 3.         |
+| `EXPLORATION_LEASE_DURATION_MS`, `EXPLORATION_BACKOFF_SECONDS`                                                                                              | Optional                       | Default lease 900,000 ms, retry delays 1, 3, 7 and 30 days.                                             |
+| `EXPLORATION_MAX_STEPS`, `EXPLORATION_MAX_DURATION_MS`, `EXPLORATION_MAX_TASK_TOKENS`, `EXPLORATION_DAILY_TOKEN_BUDGET`                                     | Optional                       | Per task, 64 steps, 300,000 ms and 2,000,000 tokens. Deploys default to 400,000,000 tokens per UTC day. |
+| `REVIEW_AGENT_DAILY_BUDGET`                                                                                                                                 | Optional                       | Defaults to 0 model reviews per UTC day. Production allows 1000.                                        |
+| `REVIEW_AGENT_MAX_STEPS`, `REVIEW_AGENT_MAX_DURATION_MS`, `REVIEW_AGENT_MAX_TASK_TOKENS`                                                                    | Optional                       | Defaults are 16 steps, 180,000 ms and 300,000 tokens per review.                                        |
 
 ## Commands
 
@@ -81,6 +81,24 @@ the new attempt. An interrupted model call may still cost tokens on a retry.
 To roll back, restore the Worker binding first, then run `docker compose stop agent`.
 The service stops polling on SIGTERM and allows active attempts to finish.
 
+### Tune exploration
+
+Set `EXPLORATION_CONCURRENCY` in each replica's `.env` and recreate the agent.
+The default is 4. Each replica can run 1 to 8 explorations alongside 2 reviews
+with its ten-connection pool. Check the slot count in the `agent_started` log.
+
+Set the following repository variables and run the deploy workflow on main.
+
+- `EXPLORATION_BATCH_SIZE` sets the maximum jobs per minute across all replicas
+  (1 to 6, default 3). When Docker doesn't claim exploration, cron caps it at 3.
+- `EXPLORATION_DAILY_BUDGET` sets the number of exploration jobs per UTC day (default 5000).
+  A job covering several seasons uses one slot in the daily budget.
+- `EXPLORATION_DAILY_TOKEN_BUDGET` accepts a token count or `gateway`. To delegate
+  the daily limit, first verify an active limit on the Magpie key shared by the
+  Worker and every replica. Set `gateway` on the Worker and in each replica's
+  `.env`. Magpie controls the reset time. MediaRef still records usage and
+  enforces per-task limits and the daily demand and review counts.
+
 ### Choose outbound routes
 
 Unlisted namespaces go direct. The Hong Kong relay uses Linux host networking to
@@ -97,9 +115,8 @@ Magpie always uses its private endpoint.
 
 ### Add a replica
 
-Run the same image against the same database. Each replica polls with four exploration
-slots and two review slots when both types are enabled. The main pool allows ten
-connections per replica. A failed write can open a temporary additional connection.
+Run the same image against the same database. A failed write can open a temporary
+connection outside the main pool.
 Keep only one cron scheduler. Replicas share the daily budgets and the gateway.
 Remote hosts need private connectivity to both services. Check clock synchronization and database round-trip time before adding
 a cross-region replica.

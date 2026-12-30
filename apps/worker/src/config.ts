@@ -102,10 +102,13 @@ export function parseWorkerConfig(env: JobSettings): BackgroundWorkerConfig {
         env.EXPLORATION_DAILY_BUDGET,
         DEFAULT_EXPLORATION_DAILY_BUDGET,
       ),
-      dailyTokenBudget: parseNonNegativeInt(
-        env.EXPLORATION_DAILY_TOKEN_BUDGET,
-        DEFAULT_EXPLORATION_DAILY_TOKEN_BUDGET,
-      ),
+      dailyTokenBudget:
+        env.EXPLORATION_DAILY_TOKEN_BUDGET?.trim() === "gateway"
+          ? "gateway"
+          : parseNonNegativeInt(
+              env.EXPLORATION_DAILY_TOKEN_BUDGET,
+              DEFAULT_EXPLORATION_DAILY_TOKEN_BUDGET,
+            ),
       batchSize: parsePositiveInt(env.EXPLORATION_BATCH_SIZE, DEFAULT_EXPLORATION_BATCH_SIZE),
       leaseDurationMs: parsePositiveInt(
         env.EXPLORATION_LEASE_DURATION_MS,
