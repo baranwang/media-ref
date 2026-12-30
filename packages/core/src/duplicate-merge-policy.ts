@@ -333,7 +333,7 @@ export type AutoMergeEligibilityResult =
       placedSeason: number | null;
       /**
        * Whether that season is one TMDB doesn't date yet, so the source's year has nothing on the
-       * series to be compared with (`placesOnUndatedNamedSeason`, #576).
+       * series to be compared with (`placesOnUndatedNamedSeason`, #576; a bare number, #590).
        */
       onUndatedSeason: boolean;
       /**
@@ -361,7 +361,10 @@ function toDate(value: unknown): Date {
 interface SeasonPlacementSide {
   baseline: BaselineSource | null;
   seasons: readonly SeasonSnapshot[];
-  /** The source's title: a season it names (「第二季」) is needed to place split parts. */
+  /**
+   * The source's title: a season it names (「第二季」) is needed to place split parts. The target's:
+   * a source titled so and a bare number may be its undated season of that number (#586).
+   */
   title?: string | null;
   /** The source's original title, which may name the season where its title doesn't (#394). */
   originalTitle?: string | null;
@@ -678,7 +681,9 @@ function catalogEntryOwnSeason(
  * season while TMDB lists that season's episodes undated places there at exactly its count, on a
  * confirmed series (`namedSeasonUndatedCount`, #436). One whose title names its season, at exactly
  * that season's count while TMDB dates it a year off the entry, places there on a confirmed series
- * when no other season could be it (`namedSeasonAdjacentYear`, #497).
+ * when no other season could be it (`namedSeasonAdjacentYear`, #497). One titled as the confirmed
+ * series and a bare number places on the undated season of that number, when no other season has
+ * its count (`bareNumberedUndatedSeason`, #586).
  *
  * An entry whose title (or original title) names season N explicitly is never placed on another
  * season by its year and count alone (`same_year_and_count` for a single match,
@@ -701,6 +706,9 @@ export function placeCatalogEntrySeason(
   const only = catalogEntryOwnSeason(source, target);
   if (!only || only.airYear == null) return null;
   if (only.episodeCount <= 0) return namedSeasonUnknownCount(only, source, target);
+  // Before the year rules: 「…10」 (2026, 200 集) is not a longer S1 still airing (#586).
+  const numbered = bareNumberedUndatedSeason(only, source, target);
+  if (numbered) return numbered;
   const sameYear = target.seasons.filter((s) => s.season > 0 && s.airYear === only.airYear);
   const exact = sameYear.filter((s) => s.episodeCount === only.episodeCount);
   const otherThanNamed = namesOtherSeason(source);
@@ -766,6 +774,82 @@ export function placeCatalogEntrySeason(
     namedSeasonAdjacentYear(only, source, target) ??
     namedSeasonInSegments(only, source, target)
   );
+}
+
+/**
+ * Where an entry goes whose title is the series' own title and a bare number N, while TMDB lists
+ * season N undated (#586): 「觉醒伪神：神明弃我我自为神10」 (2026, 200 集) is tv:334468's S10 (200
+ * episodes), though S2–S9 are undated too and only S1 (2026, 127) has a year. A bare number is
+ * weaker than 「第N季」 (`namedSeasonUndatedCount`), so the title and the count must say more:
+ *
+ * - the title without its trailing number, from 2 on (not 「S2」 or a roman numeral), is exactly the
+ *   title of the target, whose series is confirmed (`confirmedSeries`): 「1917」 is no series' title
+ *   and a number, and 「银翼杀手2049」 names no season. Neither title names a season explicitly, nor
+ *   does the original title end in another number;
+ * - TMDB's season N has no air year and exactly the entry's count, at least four, which no other
+ *   regular season has, dated or not;
+ * - an earlier season is dated, none of them after the entry's year, and no later one before it.
+ *
+ * It is the same rule to every reader (`named_season_undated_count`), except that identity needs
+ * the caller to compare titles without the number (`titleBeforeBareSeasonNumber`).
+ */
+function bareNumberedUndatedSeason(
+  only: SeasonSnapshot,
+  source: SeasonPlacementSide,
+  target: SeasonPlacementSide,
+): CatalogEntrySeasonPlacement | null {
+  const airYear = only.airYear;
+  if (target.confirmedSeries !== true || airYear == null || !target.title) return null;
+  if (only.episodeCount < MIN_SPLIT_ENTRY_EPISODES) return null;
+  const numbered = titleBeforeBareSeasonNumber(source.title);
+  if (
+    !numbered ||
+    entryExplicitSeason(source) !== null ||
+    entryNamedSeason(source) !== numbered.season ||
+    normalizeTitleForComparison(numbered.base) !== normalizeTitleForComparison(target.title)
+  )
+    return null;
+  const regular = target.seasons.filter((s) => s.season > 0);
+  const counted = regular.filter((s) => s.episodeCount === only.episodeCount);
+  if (counted.length !== 1 || counted[0]!.season !== numbered.season) return null;
+  if (counted[0]!.airYear != null) return null;
+  const dated = regular.filter((s) => s.airYear != null);
+  return dated.some((s) => s.season < numbered.season) &&
+    dated.every((s) => (s.season < numbered.season ? s.airYear! <= airYear : s.airYear! >= airYear))
+    ? { season: numbered.season, rule: "named_season_undated_count" }
+    : null;
+}
+
+/**
+ * A title ending in a bare Arabic number from 2 on, spaced or not, and the title before it:
+ * 「觉醒伪神：神明弃我我自为神10」 → 10. Null for 「S2」, a roman numeral, 「第二季」, and a title that is
+ * a number (「1917」) or ends in one of more than two digits (「银翼杀手2049」).
+ */
+export function titleBeforeBareSeasonNumber(
+  title: string | null | undefined,
+): { base: string; season: number } | null {
+  const suffix = titleSeasonSuffix(title);
+  if (!suffix || suffix.explicit || suffix.season < 2) return null;
+  if (!/^\s*\d{1,2}$/u.test(title!.trim().slice(suffix.base.length))) return null;
+  return normalizeTitleForComparison(suffix.base).length >= 2
+    ? { base: suffix.base, season: suffix.season }
+    : null;
+}
+
+/**
+ * A season of the first of several series that share a name, as Douban numbers them: 「斗罗大陆1
+ * 第三季」 → 「斗罗大陆」, season 3 (#584). Only the series number 1: 「斗罗大陆2 绝世唐门」 is another
+ * work, which has a name of its own on TMDB.
+ */
+export function firstSeriesSeasonTitle(
+  title: string | null | undefined,
+): { base: string; season: number } | null {
+  const suffix = titleSeasonSuffix(title);
+  if (!suffix?.explicit) return null;
+  const base = /^(.*[^\d\s.])\s*1$/u.exec(suffix.base)?.[1];
+  return base && normalizeTitleForComparison(base).length >= 2
+    ? { base, season: suffix.season }
+    : null;
 }
 
 /**
@@ -1205,6 +1289,31 @@ export function placesOnUndatedNamedSeason(
 }
 
 /**
+ * Whether an entry sits on the undated season that the bare number after the series' own title
+ * names (`bareNumberedUndatedSeason`, #586). As for `placesOnUndatedNamedSeason`, the years TMDB
+ * lists are those of other seasons and say nothing against the entry's (#590): 「X10」 (2026, 200
+ * 集) on S10 (undated, 200) after S1 of 2023.
+ */
+function placesOnUndatedNumberedSeason(
+  entry: SeasonPlacementSide,
+  placement: CatalogEntrySeasonPlacement | null,
+  seasons: readonly SeasonSnapshot[] | null,
+  seriesTitle: string | null | undefined,
+): boolean {
+  if (placement?.rule !== "named_season_undated_count" || !seasons) return false;
+  const series: SeasonPlacementSide = {
+    baseline: "tmdb",
+    seasons,
+    title: seriesTitle,
+    confirmedSeries: true,
+  };
+  const only = catalogEntryOwnSeason(entry, series);
+  return (
+    only !== null && bareNumberedUndatedSeason(only, entry, series)?.season === placement.season
+  );
+}
+
+/**
  * The same-year regular season a catalog entry is split into parts on (#225, #279). A season the
  * entry's title names must be that season, at about twice its count or a multiple of it. An entry
  * naming no season lands only on the year's one regular season, at an exact multiple of its count:
@@ -1503,6 +1612,29 @@ export function isTitlePlacedSeasonName(
   const named = Object.entries(tmdbNames.names).filter(
     ([n, name]) => Number(n) > 0 && isNamed(Number(n), name),
   );
+  return named.length === 1 && Number(named[0]![0]) === season;
+}
+
+/**
+ * Whether a per-season entry's title is the series' own title with the season number and subtitle
+ * that TMDB's name for season `season`, and for no other regular season, carries (#583):
+ * 「晚酌的流派5：秋・冬篇」 is tv:202396 「晚酌的流派」's S7 「第 5 季 秋冬篇」. TMDB splits the show's
+ * fifth season in two, so the number in the title is not TMDB's (`season`); the season's own name
+ * says which one it is. A number or subtitle alone, or another title before them, is no such name.
+ */
+export function isTitleNumberedSeasonName(
+  title: string | null | undefined,
+  season: number,
+  tmdbNames: TmdbSeasonNames,
+): boolean {
+  const entry = title ? numberedEntryTitle(title.trim()) : null;
+  if (!entry) return false;
+  const base = normalizeTitleForComparison(entry.base);
+  if (base.length < 2 || !normalizedSeriesTitles(tmdbNames).includes(base)) return false;
+  const named = Object.entries(tmdbNames.names).filter(([n, name]) => {
+    const numbered = Number(n) > 0 ? numberedSeasonName(name) : null;
+    return numbered?.season === entry.season && numbered.subtitle === entry.subtitle;
+  });
   return named.length === 1 && Number(named[0]![0]) === season;
 }
 
@@ -4682,9 +4814,11 @@ export async function verifyAutoMergeEligibilityInTx(
   ];
   // A verified range already matched the entry's year to its first episode's air year: a later
   // 年番 (2026) of a show that started in 2024 is not another show for its year (#241). Nor is an
-  // unreleased season TMDB doesn't date yet, on the series the pair was matched by (#576).
+  // unreleased season TMDB doesn't date yet, on the series the pair was matched by (#576, #590).
   const onUndatedSeason =
-    matchedSeriesId && placesOnUndatedNamedSeason(picked.source, placement, heldSeasons);
+    matchedSeriesId &&
+    (placesOnUndatedNamedSeason(picked.source, placement, heldSeasons) ||
+      placesOnUndatedNumberedSeason(picked.source, placement, heldSeasons, target.title));
   const compatibility = areMediaSnapshotsCompatibleForAutoMerge(
     range || onUndatedSeason ? { ...source, year: null, seasons: [] } : source,
     target,

@@ -73,8 +73,14 @@ import { sql } from "kysely";
  * - 11: an unreleased entry of unknown count on the last season its title names, which TMDB lists
  *   but doesn't date yet, on a confirmed parent, is no longer refused as `year_mismatch` at
  *   submission, merge or conflict retry (`placesOnUndatedNamedSeason`, #576).
+ * - 12: on a confirmed parent, an entry titled with the number and subtitle in its TMDB season's
+ *   name passes the title check (「晚酌的流派5：秋・冬篇」, #583), as does 「X1 第N季」 on its verified
+ *   range after the parent's earlier part (#584); same-title shows are told apart from a season of
+ *   two or three episodes by the season the title names (#585); the parent's title and a bare
+ *   number place on that undated season at a count no other season has (#586), without
+ *   `year_mismatch` when another title or name matches too (#590).
  */
-export const CATALOG_MERGE_RULES_VERSION = 11;
+export const CATALOG_MERGE_RULES_VERSION = 12;
 
 /** Demands moved per sweep. The scheduler's daily budget still bounds how many run. */
 export const CATALOG_MERGE_RULES_REQUEUE_BATCH_SIZE = 100;
