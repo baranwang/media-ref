@@ -63,8 +63,15 @@ import { sql } from "kysely";
  *   (`CatalogEntryPremiere.seasonHolder`); a season TMDB lists undated between seasons of the
  *   entry's year, beside others of its year and count (`namedSeasonUndatedCount`, #551); and a
  *   show renamed to the start of its old name (「奔跑吧兄弟」 → 「奔跑吧」, `renamedSeasonNumber`, #554).
+ * - 10: a confirmed film entry, or the entry of a series' only season, matched by an ID the target
+ *   holds confirmed, displaces an unconfirmed seed there though no season placement is needed
+ *   (`outweighsSeedUnplaced`, #549); a later season's entry no longer keeps its own `season 1`
+ *   segment on the target, over the real first season (`replacesWholeEntrySegment`, and
+ *   `CATALOG_SEASON_RULES_VERSION` 6 for the ones already written, #550). An entry that premiered
+ *   with S1 E1 of its series' only season and is exactly its first air batch is that season's
+ *   E1–E(N) (`isFirstBatchOfOnlySeason`, #549).
  */
-export const CATALOG_MERGE_RULES_VERSION = 9;
+export const CATALOG_MERGE_RULES_VERSION = 10;
 
 /** Demands moved per sweep. The scheduler's daily budget still bounds how many run. */
 export const CATALOG_MERGE_RULES_REQUEUE_BATCH_SIZE = 100;

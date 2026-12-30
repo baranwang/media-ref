@@ -14,6 +14,7 @@ import type { Transaction } from "kysely";
 import { fetchDoubanCollection } from "./adapters/douban.ts";
 import { lookupDoubanSubjectByImdb } from "./discovery/candidates.ts";
 import {
+  BATCH_BREAK_DAYS,
   loadMediaMergeCandidateSnapshotInTx,
   parseMediaSeasonsJson,
   seasonHolderOf,
@@ -58,6 +59,12 @@ export interface CatalogEntryPremiere {
    * (`heldEntryPremiere`).
    */
   seasonHolder?: { doubanId: string; title: string; originalTitle: string | null };
+  /**
+   * How many episodes that season's first air batch counts, when a later batch follows it (#549):
+   * TMDB numbers 「【我推的孩子】」's three seasons on in tv:203737's S1, 35 episodes, whose E1–11
+   * aired weekly from 2023-04-12 and E12 a year later, so 11. Set only for a premiere on episode 1.
+   */
+  firstBatchEpisodes?: number;
 }
 
 /**
@@ -108,15 +115,37 @@ export function locateCatalogEntryPremiere(
     if (new Set(hits.map((h) => h.season)).size > 1) return null;
     const first = hits.reduce((a, b) => (b.episode < a.episode ? b : a));
     const seasonEpisodes = seasonEpisodesWithoutPlaceholders(first.season, episodes, now);
+    const firstBatchEpisodes =
+      first.episode === 1 ? firstBatchLength(episodes.get(first.season) ?? []) : null;
     return {
       season: first.season,
       firstEpisode: first.episode,
       premiereDate: date,
       airDate: first.airDate,
       ...(seasonEpisodes === null ? {} : { seasonEpisodes }),
+      ...(firstBatchEpisodes === null ? {} : { firstBatchEpisodes }),
     };
   }
   return locateLeadInPremiere(dates, episodes, now);
+}
+
+/**
+ * The episodes of a season's first air batch, E1 to the last one before a break of
+ * `BATCH_BREAK_DAYS` (#549). Null without such a break, or when an episode up to and including the
+ * first one after it is missing, undated or dated before its predecessor.
+ */
+function firstBatchLength(
+  episodes: readonly { episode: number; airDate: string | null }[],
+): number | null {
+  const list = episodes.toSorted((a, b) => a.episode - b.episode);
+  let previous = Number.NaN;
+  for (const [i, { episode, airDate }] of list.entries()) {
+    const aired = airDate ? Date.parse(`${airDate}T00:00:00Z`) : Number.NaN;
+    if (episode !== i + 1 || Number.isNaN(aired) || aired < previous) return null;
+    if (aired - previous >= BATCH_BREAK_DAYS * DAY_MS) return i;
+    previous = aired;
+  }
+  return null;
 }
 
 /**
