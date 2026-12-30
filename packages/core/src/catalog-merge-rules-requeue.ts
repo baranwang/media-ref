@@ -81,8 +81,11 @@ import { sql } from "kysely";
  *   `year_mismatch` when another title or name matches too (#590).
  * - 13: a season its title names that TMDB lacks, on the season TMDB calls 「Part N」, of its year
  *   and count (`namedPartSeason`, #596).
+ * - 14: a TMDB entry of the parent's show that splits its seasons otherwise, with IMDb/TVDB IDs of
+ *   its own, no longer makes the season the title names on the parent ambiguous
+ *   (`isSameWorkSplitOtherwise`, #614).
  */
-export const CATALOG_MERGE_RULES_VERSION = 13;
+export const CATALOG_MERGE_RULES_VERSION = 14;
 
 /** Demands moved per sweep. The scheduler's daily budget still bounds how many run. */
 export const CATALOG_MERGE_RULES_REQUEUE_BATCH_SIZE = 100;
