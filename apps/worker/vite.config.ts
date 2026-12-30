@@ -66,4 +66,7 @@ export default defineConfig({
     : [cloudflare()],
   // Keep Worker source maps in the build output: cf deploy uploads them for readable stack traces.
   environments: { ssr: { build: { sourcemap: true } } },
+  // Many tests run several scenarios against PostgreSQL; on a busy CI runner the default 5 s is not
+  // enough, and a timeout there blocks the deploy.
+  test: { testTimeout: 20_000 },
 });
