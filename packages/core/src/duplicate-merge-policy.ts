@@ -2098,6 +2098,52 @@ function renamedSeasonNumber(
 }
 
 /**
+ * The season of a show renamed midway that an entry is by everything TMDB lists of it (#625):
+ * 「奔跑吧 第一季」 (2017, 12 集) is tv:98031's S5, whose TMDB name is 「奔跑吧 第1季」 after S1–S4
+ * 「奔跑吧兄弟 第N季」. Stricter than `renamedSeasonNumber`, which only explains a number the premiere
+ * contradicts: this one lets the submission pass where a search cut short could hide a rival, as
+ * the season a title names does on TMDB's own numbering. Only when:
+ *
+ * - the title ends in an explicit season N, and the original title names no other;
+ * - exactly one regular season is named by that very title and number, and the names of the seasons
+ *   before it show the rename (`renamedSeasonNumber`);
+ * - that season, and no other regular one, has the entry's air year and episode count, at least
+ *   four.
+ *
+ * It says which season, never whether it is this show: use it on a confirmed series only.
+ */
+export function renamedSeasonOfEntry(
+  entry: SeasonPlacementSide,
+  tmdbSeasons: readonly SeasonSnapshot[],
+  tmdbNames: TmdbSeasonNames | null,
+): number | null {
+  const only = catalogEntryOwnSeason(entry, { baseline: "tmdb", seasons: tmdbSeasons });
+  const own = titleSeasonSuffix(entry.title);
+  if (!tmdbNames || !only || only.airYear == null || !own?.explicit) return null;
+  if (only.episodeCount < MIN_SPLIT_ENTRY_EPISODES || entryExplicitSeason(entry) !== own.season)
+    return null;
+  const base = normalizeTitleForComparison(own.base);
+  const regular = tmdbSeasons.filter((s) => s.season > 0);
+  const named = regular.filter((s) => {
+    const name = titleSeasonSuffix(tmdbNames.names[s.season]);
+    return (
+      name?.explicit === true &&
+      name.season === own.season &&
+      normalizeTitleForComparison(name.base) === base
+    );
+  });
+  const counted = regular.filter(
+    (s) => s.airYear === only.airYear && s.episodeCount === only.episodeCount,
+  );
+  const season = named.length === 1 && counted.length === 1 ? named[0]!.season : null;
+  return season !== null &&
+    counted[0]!.season === season &&
+    renamedSeasonNumber(entry.title, season, tmdbSeasons, tmdbNames) === own.season
+    ? season
+    : null;
+}
+
+/**
  * Whether TMDB's season `name` is a season of the show `base` (normalized). A name ending in an
  * explicit season (「奔跑吧兄弟 第1季」) is, without that number, the show's name: `base` itself, or
  * `base` before a year or a punctuated or spaced subtitle, never the start of a longer name

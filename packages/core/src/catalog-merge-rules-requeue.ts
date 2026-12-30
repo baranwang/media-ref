@@ -84,8 +84,10 @@ import { sql } from "kysely";
  * - 14: a TMDB entry of the parent's show that splits its seasons otherwise, with IMDb/TVDB IDs of
  *   its own, no longer makes the season the title names on the parent ambiguous
  *   (`isSameWorkSplitOtherwise`, #614).
+ * - 15: on a confirmed parent, a search cut short no longer blocks a season TMDB names by the
+ *   entry's title and number after a rename (`renamedSeasonOfEntry`, #625).
  */
-export const CATALOG_MERGE_RULES_VERSION = 14;
+export const CATALOG_MERGE_RULES_VERSION = 15;
 
 /** Demands moved per sweep. The scheduler's daily budget still bounds how many run. */
 export const CATALOG_MERGE_RULES_REQUEUE_BATCH_SIZE = 100;

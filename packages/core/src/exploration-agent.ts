@@ -95,6 +95,7 @@ import {
   type PremierePlacementResult,
   placeTargetCatalogEntryOnTmdb,
   placesOnUndatedNamedSeason,
+  renamedSeasonOfEntry,
   resolveCanonicalMediaIdInTx,
   namedPartSeason,
   titleBeforeBareSeasonNumber,
@@ -3518,6 +3519,26 @@ function createTmdbLookup(
     return part !== null && isConfirmedParentOnce(candidate);
   };
   /**
+   * Whether this entry is a season of `candidate`, a series another media holds confirmed, that
+   * TMDB names by the entry's own title and number after the show was renamed
+   * (`renamedSeasonOfEntry`, #625), and premiered the day that season began: 「奔跑吧 第一季」 is
+   * tv:98031's S5 「奔跑吧 第1季」. The parent's link and the season's year, count and name tell the
+   * series apart as on TMDB's own numbering (`isPlacedSeasonOfConfirmedParent`).
+   */
+  const isRenamedSeasonOfConfirmedParent = async (
+    candidate: TmdbIdentityDetails,
+    signal: AbortSignal,
+  ) => {
+    if (ctx.media.type !== "tv" || !candidate.seasonNames) return false;
+    const season = renamedSeasonOfEntry(entrySide, candidate.snapshot.seasons, {
+      names: candidate.seasonNames,
+      seriesTitles: [],
+    });
+    if (season === null || !(await premierePlacesEntry(candidate, signal))) return false;
+    const placed = await placeEntryByPremiere(candidate, true, signal);
+    return placed !== null && "placement" in placed && placed.placement.season === season;
+  };
+  /**
    * The season of `candidate`, undated on TMDB, that the bare number ending the entry's title
    * names after `candidate`'s own title (#586), and that title; null when the rules place it
    * otherwise. Only a candidate another media holds confirmed counts: the caller checks.
@@ -3797,7 +3818,9 @@ function createTmdbLookup(
     if (byTitle) {
       // A hit found but not yet inspected is inspected now, so it is judged as a rival (#271).
       await inspectUncheckedCandidates(budget);
-      parentPlaced = await isPlacedSeasonOfConfirmedParent(candidate);
+      parentPlaced =
+        (await isPlacedSeasonOfConfirmedParent(candidate)) ||
+        (await isRenamedSeasonOfConfirmedParent(candidate, budget.signal));
       // An earlier part on the parent tells the series apart like a placed season does (#584).
       if (
         truncated &&
