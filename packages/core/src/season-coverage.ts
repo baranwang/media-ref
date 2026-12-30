@@ -931,6 +931,27 @@ const DATED_EPISODE_GAP_DAYS = 2 * DATED_BROADCAST_DAYS + 1;
 const DATED_RUNTIME_SHARE = 0.2;
 
 /**
+ * How far over the catalog's runtime a broadcast before the finale may run where that runtime is
+ * the season's slot rather than a length measured per episode (`listsSlotRuntime`).
+ */
+const SLOT_RUNTIME_OVERRUN_SHARE = 0.5;
+/** The fewest episodes whose equal runtimes read as a slot, not as a coincidence. */
+const SLOT_RUNTIME_MIN_EPISODES = 6;
+
+/**
+ * Whether the catalog lists one runtime for every episode of the season: the slot the show was
+ * filed under. TMDB gives all 12 episodes of 奔跑吧 S7 90 minutes, where Youku's run 96 to 122 (#569).
+ */
+function listsSlotRuntime(episodes: readonly SeasonEpisode[]): boolean {
+  const runtime = episodes[0]?.runtimeMinutes;
+  return (
+    !!runtime &&
+    episodes.length >= SLOT_RUNTIME_MIN_EPISODES &&
+    episodes.every((ep) => ep.runtimeMinutes === runtime)
+  );
+}
+
+/**
  * The least share of a same-day installment's summed runtime each of its catalog parts must run
  * for entries matching its parts neither by label nor one to one to stand for it: above
  * DATED_RUNTIME_SHARE with a margin, so the window never hides a missing part (an 80- and a
@@ -1024,7 +1045,8 @@ function otherVersionCut(entry: FeatureEpisode, collectionTitle: string): boolea
  * entries (extras such as 精编版 and cuts of a version the collection's title does not name, such as
  * 「Plus版：」 in 「密室大逃脱5 大神版」, left out; the parts (一)(二)(三) of a split installment taken
  * together) running the installment's runtime to within DATED_RUNTIME_SHARE where the catalog lists
- * it and every entry its length, a same-day installment's catalog parts each accounted for by
+ * it and every entry its length (a lone entry before the finale may run up to
+ * SLOT_RUNTIME_OVERRUN_SHARE over a runtime the catalog lists for every episode alike, #569), a same-day installment's catalog parts each accounted for by
  * label (where any entry names a part, by labels alone), else by length one to one or by halves
  * too even for the window to hide one. Where a length is missing, a single catalog episode's
  * entries must instead all be labelled one installment and cover it whole (unsplit, or numbered parts unbroken
@@ -1083,6 +1105,7 @@ function airDatesReachFinale(
     const at = dayOf(entry.airDate);
     if (!Number.isNaN(at)) byDay.set(at, [...(byDay.get(at) ?? []), entry]);
   }
+  const slotRuntime = listsSlotRuntime(regular);
   /** The installment an entry's labels name; undefined when its labels name different ones. */
   const labelled = (entry: FeatureEpisode): { number: number; part: string } | null | undefined => {
     const named = [entry.title, entry.longTitle].flatMap((label) => {
@@ -1160,7 +1183,12 @@ function airDatesReachFinale(
       : null;
     if (runtime && day.every((entry) => entry.durationSeconds)) {
       const minutes = day.reduce((sum, entry) => sum + entry.durationSeconds!, 0) / 60;
-      if (Math.abs(minutes - runtime) > runtime * DATED_RUNTIME_SHARE) return false;
+      const overrun =
+        slotRuntime && !finale && episodes.length === 1 && day.length === 1
+          ? SLOT_RUNTIME_OVERRUN_SHARE
+          : DATED_RUNTIME_SHARE;
+      if (minutes < runtime * (1 - DATED_RUNTIME_SHARE) || minutes > runtime * (1 + overrun))
+        return false;
       return episodes.length === 1 || partsAccountedFor(episodes, day, runtime) ? number : false;
     }
     if (episodes.length > 1 || number === null || installments.includes(null)) return false;
