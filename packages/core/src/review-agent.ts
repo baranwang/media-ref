@@ -37,6 +37,7 @@ import { sql, type Transaction } from "kysely";
 import { createDefaultAdapterRegistry, type AdapterRegistry } from "./adapters/index.ts";
 import type { CollectionInfo } from "./adapters/types.ts";
 import {
+  PARALLEL_LOOKUPS_RULE,
   createSessionBudget,
   runToolSession,
   type SessionStop,
@@ -636,7 +637,10 @@ function buildSystemPrompt(
         ]
       : []),
     "   The collection must be the work's own feature, not a derivative work about it. Each of these is a veto: a title, alias, tag or episode title saying 同人, 导看, 带你看, 解说, 二创, 混剪, 速看, reaction or the like; episodes much shorter than the catalog's (a 3-minute entry against a 20-minute episode); episode titles that are not the feature's episode titles. Do not explain a title_mismatch away as only a guide's or channel's title when the identity still holds: a guide, commentary or fan-made compilation is another work, even when its entries are numbered like the feature's. A platform labelling such entries 正片 does not make them the feature. With a veto, reject (or revoke) and say which signal you found.",
+    "   In an episode title such a word is a veto only when it says the entry is about a film or series: 「带你看《牧神记》 第53话」, 「三分钟带你看完全剧」, 「第3集解说」. In a travel, food, documentary or variety show, a presenter who takes the viewer to a place or thing is the show's own content, not a guide to a work: 「第2期：尼格买提月亮姐姐带你看延吉美景」 is episode 2 of 此生要去的100个地方. Pass such a title when the rest fits the feature: the collection's own title names no guide, the entries run as long as the catalog's, and names, dates and counts agree. A collection titled as a guide to the work stays a veto.",
     "   Example: Youku 「带你看《牧神记》」 (2025·同人, 610 entries of about 3 minutes, titled 「带你看《牧神记》 第53话 黄金宫余波」) is not 牧神记 (20-minute episodes; episode 53 is 麻翻黄金宫), although Youku marks the entries 正片 and its numbering lines up.",
+    "   A special the catalog itself lists in season 0 is part of the work, however it was released. When every segment maps to season 0 and, position by position, the collection's entry titles match the season 0 episode titles get_catalog_season shows (same installment number or subtitle, and an air date that does not contradict it), the collection is that catalog season's feature: do not reject it only because it is a companion show, bonus programme, 加更 or 花絮 released apart from the regular episodes, and explain a title_mismatch from its own name that way. Matching numbers alone are not enough when the season 0 titles name something else. The vetoes above on 同人, 导看, 解说, 二创, 混剪, 速看 and reaction still apply, and such a collection never covers a regular season.",
+    "   Example: 芒果TV 「向往的生活老友记」 (25 entries, 第1期 to 第25期) mapped to 向往的生活 season 0 episodes 2–26, which the catalog titles 「第一季 老友记第1期」 to 「第一季 老友记第25期」, is right: approve it.",
     "3. A platform episode number is the position in the collection's feature episode list, counted from 1, not the number in the episode title.",
     "   changeRequest.mapping spells out the segments, one line each in platform order: 「平台合集第 M 位 → 目录第 S 季第 N 集」 means the collection's M-th feature entry is catalog season S episode N. Judge the mapping from these lines. In the raw segments, targetEpisodeStart is the platform position (M) and episodeStart the catalog episode (N); corrections use the same fields.",
     "   Before rejecting for misplaced episodes, write what you found in the same direction (platform position → catalog episode) and compare it line by line with mapping. If every line matches, the mapping is right: do not reject it as reversed or misplaced.",
@@ -646,7 +650,10 @@ function buildSystemPrompt(
     "   The reverse also happens: one entry holding two episodes (titled like 01-02) pulls every later position one back. Map the first of the pair to that entry and leave the second unmapped; two episodes cannot share a position.",
     "   Example: 银魂 on Bilibili opens 01-02, 03, 04 … and ends at 201. For TMDB season 1 (49 episodes) the right segments are episodes 1–1 at position 1 and 3–49 at positions 2–48.",
     "   Platform publication dates and intermediate installments do not verify a whole season. Check the final broadcast installment or its distinctive subtitle; use a finite range for a partial collection.",
+    "   futureCatalogYear (on a request) means the catalog dates the mapped season later than today's date, which it gives. Nothing already released can have that year: either the catalog's year is wrong, or its season is not released yet. So that year against an earlier platform year is not by itself evidence of another work, and a catalog without episode dates (episodesUnavailable) is no reason to keep it as one. Treat it as a catalog error, and explain year_mismatch and segment_year_mismatch that way, only when the collection already holds the whole season as released feature episodes, its title and type match, its feature episode count equals the season's episodeCount (if that is unknown, the cast, directors or synopsis must match instead), and no cast, director or synopsis the two sides show disagrees.",
+    "   It stays a real conflict when the season may simply be unreleased: the catalog title names a later season or part than the collection, the catalog dates its episodes in the future, or the collection is an earlier season, version or same-title work (search_catalog finds an entry of that title from the collection's year). Then, or when the title, type, episode count or people differ, reject as usual.",
     "   For variety shows or collections covering a complete season whose episode count diverges from TMDB because broadcast parts (第N期上/下) and extras/prologues are grouped differently (e.g. 20 broadcast parts covering the whole run while TMDB lists 47 with extras), do NOT truncate episodeEnd to a shorter linear prefix like 1..20; approve or correct with { season, episodeStart: 1, episodeEnd: null, targetEpisodeStart: 1, nonLinear: true }.",
+    "   A catalog season that finished more than a year ago but lists only its first episode is a stub: it does not say where the season ends. When the collection starts on that episode's date and holds the rest of the run, map the whole season with that same non-linear open end, and verify the finale outside the catalog: open a page with fetch_web_page (a report of the final broadcast, an episode guide) that shows the collection's last entry is the season's last broadcast, and give a reason for season_finale_unverified naming the source and what matches, in a correction too. Without such a page, reject.",
     "   A season still airing (get_catalog_season reports stillAiring) is mapped open-ended: episodeEnd: null covers the episodes aired so far and grows with the season. A collection that reaches stillAiring.lastAiredEpisode covers that season: do not reject it for holding fewer positions than episodeCount, and do not cut episodeEnd to the aired count.",
     "   stillAiring.lastAiredEpisode 0 means the season has not premiered. A collection whose title, year and type match, with no episodes yet, covers it with that open end: approve it when the identity holds. A missing or short episode count is then expected, not a conflict that makes the mapping wrong.",
     "   undatedListing (from get_catalog_season) means the catalog has not dated a single episode of this season yet: a new entry whose placeholder list (often one episode) lags the platform. It does not bound the season. A collection of this work (title and type match; the cast, directors or synopsis get_collection shows match get_catalog_entry's credits, or the web confirms it) covers it open-ended from episode 1 (episodeEnd: null), even with more positions than episodeCount: approve such a mapping when the identity holds, and explain the missing year and the short episode count as that lag. Do not reject it only because the catalog cannot yet confirm positions beyond its placeholders.",
@@ -659,6 +666,7 @@ function buildSystemPrompt(
       ? "6. If you cannot confirm the mapping is wrong, keep it and say what you found."
       : "6. If you are unsure, or the submission looks wrong and you cannot correct it, reject and say what you found. A rejection is not final for the media: exploration looks again later.",
     "7. Steps and tokens are limited: fetch what you need, then conclude.",
+    `   ${PARALLEL_LOOKUPS_RULE}`,
     ...(hasComments
       ? [
           "8. comments are what people asked of this review, for example 通过, 驳回, or a different season. A comment may be right or wrong: verify it yourself before you follow it, by fetching the collection and the seasons first. Follow it only if what you fetched confirms it, and never only because someone asked.",
@@ -673,8 +681,9 @@ function buildUserPrompt(
   cr: ChangeRequestRecord,
   conflictCodes: readonly string[],
   comments: readonly PendingComment[],
+  now: Date,
 ): string {
-  return `Review this change request:\n${JSON.stringify(requestPayload(cr, conflictCodes, comments), null, 2)}`;
+  return `Review this change request:\n${JSON.stringify(requestPayload(cr, conflictCodes, comments, now), null, 2)}`;
 }
 
 function buildGroupUserPrompt(
@@ -684,25 +693,54 @@ function buildGroupUserPrompt(
     comments: readonly PendingComment[];
     correctionUsed: boolean;
   }>,
+  now: Date,
 ): string {
   const payload = {
     // The same work: its catalog evidence once, not per request.
     catalog: reviews[0]!.cr.evidence?.catalog ?? null,
     changeRequests: reviews.map((r, i) => {
-      const { catalog: _, ...rest } = requestPayload(r.cr, r.conflictCodes, r.comments);
+      const { catalog: _, ...rest } = requestPayload(r.cr, r.conflictCodes, r.comments, now);
       return { request: i + 1, ...rest, ...(r.correctionUsed ? { correctionUsed: true } : {}) };
     }),
   };
   return `Review these change requests for the same catalog entry:\n${JSON.stringify(payload, null, 2)}`;
 }
 
+/**
+ * The mapped season's catalog year when it is still to come while the platform's is not: the model
+ * has no clock, and took 豆瓣's 2030 on a show fully released in 2026 for another work (#581). Null
+ * when the catalog also lists a season already out: the future one is then a season to come.
+ */
+function futureCatalogYear(
+  cr: ChangeRequestRecord,
+  now: Date,
+): { catalogYear: number; today: string } | null {
+  const catalog = cr.evidence?.catalog as CatalogEvidence | null | undefined;
+  const platformYear = (cr.evidence?.collection as { year?: number | null } | null | undefined)
+    ?.year;
+  const thisYear = now.getUTCFullYear();
+  if (!catalog?.seasons || platformYear == null || platformYear > thisYear) {
+    return null;
+  }
+  if (catalog.seasons.some((s) => s.season >= 1 && s.airYear != null && s.airYear <= thisYear)) {
+    return null;
+  }
+  const years = cr.segments.map((s) => segmentStartYear(catalog, s));
+  const catalogYear = years[0] ?? null;
+  return catalogYear !== null && years.every((y) => y !== null && y > thisYear)
+    ? { catalogYear, today: formatUtcDate(now) }
+    : null;
+}
+
 function requestPayload(
   cr: ChangeRequestRecord,
   conflictCodes: readonly string[],
   comments: readonly PendingComment[],
+  now: Date,
 ) {
   const evidence = cr.evidence ?? {};
   const gate = (evidence.gate ?? {}) as JsonObject;
+  const futureYear = futureCatalogYear(cr, now);
   return {
     changeRequest: {
       targetExternalKey: cr.targetExternalKey,
@@ -717,6 +755,7 @@ function requestPayload(
     conflictCodes,
     conflicts: gate.conflicts ?? [],
     gateReasons: gate.reasons ?? [],
+    ...(futureYear ? { futureCatalogYear: futureYear } : {}),
     catalog: evidence.catalog ?? null,
     collection: evidence.collection ?? null,
     status: cr.status,
@@ -1425,6 +1464,8 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
       placeholderListing?: true;
     }> = [];
     const queries: Array<{ tool: string; arguments: Record<string, unknown> }> = [];
+    /** Turns in which fetch_web_page answered with a page's text (#555). */
+    const webPageSteps: number[] = [];
     /** Aliases get_catalog_entry showed for the request's own catalog entry, by turn (#471). */
     const catalogEntryAliases: Array<{ step: number; aliases: string[] }> = [];
 
@@ -1463,6 +1504,7 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
         lastAired,
         checkedAt: ctx.now.toISOString(),
         mediaNumbering,
+        webPageRead: webPageSteps.some((step) => step < conclusionStep),
         catalogAliases: catalogEntryAliases
           .filter((entry) => entry.step < conclusionStep)
           .flatMap((entry) => entry.aliases),
@@ -1608,8 +1650,13 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
           {
             role: "user",
             content: single
-              ? buildUserPrompt(members[0]!.cr, members[0]!.conflictCodes, members[0]!.comments)
-              : buildGroupUserPrompt(members),
+              ? buildUserPrompt(
+                  members[0]!.cr,
+                  members[0]!.conflictCodes,
+                  members[0]!.comments,
+                  ctx.now,
+                )
+              : buildGroupUserPrompt(members, ctx.now),
           },
         ],
         tools: [...queryTools, ...conclusionTools],
@@ -1624,6 +1671,14 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
         },
         onQueryReplied: (call, result, step) => {
           const args = call.arguments ?? {};
+          if (call.name === "fetch_web_page") {
+            const text =
+              typeof result === "object" && result !== null && "text" in result
+                ? result.text
+                : null;
+            if (typeof text === "string" && text.trim()) webPageSteps.push(step);
+            return;
+          }
           // The request's own catalog entry: its aliases name the work as the gate's did (#471).
           if (
             call.name === "get_catalog_entry" &&
@@ -2209,6 +2264,8 @@ interface SessionFetches {
   lastAired: Record<number, number>;
   /** When the session ran, dating the seasons it fetched (CatalogEvidence.checkedAt). */
   checkedAt: string;
+  /** Whether the session read a web page: a finale the catalog does not list is verified there. */
+  webPageRead?: boolean;
   /**
    * Aliases of the request's own catalog entry, as get_catalog_entry showed them: a change request
    * stored before its catalog evidence kept aliases still matches a collection by them (#471).
@@ -2235,9 +2292,17 @@ function fetchBlocker(
 /**
  * The catalog with the seasons this session fetched: their episodes, which of them the baseline
  * catalog lists no episodes for, and that the model saw them, so the collection's installments may
- * verify their finale against the season's count.
+ * verify their finale against the season's count. `reasons` are the conclusion's: one for
+ * `season_finale_unverified`, in a session that read a web page, says the model verified the finale
+ * (#555).
  */
-function withSessionSeasons(catalog: CatalogEvidence, fetched: SessionFetches): CatalogEvidence {
+function withSessionSeasons(
+  catalog: CatalogEvidence,
+  fetched: SessionFetches,
+  reasons: readonly ReviewReason[] = [],
+): CatalogEvidence {
+  const finaleReviewed =
+    fetched.webPageRead && reasons.some((r) => r.code === "season_finale_unverified");
   return {
     ...withSessionAliases(catalog, fetched),
     alignedSeasons: alignedCatalogSeasons(fetched.mediaNumbering, catalog),
@@ -2251,6 +2316,7 @@ function withSessionSeasons(catalog: CatalogEvidence, fetched: SessionFetches): 
         (fetched.seasonEpisodes[season] ?? []).length === 0 &&
         (catalog.seasons.find((s) => s.season === season)?.episodeCount ?? 0) <= 0,
     ),
+    ...(finaleReviewed ? { finaleReviewedSeasons: [...fetched.seasons] } : {}),
     checkedAt: fetched.checkedAt,
   };
 }
@@ -2301,7 +2367,7 @@ function approvalBlocker(
   if (derivative) {
     return derivative;
   }
-  const live = catalog && withSessionSeasons(catalog, fetched);
+  const live = catalog && withSessionSeasons(catalog, fetched, reasons);
   if (live) {
     const blocker = splitInstallmentConflicts(live, collection, cr.segments).find(
       ({ code }) =>
@@ -2400,7 +2466,7 @@ function derivativeWorkBlocker(
   const seasons = new Set(segments.map((s) => s.season));
   const episodes = Object.entries(fetched.seasonEpisodes)
     .filter(([season]) => seasons.has(Number(season)))
-    .flatMap(([, list]) => list);
+    .map(([, list]) => list);
   const seasonEpisodeCount = (season: number) => knownEpisodeCount(catalog?.seasons, season);
   const positions = mappedPositions(
     segments,
@@ -2543,7 +2609,11 @@ async function correctionBlocker(
   }
   const evidence = cr.evidence ?? {};
   const baseline = cr.segments[0]?.baseline ?? "tmdb";
-  const catalog = withSessionSeasons(evidence.catalog as unknown as CatalogEvidence, fetched);
+  const catalog = withSessionSeasons(
+    evidence.catalog as unknown as CatalogEvidence,
+    fetched,
+    explained.reasons,
+  );
   const collection = fetched.fetchedCollections.get(`${cr.namespace}:${cr.nativeId}`)!;
   const derivative = derivativeWorkBlocker(catalog, collection, correction.segments, fetched);
   if (derivative) {
