@@ -84,7 +84,7 @@ function createSeveringPlugin() {
   };
 }
 
-describe("GetMedia when Hyperdrive severs the origin connection", () => {
+describe("public media reads when Hyperdrive severs the origin connection", () => {
   const handles: TestDbHandle[] = [];
 
   afterEach(async () => {
@@ -114,6 +114,13 @@ describe("GetMedia when Hyperdrive severs the origin connection", () => {
     const key = await issueApiKeyRpc(app, user.cookie, { name: "Read", canSubmit: false });
     const rpc = createRpcClients(app, { apiKey: key.key });
     return { severing, rpc };
+  }
+
+  async function expectBatchMiss(rpc: ReturnType<typeof createRpcClients>) {
+    const body = await rpc.media.batchGetMedia({ refs: [mediaRef("tmdb:tv:1")] });
+    expect(body.results).toHaveLength(1);
+    // Unknown media: a per-item error means both reads ran to the end.
+    expect(body.results[0]?.outcome.case).toBe("error");
   }
 
   test("a severed key lookup is retried and the read completes", async () => {
@@ -169,6 +176,46 @@ describe("GetMedia when Hyperdrive severs the origin connection", () => {
     expect(severing.queries).toBe(2);
     expect(log).toHaveBeenCalledWith(
       `RPC mediaref.v1.MediaService/GetMedia failed: ${HYPERDRIVE_SEVERED_MESSAGE}`,
+    );
+  });
+
+  test("a BatchGetMedia key lookup whose origin connection was lost is retried and completes", async () => {
+    const { severing, rpc } = await setup();
+    severing.arm([1], () => new Error(ORIGIN_CONNECTION_LOST_MESSAGE));
+    await expectBatchMiss(rpc);
+  });
+
+  test("a severed BatchGetMedia media lookup is retried and completes", async () => {
+    const { severing, rpc } = await setup();
+    severing.arm([]);
+    await expectBatchMiss(rpc);
+    const cleanQueries = severing.queries;
+    expect(cleanQueries).toBeGreaterThan(1);
+
+    severing.arm([2]);
+    await expectBatchMiss(rpc);
+    expect(severing.queries).toBeGreaterThan(cleanQueries);
+  });
+
+  test("other BatchGetMedia errors are not retried and are still logged", async () => {
+    const { severing, rpc } = await setup();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    severing.arm([1], () => new Error("Connection terminated unexpectedly"));
+    await expectRpcError(rpc.media.batchGetMedia({ refs: [mediaRef("tmdb:tv:1")] }));
+    expect(severing.queries).toBe(1);
+    expect(log).toHaveBeenCalledWith(
+      "RPC mediaref.v1.MediaService/BatchGetMedia failed: Connection terminated unexpectedly",
+    );
+  });
+
+  test("a second BatchGetMedia origin-connection loss is thrown and logged", async () => {
+    const { severing, rpc } = await setup();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    severing.arm([1, 2], () => new Error(ORIGIN_CONNECTION_LOST_MESSAGE));
+    await expectRpcError(rpc.media.batchGetMedia({ refs: [mediaRef("tmdb:tv:1")] }));
+    expect(severing.queries).toBe(2);
+    expect(log).toHaveBeenCalledWith(
+      `RPC mediaref.v1.MediaService/BatchGetMedia failed: ${ORIGIN_CONNECTION_LOST_MESSAGE}`,
     );
   });
 });
