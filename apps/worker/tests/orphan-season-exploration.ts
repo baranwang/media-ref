@@ -58,6 +58,7 @@ export interface Case {
     year: number;
     episodes: number;
     pubdate?: string[];
+    aka?: string[];
     cast?: string[];
     /** An IMDb ID the entry's media holds and TMDB's `/find` doesn't know. */
     imdb?: string;
@@ -233,6 +234,7 @@ export function orphanSeasonExploration() {
             subtype: "tv",
             episodes_count: c.entry.episodes,
             pubdate: c.entry.pubdate ?? [],
+            aka: c.entry.aka ?? [],
             actors: (c.entry.cast ?? []).map((name) => ({ name })),
           });
         if (request.namespace !== "tmdb") return json(request.url, {}, 404);

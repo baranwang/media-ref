@@ -96,8 +96,13 @@ import { sql } from "kysely";
  *   under a minute apart (`filmCreditsAgree`, #623).
  * - 16: a catalog's film runtime is read with its hours and seconds (`parseRuntimeMinutes`, #623):
  *   「2小时20分钟」 was compared as 20 minutes, 「4分31秒」 not at all.
+ * - 17: on a confirmed parent, a search cut short no longer blocks a 「年番N」 on the range after the
+ *   parts the parent already has (`isAnnualPartOfConfirmedParent`, #638); a later season goes in
+ *   the gap of its count its title's number points to, as TMDB's date of the gap's first episode
+ *   confirms, where several gaps are of that count or the one season TMDB numbers on began in an
+ *   earlier year (`placeInDatedGap`, #639).
  */
-export const CATALOG_MERGE_RULES_VERSION = 16;
+export const CATALOG_MERGE_RULES_VERSION = 17;
 
 /** Demands moved per sweep. The scheduler's daily budget still bounds how many run. */
 export const CATALOG_MERGE_RULES_REQUEUE_BATCH_SIZE = 100;

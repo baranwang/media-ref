@@ -3149,7 +3149,16 @@ function catalogEntrySegmentEnd(
 }
 
 export type CatalogEntryEpisodeGapResult =
-  | { ok: true; season: number; firstEpisode: number }
+  | {
+      ok: true;
+      season: number;
+      firstEpisode: number;
+      /**
+       * The entry is of a later year than its season, the year TMDB dates `firstEpisode` in: the
+       * series' own start says nothing against it (#639).
+       */
+      laterYear?: true;
+    }
   | { ok: false; reason: string; details: Record<string, unknown> };
 
 /**
@@ -3175,6 +3184,10 @@ export type CatalogEntryEpisodeGapResult =
  * the entry's year, as a new batch after the one before it (`BATCH_BREAK_DAYS` later or more), and
  * the episode after its last, where TMDB dates it, starts another batch. Without the dates it
  * refuses with `episode_gap_unverified`, for the caller to fetch them and ask again.
+ *
+ * On a series the pair was matched by an ID of (`matchedSeriesId`), two more cases rest on the
+ * title's number and TMDB's dates together (`placeInDatedGap`, #639): several gaps of the entry's
+ * count, and an entry of a later year than the target's only regular season began in.
  */
 export function placeCatalogEntryInEpisodeGap(
   source: SeasonPlacementSide,
@@ -3186,6 +3199,8 @@ export function placeCatalogEntryInEpisodeGap(
       Partial<Pick<MergeCandidateAssociation, "title" | "status" | "needsReview">>)[];
   },
   episodes: SeasonEpisodeAirDates | null = null,
+  /** Where the entry premiered on the series, when that is located (ADR 0009). */
+  premiere: CatalogEntryPremiere | null = null,
 ): CatalogEntryEpisodeGapResult | null {
   const own = catalogEntryOwnSeason(source, target);
   const part = titleSeasonPart(source.title) ?? titleSeasonPart(source.originalTitle);
@@ -3196,7 +3211,12 @@ export function placeCatalogEntryInEpisodeGap(
     return null;
   if (target.seasons.some((s) => s.season === named)) return null;
   const sameYear = target.seasons.filter((s) => s.season > 0 && s.airYear === own.airYear);
-  const season = sameYear.length === 1 ? sameYear[0]! : null;
+  // A show TMDB numbers on for years keeps the year it began in: 「完美世界 第六季」 is of 2025, its
+  // S1 of 2021 (#639).
+  const regular = target.seasons.filter((s) => s.season > 0);
+  const only = source.matchedSeriesId === true && regular.length === 1 ? regular[0]! : null;
+  const laterYear = only?.airYear != null && only.airYear < own.airYear;
+  const season = sameYear.length === 1 ? sameYear[0]! : laterYear ? only : null;
   if (!season || season.episodeCount <= own.episodeCount) return null;
   const refuse = (reason: string, extra: Record<string, unknown> = {}) => ({
     ok: false as const,
@@ -3230,12 +3250,17 @@ export function placeCatalogEntryInEpisodeGap(
       (g.end === season.episodeCount && isTrailingExtraEpisodeCount(own.episodeCount, length))
     );
   });
+  if (laterYear || (fits.length > 1 && source.matchedSeriesId === true))
+    return placeInDatedGap(source, target, { named, own, season, runs, gaps, fits }, refuse, {
+      episodes,
+      premiere,
+    });
   // The only gap, at the season's end and longer than the entry: a later season isn't mapped yet
   // (#318). A gap between two entries that the entry doesn't fill is a count that disagrees.
-  const only = fits.length === 0 && gaps.length === 1 ? gaps[0]! : null;
+  const single = fits.length === 0 && gaps.length === 1 ? gaps[0]! : null;
   const longer =
-    only && only.end === season.episodeCount && only.end - only.start + 1 > own.episodeCount
-      ? only
+    single && single.end === season.episodeCount && single.end - single.start + 1 > own.episodeCount
+      ? single
       : null;
   if (fits.length !== 1 && !longer) return refuse("no_unique_episode_gap", { gaps });
   const gap = longer ?? fits[0]!;
@@ -3255,6 +3280,87 @@ export function placeCatalogEntryInEpisodeGap(
 
 type GapTarget = Parameters<typeof placeCatalogEntryInEpisodeGap>[1];
 type CatalogEntryRun = { id: string; start: number; end: number };
+type EpisodeGap = { start: number; end: number };
+
+/**
+ * The one gap of the entry's count that both its title's season number and TMDB's dates point to
+ * (#639). TMDB numbers 「完美世界」 on in S1 (2021, 338 集); with 第一, 三, 四, 五, 七季 mapped, E27–78
+ * and E235–286 are open, 52 each: 第二季 (2021) is the first, 第六季 (2025) the second. All of these
+ * must hold:
+ *
+ * - the original title names no other season, and every entry on the season is confirmed and
+ *   unflagged, on episodes of its own: the order is counted by them;
+ * - exactly the seasons before the one the title names lie before the gap, each a mapped entry or
+ *   an earlier gap of the entry's own count, a season not merged yet. An earlier gap of another
+ *   count could be any number of seasons, so nothing is placed after it;
+ * - TMDB dates the gap's first episode in the entry's year (`episodes`, else
+ *   `episode_gap_unverified`, for the caller to fetch them and ask again). It need not start a
+ *   batch: a weekly show runs on from one season to the next without a break;
+ * - a premiere, when it is located on the series, is less than `BATCH_BREAK_DAYS` from that date.
+ *   Not the same day: Douban's 第六季 premiered 2025-10-03, TMDB's E235 is of 2025-10-09.
+ */
+function placeInDatedGap(
+  source: SeasonPlacementSide,
+  target: GapTarget,
+  found: {
+    named: number;
+    own: SeasonSnapshot;
+    season: SeasonSnapshot;
+    runs: readonly CatalogEntryRun[];
+    gaps: readonly EpisodeGap[];
+    fits: readonly EpisodeGap[];
+  },
+  refuse: (
+    reason: string,
+    extra?: Record<string, unknown>,
+  ) => Extract<CatalogEntryEpisodeGapResult, { ok: false }>,
+  evidence: { episodes: SeasonEpisodeAirDates | null; premiere: CatalogEntryPremiere | null },
+): CatalogEntryEpisodeGapResult {
+  const { named, own, season, runs, gaps, fits } = found;
+  if ((titleSeasonNumber(source.originalTitle) ?? named) !== named)
+    return refuse("title_season_conflict");
+  const unproven = target.associations.find(
+    (a) =>
+      runs.some((r) => r.id === a.id) &&
+      (a.status === "seed_unconfirmed" || a.needsReview === true),
+  );
+  if (unproven)
+    return refuse("unconfirmed_catalog_entry_positions", { associationId: unproven.id });
+  // Entries sharing episodes leave no order to count seasons by.
+  if (runs.some((r, i) => runs.slice(0, i).some((other) => other.end >= r.start)))
+    return refuse("episode_gap_order_mismatch", { gaps });
+  if (fits.length === 0) return refuse("no_unique_episode_gap", { gaps });
+  const gap = fits.find((fit) => {
+    const before = new Set(runs.filter((r) => r.end < fit.start).map((r) => r.id));
+    const open = gaps.filter((g) => g.end < fit.start);
+    return (
+      before.size + open.length === named - 1 &&
+      open.every((g) => g.end - g.start + 1 === own.episodeCount) &&
+      !runs.some((r) => before.has(r.id) && r.start > fit.end)
+    );
+  });
+  if (!gap) return refuse("episode_gap_order_mismatch", { gaps });
+  const { episodes, premiere } = evidence;
+  if (episodes?.season !== season.season) return refuse("episode_gap_unverified", { gap });
+  const airDate = episodes.episodes.find((e) => e.episode === gap.start)?.airDate ?? null;
+  if (!airDate || Number(airDate.slice(0, 4)) !== own.airYear)
+    return refuse("episode_gap_air_dates_mismatch", { gap, airDate });
+  if (premiere) {
+    const apart = daysBetween(premiere.premiereDate, airDate);
+    if (apart === null || Math.abs(apart) >= BATCH_BREAK_DAYS)
+      return refuse("episode_gap_premiere_mismatch", {
+        gap,
+        airDate,
+        premiereDate: premiere.premiereDate,
+      });
+  }
+  return {
+    ok: true,
+    season: season.season,
+    firstEpisode: gap.start,
+    ...(own.airYear !== season.airYear ? { laterYear: true as const } : {}),
+  };
+}
 
 /**
  * Each of the target's entries in the source's namespace mapped on `season`, as runs in the
@@ -3263,8 +3369,8 @@ type CatalogEntryRun = { id: string; start: number; end: number };
  * with an explicit end still occupies its range (#409): 「京剧猫（上）」 mapped S1 E1–20 non-linear
  * holds E1–20, though its own episodes don't line up 1:1 there. With an open end it doesn't.
  */
-function catalogEntryRuns(
-  source: SeasonPlacementSide,
+export function catalogEntryRuns(
+  source: Pick<SeasonPlacementSide, "baseline">,
   target: GapTarget,
   season: SeasonSnapshot,
 ): CatalogEntryRun[] | { reason: string; associationId: string } {
@@ -4803,6 +4909,9 @@ export async function verifyAutoMergeEligibilityInTx(
   let gapRange: { season: number; firstEpisode: number } | null = null;
   // Whether that is an arc's part (#629), its year checked against the season's or its first episode's.
   let onArcPart = false;
+  // Whether it is a gap of a season that began in an earlier year, whose first episode TMDB dates
+  // in the entry's (#639).
+  let onLaterYearGap = false;
   // Why the source's own entry placed on no season, when a rule says so: the catalog conflict
   // that follows reports it.
   let unplaced: { reason: string; details: Record<string, unknown> } | null = null;
@@ -4946,9 +5055,10 @@ export async function verifyAutoMergeEligibilityInTx(
         ?.part === 2;
     if (!approved && !part && !placement?.premiere && (placement === null || secondPart)) {
       const gap = placeCatalogEntryInEpisodeGap(
-        picked.source,
+        { ...picked.source, matchedSeriesId },
         target,
-        heldTmdbSeasonEpisodes(target.externalIds, input.targetSeasonEpisodes),
+        partEpisodes,
+        partPremiere,
       );
       if (gap && placement !== null) placement = null;
       if (gap?.ok) {
@@ -4961,6 +5071,7 @@ export async function verifyAutoMergeEligibilityInTx(
         if (requested.ok) {
           placement = requested.placement;
           gapRange = { season: gap.season, firstEpisode: gap.firstEpisode };
+          onLaterYearGap = gap.laterYear === true;
         } else if (secondPart) {
           unplaced = { reason: requested.reason, details: { ...gap } };
         }
@@ -5401,9 +5512,11 @@ export async function verifyAutoMergeEligibilityInTx(
   // A verified range already matched the entry's year to its first episode's air year: a later
   // 年番 (2026) of a show that started in 2024 is not another show for its year (#241). Nor is an
   // unreleased season TMDB doesn't date yet, on the series the pair was matched by (#576, #590).
-  // An arc's part was placed by its own year too, however long after the arc began (#629).
+  // An arc's part was placed by its own year too, however long after the arc began (#629), and so
+  // was a later season in a gap of a season numbered on across years (#639).
   const yearSettled =
     onArcPart ||
+    onLaterYearGap ||
     (matchedSeriesId &&
       (placesOnUndatedNamedSeason(picked.source, placement, heldSeasons) ||
         placesOnUndatedNumberedSeason(picked.source, placement, heldSeasons, target.title)));

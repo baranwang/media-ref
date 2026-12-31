@@ -9,11 +9,13 @@ import type { Database, Db } from "@media-ref/db";
 import type { Transaction } from "kysely";
 import { derivativeWorkSignal } from "./derivative-work.ts";
 import {
+  catalogEntryRuns,
   offsetCatalogEntryEpisodes,
   parseMediaSeasonsJson,
   parseSmallNumeral,
   requestedCatalogEntrySeason,
   type CatalogEntrySeasonPlacement,
+  type MergeCandidateMediaSnapshot,
 } from "./duplicate-merge-policy.ts";
 import { normalizeTitleForComparison } from "./evidence-gate.ts";
 import type { TmdbGateway } from "./tmdb.ts";
@@ -153,6 +155,44 @@ export function planAnnualPartOnParent(
     airYear: only.airYear,
     placement: placed.placement,
   };
+}
+
+/**
+ * Whether the parts `holder` already has on the season agree with `plan` for a later 年番N, and
+ * leave its range open (#638): 「遮天 年番3」 is tv:224839's S1 E105–156 beside 「遮天 年番1」 on E1–52,
+ * 年番2 merged or not. At least one earlier part must be there, every entry of the catalog on the
+ * season confirmed, unflagged and at known positions, and every one before the range on whole
+ * parts of the entry's length, in the place its own 「年番N」 title gives it, if any: the parts
+ * are then all as long as `plan` counted them.
+ */
+export function annualPartFollowsHeldParts(
+  entry: AnnualPartEntry,
+  holder: Pick<MergeCandidateMediaSnapshot, "baseline" | "associations"> & {
+    seasons: readonly SeasonSnapshot[];
+  },
+  plan: { season: number; firstEpisode: number },
+): boolean {
+  const season = holder.seasons.find((s) => s.season === plan.season);
+  const length = entry.seasons.find((s) => s.season === 1)?.episodeCount ?? 0;
+  if (!season || length <= 0) return false;
+  const runs = catalogEntryRuns(entry, holder, season);
+  if (!Array.isArray(runs)) return false;
+  const lastEpisode = plan.firstEpisode + length - 1;
+  return (
+    runs.some((r) => r.end < plan.firstEpisode) &&
+    runs.every((run) => {
+      const held = holder.associations.find((a) => a.id === run.id)!;
+      if (held.status !== "confirmed" || held.needsReview === true) return false;
+      if (run.start > lastEpisode) return true;
+      const part = parseAnnualPartTitle(held.title)?.part;
+      return (
+        run.end < plan.firstEpisode &&
+        (run.start - 1) % length === 0 &&
+        run.end % length === 0 &&
+        (part === undefined || (part - 1) * length + 1 === run.start)
+      );
+    })
+  );
 }
 
 /**

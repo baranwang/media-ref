@@ -87,19 +87,48 @@ async function freshDb() {
   return testDb.writeDb;
 }
 
-async function seed(db: Db, c: Case) {
-  const parent = await db
-    .insertInto("media")
+async function addDouban(
+  db: Db,
+  mediaId: string,
+  nativeId: string,
+  episodeCount: number | null,
+  segment: {
+    season: number;
+    episodeStart: number;
+    episodeEnd: number | null;
+    baseline: "tmdb" | "douban";
+    title?: string;
+    nonLinear?: boolean;
+  },
+) {
+  const row = await db
+    .insertInto("associations")
     .values({
-      type: "tv",
-      baseline: "tmdb",
-      title: c.parent.title,
-      original_title: c.parent.title,
-      year: c.parent.year,
-      seasons: JSON.stringify(c.parent.seasons),
+      media_id: mediaId,
+      namespace: "douban",
+      native_id: nativeId,
+      status: "confirmed",
+      episode_count: episodeCount,
+      title: segment.title ?? null,
     })
     .returning("id")
     .executeTakeFirstOrThrow();
+  await db
+    .insertInto("segments")
+    .values({
+      association_id: row.id,
+      season: segment.season,
+      episode_start: segment.episodeStart,
+      episode_end: segment.episodeEnd,
+      target_episode_start: 1,
+      baseline: segment.baseline,
+      non_linear: segment.nonLinear ?? false,
+    })
+    .execute();
+  return row.id;
+}
+
+async function addOrphan(db: Db, c: Case) {
   const orphan = await db
     .insertInto("media")
     .values({
@@ -114,6 +143,29 @@ async function seed(db: Db, c: Case) {
     })
     .returning("id")
     .executeTakeFirstOrThrow();
+  const orphanDouban = await addDouban(db, orphan.id, c.orphan.douban, c.orphan.episodes, {
+    title: c.orphan.title,
+    season: 1,
+    episodeStart: 1,
+    episodeEnd: null,
+    baseline: "douban",
+  });
+  return { orphanId: orphan.id, orphanDouban };
+}
+
+async function seed(db: Db, c: Case) {
+  const parent = await db
+    .insertInto("media")
+    .values({
+      type: "tv",
+      baseline: "tmdb",
+      title: c.parent.title,
+      original_title: c.parent.title,
+      year: c.parent.year,
+      seasons: JSON.stringify(c.parent.seasons),
+    })
+    .returning("id")
+    .executeTakeFirstOrThrow();
   await db
     .insertInto("associations")
     .values({
@@ -124,59 +176,14 @@ async function seed(db: Db, c: Case) {
       status: "confirmed",
     })
     .execute();
-  const addDouban = async (
-    mediaId: string,
-    nativeId: string,
-    episodeCount: number | null,
-    segment: {
-      season: number;
-      episodeStart: number;
-      episodeEnd: number | null;
-      baseline: "tmdb" | "douban";
-      title?: string;
-      nonLinear?: boolean;
-    },
-  ) => {
-    const row = await db
-      .insertInto("associations")
-      .values({
-        media_id: mediaId,
-        namespace: "douban",
-        native_id: nativeId,
-        status: "confirmed",
-        episode_count: episodeCount,
-        title: segment.title ?? null,
-      })
-      .returning("id")
-      .executeTakeFirstOrThrow();
-    await db
-      .insertInto("segments")
-      .values({
-        association_id: row.id,
-        season: segment.season,
-        episode_start: segment.episodeStart,
-        episode_end: segment.episodeEnd,
-        target_episode_start: 1,
-        baseline: segment.baseline,
-        non_linear: segment.nonLinear ?? false,
-      })
-      .execute();
-    return row.id;
-  };
   const parentDouban = new Map<string, string>();
   for (const d of c.parent.douban)
     parentDouban.set(
       d.douban,
-      await addDouban(parent.id, d.douban, d.episodeCount, { ...d, baseline: "tmdb" }),
+      await addDouban(db, parent.id, d.douban, d.episodeCount, { ...d, baseline: "tmdb" }),
     );
-  const orphanDouban = await addDouban(orphan.id, c.orphan.douban, c.orphan.episodes, {
-    title: c.orphan.title,
-    season: 1,
-    episodeStart: 1,
-    episodeEnd: null,
-    baseline: "douban",
-  });
-  return { parentId: parent.id, orphanId: orphan.id, orphanDouban, parentDouban };
+  const { orphanId, orphanDouban } = await addOrphan(db, c);
+  return { parentId: parent.id, orphanId, orphanDouban, parentDouban };
 }
 
 const merge = (
@@ -1001,6 +1008,274 @@ describe("an entry of unknown episode count merges onto the season its title nam
     const c = { ...SYNTHESIZED_WORLD, orphan: { ...SYNTHESIZED_WORLD.orphan, ...orphan } };
     const { parentId, orphanId, orphanDouban } = await seed(db, c);
     expect(await merge(db, c, orphanId, parentId)).toMatchObject({ merged: false });
+    expect(await mergedInto(db, orphanId)).toBeNull();
+    expect(await segmentsOf(db, orphanDouban)).toMatchObject([{ season: 1, baseline: "douban" }]);
+  });
+});
+
+// #639: production state on 2026-12-31. TMDB numbers 完美世界 on in S1 of tv:124003, weekly and
+// without a break between its Douban seasons. 第二季 and 第六季 are the two gaps of 52 left. The
+// parent's later entries hold neither a title nor a count.
+const heldPart = (douban: string, episodeStart: number, episodeEnd: number): ParentEntry => ({
+  douban,
+  episodeCount: null,
+  season: 1,
+  episodeStart,
+  episodeEnd,
+});
+const PERFECT_WORLD: Case = {
+  parent: {
+    title: "完美世界",
+    year: 2021,
+    tmdb: "tv:124003",
+    seasons: [{ season: 1, episodeCount: 338, airYear: 2021 }],
+    douban: [
+      { ...heldPart("35312003", 1, 26), episodeCount: 26, title: "完美世界 第一季" },
+      heldPart("36318455", 79, 130),
+      heldPart("36589504", 131, 182),
+      heldPart("37046586", 183, 234),
+      heldPart("38454423", 287, 338),
+    ],
+  },
+  orphan: { title: "完美世界 第六季", year: 2025, douban: "37516275", episodes: 52 },
+};
+const SEASON_2 = { title: "完美世界 第二季", year: 2021, douban: "36097599", episodes: 52 };
+const PERFECT_WORLD_2: Case = { ...PERFECT_WORLD, orphan: SEASON_2 };
+/** TMDB S1 of tv:124003 around the parts' first episodes; weekly in between. */
+const perfectWorldEpisodes = (dates: Partial<Record<number, string | null>> = {}) => ({
+  season: 1,
+  episodes: Array.from({ length: 338 }, (_, i) => {
+    const episode = i + 1;
+    const [from, day] = (
+      [
+        [287, "2026-09-24"],
+        [235, "2025-10-09"],
+        [183, "2024-10-10"],
+        [131, "2023-10-13"],
+        [27, "2021-10-15"],
+        [1, "2021-04-16"],
+      ] as const
+    ).find(([start]) => episode >= start)!;
+    const airDate = new Date(Date.parse(day) + (episode - from) * 7 * 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    return { episode, airDate: episode in dates ? (dates[episode] ?? null) : airDate };
+  }),
+});
+
+describe("a later season in one of several gaps, or of a later year than its season (#639)", () => {
+  type Held = ParentEntry & { status?: "confirmed" | "seed_unconfirmed"; needsReview?: boolean };
+  const place = (
+    over: {
+      orphan?: Partial<Case["orphan"]> & { originalTitle?: string };
+      held?: Held[];
+      episodes?: SeasonEpisodeAirDates | null;
+      seasons?: Season[];
+      matched?: boolean;
+      premiereDate?: string;
+    } = {},
+  ) => {
+    const o = { originalTitle: null, ...PERFECT_WORLD.orphan, ...over.orphan };
+    return placeCatalogEntryInEpisodeGap(
+      {
+        baseline: "douban",
+        seasons: [{ season: 1, episodeCount: o.episodes, airYear: o.year }],
+        title: o.title,
+        originalTitle: o.originalTitle,
+        matchedSeriesId: over.matched ?? true,
+      },
+      {
+        baseline: "tmdb",
+        seasons: over.seasons ?? PERFECT_WORLD.parent.seasons,
+        associations: (over.held ?? PERFECT_WORLD.parent.douban).map((d: Held) => ({
+          id: d.douban,
+          namespace: "douban" as const,
+          episodeCount: d.episodeCount,
+          title: d.title ?? null,
+          status: d.status ?? ("confirmed" as const),
+          needsReview: d.needsReview ?? false,
+          segments: [
+            {
+              season: d.season,
+              episodeStart: d.episodeStart,
+              episodeEnd: d.episodeEnd,
+              targetEpisodeStart: 1,
+              baseline: "tmdb" as const,
+              nonLinear: false,
+              needsReview: false,
+            },
+          ],
+        })),
+      },
+      over.episodes === undefined ? perfectWorldEpisodes() : over.episodes,
+      over.premiereDate
+        ? { season: 1, firstEpisode: 234, premiereDate: over.premiereDate, airDate: "2025-10-02" }
+        : null,
+    );
+  };
+  const refused = (reason: string) => ({ ok: false, reason });
+  const held = PERFECT_WORLD.parent.douban;
+
+  test("the title's number and TMDB's date of the gap's first episode pick the gap", () => {
+    const sixth = { ok: true, season: 1, firstEpisode: 235, laterYear: true };
+    const second = { ok: true, season: 1, firstEpisode: 27 };
+    expect(place()).toEqual(sixth);
+    expect(place({ orphan: SEASON_2 })).toEqual(second);
+    // Whichever merges first, the other's gap is then the only one.
+    expect(place({ held: [...held, heldPart("36097599", 27, 78)] })).toEqual(sixth);
+    expect(place({ orphan: SEASON_2, held: [...held, heldPart("37516275", 235, 286)] })).toEqual(
+      second,
+    );
+    // Douban's premiere is a week before TMDB's date, on the episode before the gap.
+    expect(place({ premiereDate: "2025-10-03" })).toEqual(sixth);
+  });
+
+  test("the title's number must agree with the gap's place", () => {
+    for (const [title, year] of [
+      ["完美世界 第三季", 2022],
+      ["完美世界 第五季", 2025],
+      ["完美世界 第七季", 2025],
+      ["完美世界 第八季", 2025],
+    ] as const)
+      expect(place({ orphan: { title, year } }), title).toMatchObject(
+        refused("episode_gap_order_mismatch"),
+      );
+    // An earlier gap of another count holds an unknown number of seasons.
+    expect(place({ held: held.filter((h) => h.douban !== "36318455") })).toMatchObject(
+      refused("episode_gap_order_mismatch"),
+    );
+    // Its number adds up, but a hole of another count lies before the gap.
+    expect(
+      place({
+        held: [{ ...held[0]!, episodeCount: 20, episodeEnd: 20 }, ...held.slice(1)],
+      }),
+    ).toMatchObject(refused("episode_gap_order_mismatch"));
+    // Two entries on the same episodes are not two seasons.
+    expect(
+      place({
+        orphan: { title: "完美世界 第三季", year: 2021 },
+        held: [...held, heldPart("x", 1, 26)],
+      }),
+    ).toMatchObject(refused("episode_gap_order_mismatch"));
+    expect(place({ orphan: { originalTitle: "Perfect World Season 5" } })).toMatchObject(
+      refused("title_season_conflict"),
+    );
+  });
+
+  test("TMDB must date the gap's first episode in the entry's year", () => {
+    for (const orphan of [{}, SEASON_2]) {
+      expect(place({ orphan, episodes: null })).toMatchObject(refused("episode_gap_unverified"));
+      expect(place({ orphan, episodes: { ...perfectWorldEpisodes(), season: 2 } })).toMatchObject(
+        refused("episode_gap_unverified"),
+      );
+      expect(
+        place({ orphan, episodes: perfectWorldEpisodes({ 27: null, 235: null }) }),
+      ).toMatchObject(refused("episode_gap_air_dates_mismatch"));
+    }
+    // A same-titled work of another year, the season's own among them.
+    for (const year of [2021, 2024, 2026])
+      expect(place({ orphan: { year } }), String(year)).toMatchObject(
+        refused("episode_gap_air_dates_mismatch"),
+      );
+    expect(place({ orphan: { ...SEASON_2, year: 2022 } })).toMatchObject(
+      refused("episode_gap_air_dates_mismatch"),
+    );
+    // An entry of the right year that premiered months from the gap's start.
+    expect(place({ premiereDate: "2025-03-14" })).toMatchObject(
+      refused("episode_gap_premiere_mismatch"),
+    );
+  });
+
+  test("the count must fill a gap between confirmed entries, on a series matched by ID", () => {
+    for (const episodes of [51, 53, 26, 104])
+      expect(place({ orphan: { episodes } }), String(episodes)).toMatchObject(
+        refused("no_unique_episode_gap"),
+      );
+    // A shorter last gap's dates prove no later year: 第八季 of 40 in a season grown to 390.
+    expect(
+      place({
+        orphan: { title: "完美世界 第八季", year: 2027, episodes: 40 },
+        held: [...held, heldPart("36097599", 27, 78), heldPart("37516275", 235, 286)],
+        seasons: [{ season: 1, episodeCount: 390, airYear: 2021 }],
+      }),
+    ).toMatchObject(refused("no_unique_episode_gap"));
+    for (const flag of [{ status: "seed_unconfirmed" as const }, { needsReview: true }])
+      expect(place({ held: [{ ...held[0]!, ...flag }, ...held.slice(1)] })).toMatchObject(
+        refused("unconfirmed_catalog_entry_positions"),
+      );
+    expect(place({ matched: false })).toBeNull();
+    expect(place({ matched: false, orphan: SEASON_2 })).toMatchObject(
+      refused("no_unique_episode_gap"),
+    );
+    // Not the show's only season, one of no known year, or one that began after the entry.
+    const [s1] = PERFECT_WORLD.parent.seasons as [Season];
+    for (const seasons of [
+      [s1, { season: 2, episodeCount: 12, airYear: 2027 }],
+      [{ season: 1, episodeCount: 338 } as Season],
+      [{ ...s1, airYear: 2026 }],
+    ])
+      expect(place({ seasons })).toBeNull();
+  });
+
+  test.each([
+    ["第六季", PERFECT_WORLD, PERFECT_WORLD_2],
+    ["第二季", PERFECT_WORLD_2, PERFECT_WORLD],
+  ] as const)("convergence merges 完美世界 %s first, then the other", async (_, c, other) => {
+    const db = await freshDb();
+    const start = (o: Case) => (o === PERFECT_WORLD ? 235 : 27);
+    const { parentId, orphanId, orphanDouban, parentDouban } = await seed(db, c);
+    // Exploration's merge check has no dates: it leaves the alert the sweep retries.
+    expect(
+      await verifyAndAutoMergeDuplicateMedia(db, {
+        mediaIdA: orphanId,
+        mediaIdB: parentId,
+        actorUserId: null,
+        reason: "test_639",
+        targetTmdbSeasons: { nativeId: c.parent.tmdb, seasons: c.parent.seasons },
+        matchedExternalId: { namespace: "tmdb", nativeId: c.parent.tmdb },
+      }),
+    ).toMatchObject({ merged: false, blockReason: "episode_gap_unverified" });
+    await openConflictAlert(db, c, orphanId, parentId);
+    const sweep = () =>
+      convergeDuplicateMedia(db, {
+        now: new Date("2026-12-06T14:10:33Z"),
+        tmdbGateway: tmdbGatewayFor(c, perfectWorldEpisodes()),
+      });
+    expect((await sweep()).mergedPairs).toEqual([
+      expect.objectContaining({ sourceMediaId: orphanId, targetMediaId: parentId }),
+    ]);
+    expect(await mergedInto(db, orphanId)).toBe(parentId);
+    expect(await segmentsOf(db, orphanDouban)).toEqual([seg(1, start(c), start(c) + 51)]);
+
+    const rest = await addOrphan(db, other);
+    await openConflictAlert(db, other, rest.orphanId, parentId);
+    expect((await sweep()).mergedPairs).toHaveLength(1);
+    expect(await segmentsOf(db, rest.orphanDouban)).toEqual([
+      seg(1, start(other), start(other) + 51),
+    ]);
+    for (const d of c.parent.douban)
+      expect(await segmentsOf(db, parentDouban.get(d.douban)!)).toEqual([
+        seg(1, d.episodeStart, d.episodeEnd),
+      ]);
+  });
+
+  test.each([
+    ["TMDB dates E235 in another year", {}, { 235: "2024-10-09" }],
+    ["TMDB doesn't date E235", {}, { 235: null }],
+    ["the entry is of another year", { year: 2024 }, {}],
+    ["its count fits no gap", { episodes: 40 }, {}],
+    ["its number is another gap's", { title: "完美世界 第五季" }, {}],
+    ["it is another show", { title: "完美时代 第六季" }, {}],
+  ] as const)("完美世界 第六季 stays apart when %s", async (_, orphan, dates) => {
+    const db = await freshDb();
+    const c: Case = { ...PERFECT_WORLD, orphan: { ...PERFECT_WORLD.orphan, ...orphan } };
+    const { parentId, orphanId, orphanDouban } = await seed(db, c);
+    await openConflictAlert(db, c, orphanId, parentId);
+    const result = await convergeDuplicateMedia(db, {
+      now: new Date("2026-12-06T14:10:33Z"),
+      tmdbGateway: tmdbGatewayFor(c, perfectWorldEpisodes(dates)),
+    });
+    expect(result.mergedPairs).toEqual([]);
     expect(await mergedInto(db, orphanId)).toBeNull();
     expect(await segmentsOf(db, orphanDouban)).toMatchObject([{ season: 1, baseline: "douban" }]);
   });
