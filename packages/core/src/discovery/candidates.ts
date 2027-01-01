@@ -57,7 +57,7 @@ export type DiscoverySourceReport =
   | { source: DiscoverySourceId; status: "ok"; links: number }
   /** The source answered that it does not know this media (e.g. IMDb ID absent on Douban). */
   | { source: DiscoverySourceId; status: "not_found"; reason: string }
-  /** Not asked: the media lacks the input this source needs. */
+  /** Not asked, as the media lacks the input this source needs, or it refuses the title as a keyword. */
   | { source: DiscoverySourceId; status: "skipped"; reason: string }
   /** Request failed, timed out or returned something unreadable; absence of links means nothing. */
   | { source: DiscoverySourceId; status: "error"; reason: string };
@@ -84,6 +84,9 @@ export interface DiscoverCandidatesOptions {
 }
 
 export const DEFAULT_DISCOVERY_TIMEOUT_MS = 10_000;
+
+/** `skipped` reason of a platform search that will not take the media's title as a keyword (#652). */
+export const KEYWORD_REFUSED = "keyword_refused";
 
 const KAN360_INDEX_API = "https://api.so.360kan.com/index";
 const MAX_360KAN_ROWS = 6;
@@ -486,6 +489,12 @@ async function fetchPlatformSearch(
     },
     outbound,
   );
+  if (result.status === "refused") {
+    return {
+      report: { source, status: "skipped", reason: KEYWORD_REFUSED },
+      links: [],
+    };
+  }
   if (result.status !== "ok") {
     return errorOutcome(source, result.reason);
   }

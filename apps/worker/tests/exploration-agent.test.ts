@@ -520,7 +520,7 @@ describe("Exploration agent: discover → judge → gate", () => {
 
     const crs = await testDb.readDb.selectFrom("change_requests").select("namespace").execute();
     expect(crs).toEqual([{ namespace: "bilibili" }]);
-    void worker;
+    worker;
   });
 
   test("an identical request another run left pending answers this platform instead of an error", async () => {
@@ -1530,6 +1530,61 @@ describe("Exploration agent: discover → judge → gate", () => {
     expect(checks.map((c) => c.platform)).not.toContain("iqiyi");
     expect(checks).toHaveLength(checkedPlatformCount - 1);
   });
+
+  // iQIYI answers 编辑部的故事 with " search key is invalid " every time (#652).
+  test.each([
+    { retitled: false, iqiyiChecked: false },
+    { retitled: true, iqiyiChecked: true },
+  ])(
+    "a title iQIYI refuses to search for settles the demand; iQIYI counts as checked: $iqiyiChecked",
+    async ({ retitled, iqiyiChecked }) => {
+      const invokeModel = (request: ModelInvocationRequest): ModelInvocationResponse =>
+        request.messages.some((m) => m.role === "assistant")
+          ? markAllNotFound(request)
+          : {
+              content: null,
+              toolCalls: [
+                ...(retitled ? ["呪術廻戦"] : []),
+                // Refused again, after the answered one: that does not undo the check.
+                "咒术回战",
+              ].map((keyword, i) => ({
+                id: `call_${i}`,
+                name: "search_platform",
+                arguments: { platform: "iqiyi", keyword },
+              })),
+              model: "test-model",
+            };
+      const { testDb, mediaId, outbound, explore } = await setup({ kan360Rows: [] }, invokeModel);
+      const original = outbound.fetchExternal.bind(outbound);
+      outbound.fetchExternal = async (request) => {
+        const url = new URL(request.url);
+        return url.hostname === "search.video.iqiyi.com" &&
+          url.searchParams.get("key") === "咒术回战"
+          ? jsonResponse(request.url, { data: " search key is invalid ", code: "A00004" })
+          : original(request);
+      };
+
+      await explore();
+
+      const replies = outbound.modelRequests[1]!.messages.filter((m) => m.role === "tool");
+      expect(JSON.parse(replies.at(-1)!.content)).toMatchObject({ error: "KEYWORD_REFUSED" });
+      const checks = await testDb.readDb
+        .selectFrom("platform_checks")
+        .select("platform")
+        .orderBy("platform")
+        .execute();
+      expect(checks.map((c) => c.platform)).toEqual([
+        "bilibili",
+        ...(iqiyiChecked ? ["iqiyi"] : []),
+        "tencent",
+        "youku",
+      ]);
+      expect((await listDemands(testDb.readDb, { mediaId }))[0]).toMatchObject({
+        status: "not_found",
+        notFoundCount: 1,
+      });
+    },
+  );
 
   test.each(["timeout", "503"])(
     "a %s fetching the catalog during submit_mapping leaves no change request",

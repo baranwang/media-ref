@@ -1495,6 +1495,17 @@ describe("iQIYI Tier 3 search (#30)", () => {
     }
   });
 
+  test("search: a keyword iQIYI refuses is neither a failure to retry nor an empty result (#652)", async () => {
+    const outbound = createFakeOutboundClient({
+      fetchExternal: (request) =>
+        jsonResponse(request.url, { data: " search key is invalid ", code: "A00004" }),
+    });
+    expect(await iqiyiAdapter.search({ title: "编辑部的故事" }, outbound)).toEqual({
+      status: "refused",
+      reason: "iqiyi_code_A00004",
+    });
+  });
+
   test("search prefers the current qipu_id over an old album's legacy albumId (#130)", async () => {
     const outbound = createFakeOutboundClient({
       fetchExternal: (request) =>

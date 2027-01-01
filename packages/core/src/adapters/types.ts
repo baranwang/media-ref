@@ -229,6 +229,11 @@ export type AdapterSearchResult =
       status: "ok";
       candidates: readonly AdapterSearchCandidate[];
     }
+  /**
+   * The platform will not search for this keyword, now or later. That says nothing about whether
+   * it has the title: neither a failure to retry nor a search that found nothing (#652).
+   */
+  | { status: "refused"; reason: string }
   | {
       status: "transient_error";
       reason: string;

@@ -405,6 +405,27 @@ describe("discoverCandidates", () => {
       { source: "youku_search", status: "error", reason: "unexpected_payload" },
     ]);
   });
+
+  test("a platform search that refuses the title as a keyword is skipped, not failed (#652)", async () => {
+    const outbound = createFakeOutboundClient({
+      fetchExternal: (request) =>
+        json(
+          request,
+          new URL(request.url).hostname === "search.video.iqiyi.com"
+            ? { data: " search key is invalid ", code: "A00004" }
+            : {},
+        ),
+    });
+    const { sources } = await discoverCandidates(
+      { title: "编辑部的故事", mediaType: "tv" },
+      { outbound },
+    );
+    expect(sources).toContainEqual({
+      source: "iqiyi_search",
+      status: "skipped",
+      reason: "keyword_refused",
+    });
+  });
 });
 
 describe("Douban IMDb search", () => {

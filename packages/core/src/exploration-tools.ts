@@ -49,6 +49,9 @@ const WEB_TOOL_MCP_NAMES = {
   fetch_web_page: "web_fetch",
 } as const satisfies Record<string, WebToolName>;
 
+/** Whether a platform's own search was of use: it answered, or refused the keyword (#652). */
+export type PlatformSearchState = "answered" | "refused";
+
 export interface ToolContext {
   outbound: OutboundClient;
   registry: AdapterRegistry;
@@ -67,6 +70,8 @@ export interface ToolContext {
   loadSeason?(season: number): Promise<readonly SeasonEpisode[] | null>;
   /** An upstream outage on a namespace: its "not found" is then inconclusive. */
   noteTransient(namespace: Namespace, reason: string): void;
+  /** The platform's own search answered a keyword, or refused to search for it. */
+  noteSearch(namespace: Namespace, result: PlatformSearchState): void;
   /** A collection looked up that the platform definitively does not have: a real check (#346). */
   noteNotFound?(namespace: Namespace): void;
   seasons: ReadonlyArray<{ season: number; episodeCount: number; airYear?: number | null }>;
@@ -596,11 +601,20 @@ async function searchPlatform(
     }
     throw error;
   }
+  if (result.status === "refused") {
+    ctx.noteSearch(platform, "refused");
+    return {
+      error: "KEYWORD_REFUSED",
+      message:
+        "The platform refuses to search for this keyword; repeating it will not help, and it is no sign the platform lacks the title. Try a shorter or different title, or search_web.",
+    };
+  }
   if (result.status !== "ok") {
     // A failed search may have hidden the match: the platform's "not found" is then inconclusive.
     ctx.noteTransient(platform, result.reason);
     return { error: "UPSTREAM_UNAVAILABLE", message: result.reason };
   }
+  ctx.noteSearch(platform, "answered");
   return {
     results: result.candidates,
     ...(platform === "bilibili" && result.candidates.length === 0

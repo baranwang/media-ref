@@ -292,7 +292,7 @@ export type PlatformExplorationOutcome =
       reason?: string;
       /**
        * Nothing was there to check: no candidate came up and the platform has no search of its own
-       * (#346). The demand backs off as not found, but the platform is not recorded as checked.
+       * (#346) or refuses to search for the title (#652). The demand backs off as not found, but the platform is not recorded as checked.
        */
       unsearched?: true;
       durationMs?: number;
