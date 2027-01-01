@@ -198,7 +198,8 @@ export const mediaServiceImpl: ServiceImpl<typeof proto.MediaService> = {
   },
 
   async batchGetMedia(req, ctx) {
-    const apiKey = await authorizePublicRead(ctx);
+    // Both reads are SELECT-only: retry once if Hyperdrive loses the origin connection (#503).
+    const apiKey = await retryOnceOnConnectionLost(() => authorizePublicRead(ctx));
 
     const runtime = getRuntime(ctx);
     if (req.refs.length === 0 || req.refs.length > MAX_BATCH_MEDIA_KEYS) {
@@ -232,10 +233,12 @@ export const mediaServiceImpl: ServiceImpl<typeof proto.MediaService> = {
     try {
       const queryResults: BatchMediaQueryResult[] =
         validKeys.length > 0
-          ? await queryMediaBatch(runtime.dbRead, {
-              keys: validKeys,
-              includeUnconfirmed: req.includeUnconfirmed,
-            })
+          ? await retryOnceOnConnectionLost(() =>
+              queryMediaBatch(runtime.dbRead, {
+                keys: validKeys,
+                includeUnconfirmed: req.includeUnconfirmed,
+              }),
+            )
           : [];
 
       if (apiKey && queryResults.length > 0) {
