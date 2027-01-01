@@ -421,6 +421,185 @@ describe("a short drama whose catalog lists only 第 1 集 (#580)", () => {
   });
 });
 
+describe("a short drama of longer entries whose lone catalog episode has a name (#662)", () => {
+  /** iQIYI 7292991075217601, all 20 entries, read 2027-01-01. */
+  const seconds = [
+    377, 310, 508, 553, 520, 416, 593, 498, 530, 413, 468, 524, 591, 568, 589, 432, 372, 517, 418,
+    446,
+  ];
+  const released = "2026-09-11";
+  const whole: Entry[] = seconds.map((durationSeconds, i) => ({
+    title: `聊斋之花烬第${i + 1}集`,
+    airDate: released,
+    durationSeconds,
+  }));
+  const drama = (overrides: Partial<CollectionInfo> = {}, entries: readonly Entry[] = whole) =>
+    collectionOf(entries, {
+      namespace: "iqiyi",
+      canonicalId: "7292991075217601",
+      title: "聊斋之花烬",
+      year: 2026,
+      ...overrides,
+    });
+  const changed = (change: (i: number) => Partial<Entry>) =>
+    drama(
+      {},
+      whole.map((ep, i) => ({ ...ep, ...change(i) })),
+    );
+  /** TMDB tv:334773 S1, read 2027-01-01: no runtime listed. */
+  const only = { episode: 1, title: "Four Lifetimes", airDate: released };
+  const tmdb = (overrides: Partial<CatalogEvidence> = {}) =>
+    catalogOf({
+      canonicalId: "tv:334773",
+      title: "聊斋之花烬",
+      originalTitle: "聊斋之花烬",
+      year: 2026,
+      seasons: [{ season: 1, airYear: 2026, episodeCount: 1 }],
+      seasonNames: { 1: "第 1 季" },
+      seasonEpisodes: { 1: [only] },
+      checkedAt: "2027-01-01T14:09:48Z",
+      externalIds: { tmdb: "tv:334773" },
+      ...overrides,
+    });
+  const episode = (change: Partial<typeof only> & { runtimeMinutes?: number }) =>
+    tmdb({ seasonEpisodes: { 1: [{ ...only, ...change }] } });
+
+  test("聊斋之花烬: the total the review verified holds", () => {
+    expect(check(drama(), tmdb())).toBeNull();
+    expect(check(drama(), episode({ title: "第 1 集" }))).toBeNull();
+    expect(check(drama(), episode({ runtimeMinutes: 6 }))).toBeNull();
+  });
+
+  test("without the review's verification, or as a linear map, it is refused", () => {
+    expect(check(drama(), tmdb({ finaleReviewedSeasons: undefined }))).toBe(UNVERIFIED);
+    expect(check(drama(), tmdb(), [{ ...wholeSeason, episodeEnd: 20 }])).toBe(UNVERIFIED);
+  });
+
+  test("a drama of another title, year or season is refused", () => {
+    for (const title of ["聊斋", "聊斋之花烬 第二季", "聊斋之花烬（上）", "聊斋之花烬2", "花絮"])
+      expect(check(drama({ title }), tmdb())).toBe(UNVERIFIED);
+    for (const year of [2025, null]) expect(check(drama({ year }), tmdb())).toBe(UNVERIFIED);
+    for (const season of [
+      { season: 1, airYear: null, episodeCount: 1 },
+      { season: 1, airYear: 2025, episodeCount: 1 },
+    ])
+      expect(check(drama(), tmdb({ seasons: [season] }))).toBe(UNVERIFIED);
+    expect(
+      check(
+        drama(),
+        tmdb({
+          seasons: [{ season: 2, airYear: 2026, episodeCount: 1 }],
+          seasonEpisodes: { 2: [only] },
+          finaleReviewedSeasons: [2],
+        }),
+        [{ ...wholeSeason, season: 2 }],
+      ),
+    ).toBe(UNVERIFIED);
+  });
+
+  test("a premiere on another day, or of unknown date, is refused", () => {
+    for (const airDate of ["2026-09-10", "2026-09-12", "2026-03-11", null])
+      expect(check(drama(), episode({ airDate: airDate as string }))).toBe(UNVERIFIED);
+    for (const airDate of ["2026-09-12", null])
+      expect(
+        check(
+          changed(() => ({ airDate })),
+          tmdb(),
+        ),
+      ).toBe(UNVERIFIED);
+  });
+
+  test("a collection still being added to, or released under a month ago, is refused", () => {
+    expect(
+      check(
+        changed((i) => (i > 17 ? { airDate: "2026-09-12" } : {})),
+        tmdb(),
+      ),
+    ).toBe(UNVERIFIED);
+    expect(
+      check(
+        changed((i) => (i === 19 ? { airDate: null } : {})),
+        tmdb(),
+      ),
+    ).toBe(UNVERIFIED);
+    expect(check(drama(), tmdb({ checkedAt: "2026-10-10T23:00:00Z" }))).toBe(UNVERIFIED);
+    expect(check(drama(), tmdb({ checkedAt: "2026-10-11T00:00:00Z" }))).toBeNull();
+    expect(check(drama(), tmdb({ checkedAt: undefined }))).toBe(UNVERIFIED);
+  });
+
+  test("a missing entry, a short list, a trailer or an extra is refused", () => {
+    expect(check(drama({}, whole.slice(0, 19)), tmdb())).toBe(UNVERIFIED);
+    expect(check(drama({ featureEpisodeCount: 24 }), tmdb())).toBe(UNVERIFIED);
+    expect(
+      check(
+        changed((i) => (i > 9 ? { title: `聊斋之花烬第${i + 2}集` } : {})),
+        tmdb(),
+      ),
+    ).toBe(UNVERIFIED);
+    for (const title of ["聊斋之花烬第20集预告", "聊斋之花烬 花絮", "聊斋之花烬"])
+      expect(
+        check(
+          changed((i) => (i === 19 ? { title } : {})),
+          tmdb(),
+        ),
+      ).toBe(UNVERIFIED);
+  });
+
+  test("entries past ten minutes, or of unknown length, are refused", () => {
+    for (const durationSeconds of [601, 2700, 0, null])
+      expect(
+        check(
+          changed((i) => (i === 7 ? { durationSeconds } : {})),
+          tmdb(),
+        ),
+      ).toBe(UNVERIFIED);
+  });
+
+  test("a catalog episode of another length is refused", () => {
+    for (const runtimeMinutes of [1, 10, 45, 110])
+      expect(check(drama(), episode({ runtimeMinutes }))).toBe(UNVERIFIED);
+  });
+
+  test("a catalog episode whose name is no opening episode's is refused", () => {
+    for (const title of [
+      null,
+      "特别篇",
+      "大结局",
+      "第 20 集",
+      "第二集",
+      "Episode 20",
+      "Part Two",
+      "The Finale",
+      "Official Trailer",
+      "花絮",
+      "全集",
+      "聊斋之花烬",
+      "?",
+    ])
+      expect(check(drama(), episode({ title: title as string }))).toBe(UNVERIFIED);
+  });
+
+  test("a catalog that lists several episodes is refused", () => {
+    const seasonEpisodes = {
+      1: [only, { episode: 2, title: "Second Lifetime", airDate: released }],
+    };
+    const seasons = [{ season: 1, airYear: 2026, episodeCount: 2 }];
+    expect(check(drama(), tmdb({ seasons, seasonEpisodes }))).toBe(UNVERIFIED);
+    expect(check(drama(), tmdb({ seasons }))).toBe(UNVERIFIED);
+  });
+
+  test("a named first episode holds a drama of short entries to the same proof", () => {
+    const short = (overrides: Partial<CollectionInfo> = {}) =>
+      drama(
+        overrides,
+        whole.map((ep) => ({ ...ep, durationSeconds: 120 })),
+      );
+    expect(check(short(), tmdb())).toBeNull();
+    expect(check(short({ year: 2025 }), tmdb())).toBe(UNVERIFIED);
+    expect(check(short(), tmdb({ checkedAt: "2026-09-20T00:00:00Z" }))).toBe(UNVERIFIED);
+  });
+});
+
 describe("a stub whose lone episode is misdated (#602)", () => {
   /** Tencent mzc00200a7s5e5r, weekly from 2017-12-27; TMDB tv:201624 dates its 第一集 2017-06-09. */
   const weekly = Array.from({ length: 12 }, (_, i) => ({

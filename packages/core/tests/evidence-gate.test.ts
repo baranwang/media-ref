@@ -3209,6 +3209,105 @@ describe("Evidence Gate Step 1: 胆小鬼, a short film whose runtime is given i
   });
 });
 
+// #663: TMDB movie:1659389 and iQIYI 8052642132983201, both read 2027-01-01.
+describe("Evidence Gate Step 1: ONE PIECE HEROINES, which the platform labels 特别篇 (#663)", () => {
+  const heroines = (overrides: Partial<CatalogEvidence> = {}): CatalogEvidence => ({
+    namespace: "tmdb",
+    canonicalId: "movie:1659389",
+    mediaType: "movie",
+    title: "海贼王：女英雄们的故事",
+    originalTitle: "ONE PIECE HEROINES",
+    year: 2026,
+    seasons: [],
+    runtimeMinutes: 23,
+    externalIds: { tmdb: "movie:1659389", imdb: "tt41295042" },
+    ...overrides,
+  });
+  const entry = {
+    index: 1,
+    title: "ONE PIECE HEROINES",
+    longTitle: "航海王特别篇ONE PIECE HEROINES",
+    durationSeconds: 1400,
+    airDate: "2026-06-30",
+  };
+  const page = (
+    overrides: Partial<CollectionInfo> = {},
+    change: Partial<CollectionInfo["featureEpisodes"][number]> = {},
+  ): CollectionInfo => ({
+    namespace: "iqiyi",
+    canonicalId: "8052642132983201",
+    title: "航海王ONE PIECE HEROINES",
+    year: 2026,
+    mediaType: "tv",
+    mediaTypeFromGenre: true,
+    featureEpisodeCount: 1,
+    featureEpisodes: [{ ...entry, ...change }],
+    ...overrides,
+  });
+  const codes = (catalog: CatalogEvidence, collection: CollectionInfo) =>
+    evaluateEvidenceGateStep1(catalog, collection).conflicts.map((c) => c.code);
+
+  test("the review agent may weigh it, and must still explain 航海王 against 海贼王", () => {
+    expect(codes(heroines(), page())).toEqual(["media_type_genre_channel", "title_mismatch"]);
+    const byAlias = heroines({ originalTitle: null, aliases: ["One Piece: Heroines"] });
+    expect(codes(byAlias, page())[0]).toBe("media_type_genre_channel");
+    expect(codes(heroines(), page({}, { longTitle: "航海王特別篇 ONE PIECE HEROINES" }))[0]).toBe(
+      "media_type_genre_channel",
+    );
+  });
+
+  const other = (name: string) => ({ title: name, longTitle: `航海王特别篇${name}` });
+  test.each([
+    ["another special of the franchise", heroines(), page({}, other("ONE PIECE FAN LETTER"))],
+    [
+      "a page of another special",
+      heroines(),
+      page({ title: "航海王ONE PIECE FAN LETTER" }, other("ONE PIECE FAN LETTER")),
+    ],
+    [
+      "a 特别篇 that no label names as the film",
+      heroines(),
+      page({}, { title: "航海王特别篇ONE PIECE HEROINES" }),
+    ],
+    ["a 特别篇 of unnamed kind", heroines(), page({}, { title: "特别篇", longTitle: undefined })],
+    ["a film known by another name", heroines({ originalTitle: "ONE PIECE" }), page()],
+    ["a catalog without an original title", heroines({ originalTitle: null }), page()],
+    ["an episode of the series", heroines(), page({}, { title: "第1100集" })],
+    ["a page of the series", heroines(), page({ title: "航海王 第1100集 ONE PIECE HEROINES" })],
+    ["a page not titled so", heroines(), page({ title: "航海王" })],
+    ["a recap", heroines(), page({}, { longTitle: "航海王总集篇ONE PIECE HEROINES" })],
+    ["a commentary", heroines(), page({}, { longTitle: "航海王特别篇ONE PIECE HEROINES解说" })],
+    ["a TV edit", heroines(), page({}, { longTitle: "航海王特别篇ONE PIECE HEROINES TV版" })],
+    ["a special of the special", heroines(), page({ title: "航海王特别篇ONE PIECE HEROINES" })],
+    ["a trailer", heroines(), page({}, { longTitle: "航海王特别篇ONE PIECE HEROINES预告" })],
+    ["a page of trailers", heroines(), page({ title: "预告：ONE PIECE HEROINES" })],
+    ["a page alias marked otherwise", heroines(), page({ aliases: ["航海王 总集篇"] })],
+    ["another year", heroines(), page({ year: 2025 })],
+    ["a page of unknown year", heroines(), page({ year: null })],
+    ["a catalog of unknown year", heroines({ year: null }), page()],
+    ["an entry of another length", heroines(), page({}, { durationSeconds: 1500 })],
+    ["a clip", heroines(), page({}, { durationSeconds: 90 })],
+    ["an entry of unknown length", heroines(), page({}, { durationSeconds: undefined })],
+    ["a catalog of unknown runtime", heroines({ runtimeMinutes: undefined }), page()],
+    [
+      "two entries",
+      heroines(),
+      page({
+        featureEpisodeCount: 2,
+        featureEpisodes: [
+          { ...entry, durationSeconds: 700 },
+          { ...entry, index: 2, durationSeconds: 700 },
+        ],
+      }),
+    ],
+    ["a list not read whole", heroines(), page({ featureEpisodeCount: 2 })],
+    ["a page in the 电视剧 channel", heroines(), page({ mediaTypeFromGenre: false })],
+  ])("%s keeps the media_type_mismatch no review overrides", (_name, catalog, collection) => {
+    expect(codes(catalog, collection)).toContain("media_type_mismatch");
+    expect(codes(catalog, collection)).not.toContain("media_type_genre_channel");
+  });
+});
+
 // #574: TMDB movie:960478 runs 122 minutes and is named 「… 新春特别篇」; Bilibili ss37835 lists it as
 // 「逃避虽可耻但有用 特别篇」 in the 电视剧 channel, one 7322-second entry.
 describe("Evidence Gate Step 1: a film whose own name says 特别篇 (#574)", () => {

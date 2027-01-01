@@ -2815,6 +2815,101 @@ describe("review agent: reject with correction (#76)", () => {
     });
   });
 
+  // 聊斋之花烬 badcase (#662): TMDB tv:334773 S1 lists 「Four Lifetimes」, 2026-09-11, alone; iQIYI
+  // 7292991075217601 holds all 20 entries, put up that day. The linear submission was to be corrected.
+  const huajinSeconds = [
+    377, 310, 508, 553, 520, 416, 593, 498, 530, 413, 468, 524, 591, 568, 589, 432, 372, 517, 418,
+    446,
+  ];
+  const huajinStub: typeof httpStub = (request) => {
+    const { url } = request;
+    if (/\/tv\/70001\/season\/1/.test(url)) {
+      return jsonResponse(url, {
+        episodes: [{ episode_number: 1, name: "Four Lifetimes", air_date: "2026-09-11" }],
+      });
+    }
+    if (/\/tv\/70001(\?|$)/.test(url)) {
+      return jsonResponse(url, {
+        id: 70001,
+        name: "聊斋之花烬",
+        original_name: "聊斋之花烬",
+        first_air_date: "2026-09-11",
+        seasons: [{ season_number: 1, episode_count: 1, air_date: "2026-09-11" }],
+        external_ids: { imdb_id: null, tvdb_id: null },
+      });
+    }
+    return httpStub(request);
+  };
+  const huajinRegistry = (lastAirDate = "2026-09-11") =>
+    createAdapterRegistry([
+      {
+        ...bilibiliAdapter,
+        async fetchCollection(id, outbound) {
+          const result = await bilibiliAdapter.fetchCollection(id, outbound);
+          if (result.status !== "found") return result;
+          const featureEpisodes = huajinSeconds.map((durationSeconds, i) => ({
+            index: i + 1,
+            title: `聊斋之花烬第${i + 1}集`,
+            durationSeconds,
+            airDate: i === 19 ? lastAirDate : "2026-09-11",
+          }));
+          return {
+            ...result,
+            info: {
+              ...result.info,
+              title: "聊斋之花烬",
+              year: 2026,
+              featureEpisodes,
+              featureEpisodeCount: featureEpisodes.length,
+            },
+          };
+        },
+      },
+    ]);
+  const reviewHuajin = async (
+    readsPage: boolean,
+    conclusion: "approve" | "reject_with_correction",
+    lastAirDate?: string,
+  ) => {
+    const ctx = track(
+      await setup(
+        concludesYinlang(readsPage, conclusion),
+        {},
+        huajinRegistry(lastAirDate),
+        {},
+        huajinStub,
+        () => "聊斋之花烬 全20集",
+      ),
+    );
+    const nonLinear = conclusion === "approve";
+    const id = await submitAsHuman(ctx, 1, [{ ...yinlangSegments[0]!, nonLinear }]);
+    await ctx.drain();
+    return ctx.changeRequest(id);
+  };
+
+  test("聊斋之花烬: a linear submission is corrected to the whole season, which is then approved (#662)", async () => {
+    expect(await reviewHuajin(true, "reject_with_correction")).toMatchObject({
+      status: "rejected",
+      evidence: { reviewAgent: { verdict: "reject_with_correction", fallback: null } },
+    });
+    expect(await reviewHuajin(true, "approve")).toMatchObject({
+      status: "approved",
+      evidence: {
+        gate: { conflicts: [{ code: "season_finale_unverified" }] },
+        reviewAgent: { verdict: "approve", fallback: null },
+      },
+    });
+  });
+
+  test("聊斋之花烬: no page read, or a drama still being added to, is refused (#662)", async () => {
+    const fallback = "correction_failed_step2: season_finale_unverified";
+    for (const cr of [
+      await reviewHuajin(false, "reject_with_correction"),
+      await reviewHuajin(true, "reject_with_correction", "2026-09-12"),
+    ])
+      expect(cr).toMatchObject({ status: "rejected", evidence: { reviewAgent: { fallback } } });
+  });
+
   // 海底小纵队 badcase (#509): TMDB tv:37472 names season 11 but counts and lists no episode in it
   // (episode_count 0, no air date, episodes []), so get_catalog_season reports neither stillAiring
   // nor undatedListing; the Bilibili, iQIYI and Mango TV collections 《海底小纵队 第十一季》 hold its
@@ -8135,7 +8230,7 @@ describe("review agent: a catalog year still to come (#581)", () => {
 
 // Collections as listed live on 2026-12-26, for change requests the review agent had to reject
 // after checking them (c033aee3, 94cbf33d, 33145376).
-describe("review agent: correct mappings a code check refused (#573, #574, #575, #612, #613)", () => {
+describe("review agent: correct mappings a code check refused (#573, #574, #575, #612, #613, #663)", () => {
   const handles: TestDbHandle[] = [];
 
   afterEach(async () => {
@@ -8163,6 +8258,25 @@ describe("review agent: correct mappings a code check refused (#573, #574, #575,
       year: 2021,
       mediaType: "tv",
       ...episodesOf([["1", 7322, "2021-04-09"]]),
+    },
+    "8052642132983201": {
+      namespace: "iqiyi",
+      canonicalId: "8052642132983201",
+      title: "航海王ONE PIECE HEROINES",
+      year: 2026,
+      mediaType: "tv",
+      mediaTypeFromGenre: true,
+      featureEpisodeCount: 1,
+      featureEpisodes: [
+        {
+          index: 1,
+          nativeEpisodeId: "1066579768348800",
+          title: "ONE PIECE HEROINES",
+          longTitle: "航海王特别篇ONE PIECE HEROINES",
+          durationSeconds: 1400,
+          airDate: "2026-06-30",
+        },
+      ],
     },
     ijx52i2lw45t21t: {
       namespace: "tencent",
@@ -8298,11 +8412,22 @@ describe("review agent: correct mappings a code check refused (#573, #574, #575,
         });
       }
       // A bare iQIYI video ID is looked up when submitted: a film is its own album.
-      if (url.endsWith("/video/video/baseinfo/5362980047923600")) {
-        const id = 5362980047923600;
+      const iqiyiId = url.match(/\/video\/video\/baseinfo\/(5362980047923600|8052642132983201)$/);
+      if (iqiyiId) {
+        const id = Number(iqiyiId[1]);
         return jsonResponse(url, {
           code: "A00000",
           data: { tvId: id, albumId: id, channelId: 1 },
+        });
+      }
+      if (url.includes("/movie/1659389")) {
+        return jsonResponse(url, {
+          id: 1659389,
+          title: "海贼王：女英雄们的故事",
+          original_title: "ONE PIECE HEROINES",
+          release_date: "2026-07-05",
+          runtime: 23,
+          external_ids: { imdb_id: "tt41295042" },
         });
       }
       if (url.includes("/movie/1638161")) {
@@ -8465,6 +8590,32 @@ describe("review agent: correct mappings a code check refused (#573, #574, #575,
       })
       .execute();
     expect(await recheck(ctx, "ss37835")).toMatchObject({ outcome: "still_valid" });
+  });
+
+  test("海贼王：女英雄们的故事: a film the platform labels 特别篇 is approved, and stays so on a recheck (#663)", async () => {
+    const nativeId = "8052642132983201";
+    const ctx = await start("iqiyi", nativeId);
+    const id = await ctx.submit(nativeId, {
+      targetExternalKey: "tmdb:movie:1659389",
+      namespace: "iqiyi",
+      segments: [],
+    });
+    await ctx.drain();
+    expect(conflictCodes(ctx.outbound.modelRequests[0]!)).toEqual([
+      "media_type_genre_channel",
+      "title_mismatch",
+    ]);
+    expect(await ctx.changeRequest(id)).toMatchObject({
+      status: "approved",
+      evidence: { reviewAgent: { verdict: "approve", fallback: null } },
+    });
+    expect(await recheck(ctx, nativeId)).toMatchObject({ outcome: "still_valid" });
+    const [only] = collections[nativeId]!.featureEpisodes;
+    ctx.serve({
+      ...collections[nativeId]!,
+      featureEpisodes: [{ ...only!, title: "ONE PIECE FAN LETTER" }],
+    });
+    expect(await recheck(ctx, nativeId)).not.toMatchObject({ outcome: "still_valid" });
   });
 
   test("a 特别篇 of a film not named so stays a media_type_mismatch (#574)", async () => {
