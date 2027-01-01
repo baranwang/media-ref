@@ -251,6 +251,29 @@ export interface ApprovedCatalogEntry {
    * `year_mismatch` (#594): code then decides whether they are one film (`isApprovedSameFilm`).
    */
   filmIdentity?: ApprovedFilmIdentity | null;
+  /** What names the film TMDB lists without a title, read again for the approval (#661). */
+  placeholderFilm?: ApprovedPlaceholderFilm | null;
+}
+
+/**
+ * A film TMDB lists under a placeholder (「?」), as Trakt's entry linked to the same TMDB ID names it
+ * (#661). Code reads both when the review agent approves (`fetchApprovalPlaceholderFilm`), never
+ * from the model's words; `isApprovedPlaceholderFilm` then decides whether the merge may use it.
+ */
+export interface ApprovedPlaceholderFilm {
+  /** TMDB's entry and, in `externalIds`, every ID the two catalogs give the film. */
+  tmdbId: string;
+  externalIds: Partial<Record<ExternalIdNamespace, string>>;
+  /** Trakt's titles. */
+  title: string;
+  originalTitle: string | null;
+  /** Trakt's year, or TMDB's; null when neither dates the film. */
+  year: number | null;
+  /** TMDB's own alternative and translated titles that are not placeholders. */
+  tmdbTitles: readonly string[];
+  /** What the session saw of the request's collection, and TMDB's credits. */
+  credits: ApprovedFilmIdentity;
+  readAt: string;
 }
 
 /** Who made a film and how long it runs, as one catalog lists it. */
@@ -4383,19 +4406,115 @@ export function isApprovedSameFilm(
  * With fewer names comparable, both must still credit someone, for the review agent to have
  * compared, and list the same runtime to within `SAME_FILM_RUNTIME_MINUTES`.
  */
-function filmCreditsAgree({ collection, catalog }: ApprovedFilmIdentity): boolean {
+function filmCreditsAgree(credits: ApprovedFilmIdentity): boolean {
+  const { directors, cast, runtimeGap, contradict } = compareFilmCredits(credits);
+  if (contradict) return false;
+  if ((directors ?? 0) >= 1 || (cast ?? 0) >= 2) return true;
+  const credited = [credits.collection, credits.catalog].every(
+    (c) => c.directors.length + c.cast.length > 0,
+  );
+  return credited && runtimeGap !== null && runtimeGap <= SAME_FILM_RUNTIME_MINUTES;
+}
+
+/** The names two catalogs share for a film, their runtimes' gap, and whether these rule it out. */
+function compareFilmCredits({ collection, catalog }: ApprovedFilmIdentity) {
   const directors = sharedNames(collection.directors, catalog.directors);
   const cast = sharedNames(collection.cast, catalog.cast);
-  if (directors === 0 || cast === 0) return false;
   const [a, b] = [collection.runtimeMinutes, catalog.runtimeMinutes];
   // One side's seconds against the other's whole minutes (4分31秒, 4分钟) differ by rounding (#623).
   const rounded =
     a !== null && b !== null && Number.isInteger(a) !== Number.isInteger(b) && Math.abs(a - b) < 1;
   const runtimeGap = a === null || b === null ? null : rounded ? 0 : Math.abs(a - b);
-  if (runtimeGap !== null && runtimeGap > Math.max(a!, b!) / 10) return false;
-  if ((directors ?? 0) >= 1 || (cast ?? 0) >= 2) return true;
-  const credited = [collection, catalog].every((c) => c.directors.length + c.cast.length > 0);
-  return credited && runtimeGap !== null && runtimeGap <= SAME_FILM_RUNTIME_MINUTES;
+  const contradict =
+    directors === 0 || cast === 0 || (runtimeGap !== null && runtimeGap > Math.max(a!, b!) / 10);
+  return { directors, cast, runtimeGap, contradict };
+}
+
+/** Whether a title says anything: 「?」, which TMDB gives a film it has no name for yet, doesn't. */
+export function isUsableTitle(title: string | null | undefined): title is string {
+  return !!title && normalizeTitleForComparison(title) !== "";
+}
+
+/**
+ * Whether an approved request joins a film TMDB lists under a placeholder to the record of its
+ * entry (#661): 豆瓣 26892776 「神奇动物在哪里4」 is tmdb:movie:1855859, titled 「?」 there, and Trakt's
+ * movie:1420133, which links that TMDB ID, has the entry's original title. Code wants, beyond every
+ * other merge check:
+ *
+ * - two films: the request's media, without a usable title and holding that TMDB ID confirmed, and
+ *   the one holding the request's entry, confirmed;
+ * - Trakt's original title (its title when it lists none) equal to the entry's as a whole, number
+ *   included: 「… 3」 and 「… 5」 are other films;
+ * - one of TMDB's own other titles equal to the entry's, when TMDB lists any;
+ * - no ID on either media that differs from the catalogs';
+ * - the entry's year within one of the catalogs', or, when neither dates the film, not past: a film
+ *   TMDB has no name or date for is not out yet. An undated entry has only a title to go by;
+ * - credits that don't rule it out.
+ */
+export function isApprovedPlaceholderFilm(
+  source: MergeCandidateMediaSnapshot,
+  target: MergeCandidateMediaSnapshot,
+  approved: ApprovedCatalogEntry | null | undefined,
+): boolean {
+  const film = approved?.placeholderFilm;
+  if (!film || source.type !== "movie" || target.type !== "movie") return false;
+  const untitled = [source, target].find((m) => m.id === approved.mediaId);
+  const holder = [source, target].find((m) => m.id !== approved.mediaId);
+  if (!untitled || !holder) return false;
+  if (isUsableTitle(untitled.title) || isUsableTitle(untitled.originalTitle)) return false;
+  const holdsTmdb = untitled.externalIds.some(
+    (e) => e.namespace === "tmdb" && e.nativeId === film.tmdbId && e.status === "confirmed",
+  );
+  const holdsEntry = holder.associations.some(
+    (a) =>
+      a.namespace === approved.namespace &&
+      a.nativeId === approved.nativeId &&
+      a.status === "confirmed",
+  );
+  if (!holdsTmdb || !holdsEntry) return false;
+  const otherId = [...untitled.externalIds, ...holder.externalIds].some((e) => {
+    const nativeId = film.externalIds[e.namespace];
+    return nativeId !== undefined && nativeId !== e.nativeId;
+  });
+  if (otherId || compareFilmCredits(film.credits).contradict) return false;
+
+  if (holder.year === null) return false;
+  const years = [film.year, untitled.year].filter((y) => y !== null);
+  if (years.some((y) => Math.abs(y - holder.year!) > 1)) return false;
+  if (years.length === 0 && holder.year < new Date(film.readAt).getUTCFullYear()) return false;
+
+  const original = (title: string, originalTitle: string | null) =>
+    normalizeTitleForComparison(isUsableTitle(originalTitle) ? originalTitle : title);
+  const name = original(holder.title, holder.originalTitle);
+  if (!name || name !== original(film.title, film.originalTitle)) return false;
+  const entryTitles = [holder.title, holder.originalTitle ?? ""].map(normalizeTitleForComparison);
+  const tmdbTitles = film.tmdbTitles.filter(isUsableTitle).map(normalizeTitleForComparison);
+  return tmdbTitles.length === 0 || tmdbTitles.some((t) => entryTitles.includes(t));
+}
+
+/** Whether a third media holds, confirmed, an ID the catalogs give an approved film (#661). */
+async function placeholderFilmClaimedElsewhereInTx(
+  trx: DbExecutor,
+  film: ApprovedPlaceholderFilm,
+  pair: readonly string[],
+): Promise<boolean> {
+  for (const namespace of EXTERNAL_ID_NAMESPACES) {
+    const nativeId = film.externalIds[namespace];
+    if (!nativeId) continue;
+    const claims = await trx
+      .selectFrom("associations")
+      .select("media_id")
+      .where("is_external_id", "=", true)
+      .where("status", "=", "confirmed")
+      .where("namespace", "=", namespace)
+      .where("native_id", "=", nativeId)
+      .execute();
+    for (const claim of claims) {
+      const mediaId = await resolveCanonicalMediaIdInTx(trx, claim.media_id);
+      if (!mediaId || !pair.includes(mediaId)) return true;
+    }
+  }
+  return false;
 }
 
 /** How many names two lists share, or null when no name of one is in a script the other uses. */
@@ -5532,7 +5651,17 @@ export async function verifyAutoMergeEligibilityInTx(
     compatibility.reason === "year_mismatch" &&
     isApprovedSameFilm(source, target, input.approvedCatalogEntry);
 
-  if (!compatibility.compatible && !yearsExplained) {
+  // An approved film TMDB has no title for yet, named by the Trakt entry of its TMDB ID (#661).
+  const placeholderNamed =
+    !compatibility.compatible &&
+    compatibility.reason === "missing_titles" &&
+    isApprovedPlaceholderFilm(source, target, input.approvedCatalogEntry) &&
+    !(await placeholderFilmClaimedElsewhereInTx(trx, input.approvedCatalogEntry!.placeholderFilm!, [
+      source.id,
+      target.id,
+    ]));
+
+  if (!compatibility.compatible && !yearsExplained && !placeholderNamed) {
     return {
       eligible: false,
       blockReason: compatibility.reason,

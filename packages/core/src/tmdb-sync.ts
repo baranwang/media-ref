@@ -34,6 +34,7 @@ import {
   heldTmdbSeasonNames,
   heldTmdbSeasons,
   holdsCatalogEntryInParts,
+  isUsableTitle,
   parseMediaSeasonsJson,
   heldEntryPremiere,
   placeCatalogEntryByPremiere,
@@ -549,6 +550,20 @@ async function loadStoredSyncState(db: Db, mediaIds: string[]): Promise<StoredSy
 }
 
 /**
+ * The titles and year a TMDB refresh leaves on media: TMDB's, except that a placeholder (「?」) doesn't
+ * replace the ones the media has from the entry merged into it (#661).
+ */
+function refreshedNames(
+  media: { title: string; original_title: string | null; year: number | null },
+  { title, originalTitle, year }: TmdbMediaFetchResult["snapshot"],
+): { title: string; original_title: string | null; year: number | null } {
+  const named = (...titles: Array<string | null>) => titles.some(isUsableTitle);
+  return !named(title, originalTitle) && named(media.title, media.original_title)
+    ? { title: media.title, original_title: media.original_title, year: year ?? media.year }
+    : { title, original_title: originalTitle, year };
+}
+
+/**
  * True when the write transaction would change nothing but updated_at: the media is gone or merged
  * (the transaction is a no-op then too), or every synced field and external ID already matches.
  * shortcut: read before the batch's fetches, so a write landing in between can be missed until the
@@ -579,11 +594,12 @@ function isStoredStateCurrent(
   if (backfillOnly) {
     return externalIdsCurrent;
   }
+  const names = refreshedNames(media, fetched.snapshot);
   return (
     externalIdsCurrent &&
-    media.title === fetched.snapshot.title &&
-    media.original_title === fetched.snapshot.originalTitle &&
-    media.year === fetched.snapshot.year &&
+    media.title === names.title &&
+    media.original_title === names.original_title &&
+    media.year === names.year &&
     sameSeasons(parseSeasonsSnapshot(media.seasons), fetched.snapshot.seasons)
   );
 }
@@ -950,7 +966,14 @@ async function syncSingleMediaType(
         const currentMedia = await trx
           .selectFrom("media")
           .innerJoin("associations as tmdb", "tmdb.media_id", "media.id")
-          .select(["media.id", "media.title", "media.seasons", "media.merged_into_media_id"])
+          .select([
+            "media.id",
+            "media.title",
+            "media.original_title",
+            "media.year",
+            "media.seasons",
+            "media.merged_into_media_id",
+          ])
           .where("media.id", "=", item.mediaId)
           .where("tmdb.is_external_id", "=", true)
           .where("tmdb.namespace", "=", "tmdb")
@@ -988,9 +1011,7 @@ async function syncSingleMediaType(
         await trx
           .updateTable("media")
           .set({
-            title: fetched.snapshot.title,
-            original_title: fetched.snapshot.originalTitle,
-            year: fetched.snapshot.year,
+            ...refreshedNames(currentMedia, fetched.snapshot),
             seasons: JSON.stringify(newSeasons),
             updated_at: now,
           })
@@ -2858,7 +2879,7 @@ export async function mergeMediaInTx(
 
   const source = await trx
     .selectFrom("media")
-    .select(["id", "type", "baseline", "title", "original_title", "merged_into_media_id"])
+    .select(["id", "type", "baseline", "title", "original_title", "year", "merged_into_media_id"])
     .where("id", "=", input.sourceMediaId)
     .forUpdate()
     .executeTakeFirst();
@@ -3144,6 +3165,26 @@ export async function mergeMediaInTx(
     })
     .where("merged_into_media_id", "=", source.id)
     .execute();
+
+  // A film TMDB has no title for yet (「?」) goes by the merged entry's (#661): the target is what
+  // clients find, and the source only redirects to it.
+  if (
+    source.type === "movie" &&
+    isUsableTitle(source.title) &&
+    !isUsableTitle(canonicalTarget.title) &&
+    !isUsableTitle(seasonRows.find((row) => row.id === canonicalTarget.id)?.original_title)
+  ) {
+    await trx
+      .updateTable("media")
+      .set({
+        title: source.title,
+        original_title: source.original_title,
+        year: sql`coalesce(year, ${source.year}::integer)`,
+        updated_at: now,
+      })
+      .where("id", "=", canonicalTarget.id)
+      .execute();
+  }
 
   // 2. Migrate non-conflicting external_ids; conflicting ones remain on source as redirect keys
   const [sourceExternalIds, targetExternalIds] = await Promise.all([
