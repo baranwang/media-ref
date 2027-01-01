@@ -179,6 +179,69 @@ function namesAnotherCut(
   });
 }
 
+/** The one marker a platform may have added to say what form the work has, not which cut it is. */
+const SPECIAL_MARKER = /特[别別]篇/gu;
+/** How far an entry under a 特别篇 label may run from the catalog's runtime, a minute at least. */
+const SPECIAL_RUNTIME_TOLERANCE_RATIO = 0.05;
+/** What may not stand before the work's name in the page's title: an extra, a clip, an episode, another edit. */
+const NOT_A_FRANCHISE_PREFIX =
+  /\d|第[一二三四五六七八九十百]+[季部期集话話回章]|预告|花絮|片段|特辑|幕后|制作|彩蛋|集锦|精彩|番外|剧场版|电影版|真人版|trailer|teaser|preview|making/iu;
+
+/**
+ * Whether the platform itself files the collection's one entry under the catalog's own name and adds
+ * 特别篇 to a longer label only to say what form it has (#663): TMDB movie:1659389 is 「ONE PIECE
+ * HEROINES」, 23 minutes; iQIYI's page 「航海王ONE PIECE HEROINES」 holds one entry of 23:20, titled
+ * 「ONE PIECE HEROINES」 and, in full, 「航海王特别篇ONE PIECE HEROINES」. Everything must hold:
+ * - the collection holds one feature entry, in the catalog's year, that runs within
+ *   SPECIAL_RUNTIME_TOLERANCE_RATIO (a minute at least) of the runtime the catalog lists;
+ * - one of the entry's labels is exactly the catalog's original title or an alias. 「九色鹿 特别篇」
+ *   alone is not enough: that may be a special of the film;
+ * - any other label carries 特别篇 once and no other marker, and reads without it as the page's title
+ *   or as such a name;
+ * - the page's title is that name, at most after the franchise's (航海王), and neither it nor any
+ *   other name of the page carries a marker.
+ * The review agent still decides whether it is the same work.
+ */
+function isSpecialUnderCatalogName(
+  catalog: Pick<CatalogEvidence, "originalTitle" | "aliases" | "year" | "runtimeMinutes">,
+  collection: CollectionInfo,
+): boolean {
+  const [only, ...rest] = collection.featureEpisodes;
+  if (!only || rest.length > 0 || collection.featureEpisodeCount !== 1) return false;
+  if (collection.year === null || collection.year !== catalog.year) return false;
+  const seconds = only.durationSeconds;
+  const runtimeSeconds = (catalog.runtimeMinutes ?? 0) * 60;
+  if (typeof seconds !== "number" || !(seconds > 0) || !(runtimeSeconds > 0)) return false;
+  const tolerance = Math.max(
+    FILM_RUNTIME_ROUNDING_SECONDS,
+    runtimeSeconds * SPECIAL_RUNTIME_TOLERANCE_RATIO,
+  );
+  if (!(Math.abs(seconds - runtimeSeconds) <= tolerance)) return false;
+
+  const pageNames = [collection.title, collection.originalTitle, ...(collection.aliases ?? [])];
+  if (pageNames.some((name) => name && notAFilmMarkers(name).size > 0)) return false;
+  const page = normalizeTitleForComparison(collection.title);
+  // A name of digits or one letter says nothing: entries are titled 「1」 by their number.
+  const names = [catalog.originalTitle, ...(catalog.aliases ?? [])]
+    .map((name) => normalizeTitleForComparison(name ?? ""))
+    .filter((name) => /\p{L}.*\p{L}/u.test(name));
+  const labels = [only.title, only.longTitle].flatMap((label) => (label?.trim() ? [label] : []));
+  return names.some(
+    (name) =>
+      page.endsWith(name) &&
+      !NOT_A_FRANCHISE_PREFIX.test(page.slice(0, -name.length)) &&
+      labels.some((label) => normalizeTitleForComparison(label) === name) &&
+      labels.every((label) => {
+        const own = normalizeTitleForComparison(label);
+        if (own === name) return true;
+        const marks = notAFilmMarkers(label);
+        if (marks.size !== 1 || marks.get("特别篇") !== 1) return false;
+        const bare = own.replace(SPECIAL_MARKER, "");
+        return bare === name || bare === page;
+      }),
+  );
+}
+
 /**
  * Whether a collection is tv only because its platform files it under a genre channel (动漫, 纪录片,
  * 少儿, 国创), while its feature entries are the film, as a film in that channel is listed: a
@@ -186,7 +249,8 @@ function namesAnotherCut(
  * episodes 1, 2, 3) that together run as long as the catalog runtime (#289), or the film in a few
  * dub or language versions that each run as long as it (#316). Its media type then
  * says nothing against a movie: the review agent decides, instead of no one. A series, a TV edit,
- * a recap, a commentary or a clip keeps the plain media_type_mismatch.
+ * a recap, a commentary or a clip keeps the plain media_type_mismatch. So does a 特别篇, unless the
+ * film's own names say so (#574) or the entry goes by the film's name as well (#663).
  */
 function isFilmInGenreChannel(catalog: CatalogEvidence, collection: CollectionInfo): boolean {
   const catalogRuntimeMinutes = catalog.runtimeMinutes;
@@ -197,7 +261,8 @@ function isFilmInGenreChannel(catalog: CatalogEvidence, collection: CollectionIn
     namesAnotherCut(catalog, [
       collection.title,
       ...episodes.flatMap((ep) => [ep.title, ep.longTitle]),
-    ])
+    ]) &&
+    !isSpecialUnderCatalogName(catalog, collection)
   ) {
     return false;
   }
@@ -672,7 +737,7 @@ export interface CatalogEvidence {
    * `season_finale_unverified` after reading a web page in the session. Counts only where the
    * catalog's list stops at the season's first broadcast or first few and so cannot tell (音浪合伙人
    * tmdb:tv:106675 S1, 1 episode of 11: #555; the short drama 昨夜灯暖
-   * tmdb:tv:345727 S1, 1 of 64: #580; 这！就是灌篮 tmdb:tv:112441 S6, 5 of 10: #593). Never set outside a review, so the gate keeps
+   * tmdb:tv:345727 S1, 1 of 64: #580, 聊斋之花烬 tmdb:tv:334773 S1, 1 of 20: #662; 这！就是灌篮 tmdb:tv:112441 S6, 5 of 10: #593). Never set outside a review, so the gate keeps
    * reporting the conflict.
    */
   finaleReviewedSeasons?: readonly number[];
@@ -1542,7 +1607,7 @@ export function evaluateEvidenceGateStep1(
         step: 1,
         code: "media_type_genre_channel",
         field: "mediaType",
-        message: `Media type unverified: catalog=movie; ${collection.namespace}:${collection.canonicalId} is tv only by its genre channel and holds the film's length in one entry, in its parts or in each of a few dub versions. Check it is the whole film, not a series, a TV edit or a recap, and that each version is this film rather than a sequel.`,
+        message: `Media type unverified: catalog=movie; ${collection.namespace}:${collection.canonicalId} is tv only by its genre channel and holds the film's length in one entry, in its parts or in each of a few dub versions. Check it is the whole film, not a series, a TV edit or a recap, and that each version is this film rather than a sequel. If a label says 特别篇, check it is this work and not another special of the franchise.`,
         ...values,
       });
     } else if (isEpisodeFiledAsFilm(catalog, collection, segments)) {

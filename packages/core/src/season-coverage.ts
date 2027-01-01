@@ -2485,6 +2485,68 @@ const SHORT_DRAMA_MAX_SECONDS = 5 * 60;
 /** Days a whole release must have stood without another entry before it counts as complete. */
 const SHORT_DRAMA_SETTLED_DAYS = 7;
 
+/** The same limits for a drama of longer entries or a named first episode (`isSamePremiere`). */
+const LONGER_SHORT_DRAMA_MAX_SECONDS = 10 * 60;
+const LONGER_SHORT_DRAMA_SETTLED_DAYS = 30;
+
+/**
+ * What an episode's name may not say where it is to be a drama's opening episode: another position
+ * in the run, a special, or the whole drama in one.
+ */
+const NOT_AN_OPENING_NAME =
+  /\p{N}|第\s*[零一二三四五六七八九十百两]+|[上中下前后]\s*[集部篇]|全集|合集|完整|特[别別]|特典|番外|总集|總集|先导|大结局|大結局|结局|結局|完结|完結|收官|最终|最終|终[章集回]|終[章集回]|\b(?:episodes?|ep|parts?|chapter|vol(?:ume)?|finale?|ending|the\s+end|special|sp|ova|extra|bonus|recap|prologue|epilogue|complete|full|movie|compilation)\b/iu;
+
+/**
+ * Whether `episode`'s title is a name of its own that an opening episode may bear (「Four
+ * Lifetimes」), not the name of the series, which TMDB gives a release of the whole work in one.
+ */
+function namesOpeningEpisode(title: string, catalog: CatalogEvidence): boolean {
+  const name = title.normalize("NFKC").trim();
+  const own = bareLabel(name);
+  return (
+    /\p{L}{2}/u.test(own) &&
+    !NOT_AN_OPENING_NAME.test(name) &&
+    !TRAILER_OR_CLIP_PATTERN.test(name) &&
+    !PREVIEW_CLIP_PATTERN.test(name) &&
+    !hasVarietyExtraMarker(name) &&
+    ![catalog.title, catalog.originalTitle, ...(catalog.aliases ?? [])].some(
+      (series) => series && bareLabel(series) === own,
+    )
+  );
+}
+
+/**
+ * Whether a short drama's collection is, beyond doubt, the one whose first episode the catalog lists
+ * (#662), for a drama that looks less like one than 昨夜灯暖 (#580): 聊斋之花烬, whose 20 entries run
+ * 5:10 to 9:53 and whose lone TMDB episode, 2026-09-11, is named 「Four Lifetimes」. It is the
+ * catalog's season 1; the collection bears exactly the catalog's title and the season's year;
+ * the release is dated the very day of the catalog's episode; and that episode, where its runtime is
+ * listed, runs as long as the collection's first entry.
+ */
+function isSamePremiere(
+  info: CollectionInfo,
+  catalog: CatalogEvidence,
+  season: number,
+  first: SeasonEpisode,
+  entry: FeatureEpisode,
+): boolean {
+  const title = bareLabel(info.title);
+  const airYear = catalog.seasons.find((s) => s.season === season)?.airYear ?? null;
+  const seconds = entry.durationSeconds ?? 0;
+  const runtime = (first.runtimeMinutes ?? 0) * 60;
+  return (
+    season === 1 &&
+    title !== "" &&
+    [catalog.title, catalog.originalTitle].some((own) => own && bareLabel(own) === title) &&
+    airYear !== null &&
+    info.year === airYear &&
+    !!first.airDate &&
+    entry.airDate?.slice(0, 10) === first.airDate.slice(0, 10) &&
+    (runtime <= 0 ||
+      Math.abs(runtime - seconds) <= Math.max(60, seconds * NAMED_SEASON_LENGTH_SPREAD))
+  );
+}
+
 /**
  * Whether the catalog lists only the first episode of a short drama that the platform released
  * whole in one day (#580): TMDB holds 昨夜灯暖 S1 as 「第 1 集」, 2026-12-12, alone, iQIYI its 64
@@ -2502,6 +2564,10 @@ const SHORT_DRAMA_SETTLED_DAYS = 7;
  *   with its own position alone (第N集) and running at most SHORT_DRAMA_MAX_SECONDS;
  * - all of them went up on one day, within DATED_BROADCAST_DAYS of the catalog's episode and at
  *   least SHORT_DRAMA_SETTLED_DAYS before the check: a drama still being added to has later dates.
+ *
+ * Entries may run up to LONGER_SHORT_DRAMA_MAX_SECONDS, and the catalog's episode may have a name
+ * (`namesOpeningEpisode`), where the two are shown to be one premiere (`isSamePremiere`) and the
+ * release has stood LONGER_SHORT_DRAMA_SETTLED_DAYS (#662).
  */
 function completesStubShortDrama(
   info: CollectionInfo,
@@ -2519,8 +2585,10 @@ function completesStubShortDrama(
     listed.length !== 1 ||
     first?.episode !== 1 ||
     !first.airDate ||
-    Number(title?.[1] ?? title?.[2]) !== 1 ||
-    (first.runtimeMinutes ?? 0) * 60 > SHORT_DRAMA_MAX_SECONDS
+    (title
+      ? Number(title[1] ?? title[2]) !== 1
+      : !first.title || !namesOpeningEpisode(first.title, catalog)) ||
+    (first.runtimeMinutes ?? 0) * 60 > LONGER_SHORT_DRAMA_MAX_SECONDS
   )
     return false;
   const names = [info.title, ...(info.aliases ?? [])];
@@ -2539,7 +2607,7 @@ function completesStubShortDrama(
       const seconds = ep.durationSeconds ?? 0;
       return (
         seconds <= 0 ||
-        seconds > SHORT_DRAMA_MAX_SECONDS ||
+        seconds > LONGER_SHORT_DRAMA_MAX_SECONDS ||
         !ep.title ||
         [ep.title, ep.longTitle].some((label) => {
           if (!label) return false;
@@ -2550,13 +2618,19 @@ function completesStubShortDrama(
     })
   )
     return false;
+  const longer =
+    !title ||
+    (first.runtimeMinutes ?? 0) * 60 > SHORT_DRAMA_MAX_SECONDS ||
+    entries.some((ep) => ep.durationSeconds! > SHORT_DRAMA_MAX_SECONDS);
+  if (longer && !isSamePremiere(info, catalog, only.season, first, entries[0]!)) return false;
   const released = entries[0]!.airDate?.slice(0, 10);
   if (!released || entries.some((ep) => ep.airDate?.slice(0, 10) !== released)) return false;
   const day = (date: string) => Date.parse(date.slice(0, 10)) / 86_400_000;
   const checkedAt = catalog.checkedAt ? day(catalog.checkedAt) : Number.NaN;
   return (
     Math.abs(day(released) - day(first.airDate)) <= DATED_BROADCAST_DAYS &&
-    day(released) <= checkedAt - SHORT_DRAMA_SETTLED_DAYS
+    day(released) <=
+      checkedAt - (longer ? LONGER_SHORT_DRAMA_SETTLED_DAYS : SHORT_DRAMA_SETTLED_DAYS)
   );
 }
 
@@ -2877,7 +2951,7 @@ export function seasonCoverageConflict(
   for (let scope of seasonCoverageScopes(catalog, info.namespace, segments)) {
     // A season the catalog counts and lists no episode in has no finale to reach (#495).
     if (scope.count <= 0 && catalog.seasonsListingNoEpisodes?.includes(scope.season)) continue;
-    // Its first broadcast (#555, a short drama's #580, a named season's #621) or first few (#593) alone do not say where the season ends either;
+    // Its first broadcast (#555, a short drama's #580, #662, a named season's #621) or first few (#593) alone do not say where the season ends either;
     // the review agent, which read elsewhere that the collection's last entry closes it, does.
     if (
       catalog.finaleReviewedSeasons?.includes(scope.season) &&
