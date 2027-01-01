@@ -59,6 +59,7 @@ import {
 import { ensureDemandExplorableNowInTx, reopenDemandsAfterRevokeInTx } from "./demands.ts";
 import {
   alignedCatalogSeasons,
+  type ApprovedPlaceholderFilm,
   type FilmCredits,
   type MediaNumbering,
   type TmdbSeasonStructure,
@@ -99,6 +100,7 @@ import { acquireAdvisoryLock, ADVISORY_LOCK_CLASSES } from "./locks.ts";
 import {
   approveChangeRequestInTransaction,
   changeRequestUnchangedInTx,
+  fetchApprovalPlaceholderFilm,
   fetchApprovalTargetTmdbSeasons,
   getChangeRequestById,
   isUuid,
@@ -2008,6 +2010,30 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
       );
     }
 
+    // A film TMDB lists without a title (「?」) merges with its entry's media by what Trakt calls it:
+    // read both again, as the model's account of them decides nothing (#661).
+    const placeholderFilmById = new Map<string, ApprovedPlaceholderFilm>();
+    for (const { member, concluded, fallback, endorsed } of decisions) {
+      if ((concluded?.verdict !== "approve" && !endorsed) || fallback !== null) continue;
+      if (!concluded?.reasons.some((r) => r.code === "title_missing")) continue;
+      const { film, unavailable } = await fetchApprovalPlaceholderFilm(
+        ctx.db,
+        member.cr,
+        member.cr.mediaId === null ? prefetchedCatalog : null,
+        collectionFilmCredits(member.cr, fetchedBefore(member.conclusionStep)),
+        tmdbGateway,
+        ctx.now,
+      );
+      if (unavailable) {
+        return {
+          status: "retry",
+          runAfter: new Date(ctx.now.getTime() + OUTAGE_RETRY_MS),
+          errorMessage: "catalog_unavailable: placeholder_title",
+        };
+      }
+      if (film) placeholderFilmById.set(member.cr.id, film);
+    }
+
     const applies = decisions.map(({ member, concluded, correction, fallback, endorsed }) => {
       const id = member.cr.id;
       const record = recordFor(member);
@@ -2034,6 +2060,10 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
                 fetchedBefore(member.conclusionStep),
                 catalogFilmCredits.findLast((c) => c.step < member.conclusionStep)?.credits,
               )
+            : {}),
+          // What named a film TMDB has no title for, as read for this approval (#661).
+          ...(approved && placeholderFilmById.has(id)
+            ? { placeholderFilm: placeholderFilmById.get(id) as unknown as JsonObject }
             : {}),
         },
       );
@@ -2095,6 +2125,7 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
             conflictReason: memberCr.conflictReason,
             prefetchedCatalog: memberCr.mediaId === null ? prefetchedCatalog : null,
             targetTmdbSeasons: tmdbSeasonsById.get(memberCr.id) ?? null,
+            placeholderFilm: placeholderFilmById.get(memberCr.id) ?? null,
             allowedStatuses: decidable,
             replacesAssociationId: memberCr.replacesAssociationId,
             enforceUnlockedCheck: true,
@@ -2330,14 +2361,20 @@ function filmIdentityRecord(
   catalog: FilmCredits | undefined,
 ): JsonObject {
   const gate = cr.evidence?.gate as { conflicts?: Array<{ code?: unknown }> } | undefined;
-  const info = fetched.fetchedCollections.get(`${cr.namespace}:${cr.nativeId}`);
-  if (!info || !catalog || !gate?.conflicts?.some((c) => c.code === "year_mismatch")) return {};
-  const collection: FilmCredits = {
-    directors: info.directors ?? [],
-    cast: info.cast ?? [],
-    runtimeMinutes: info.runtimeMinutes ?? null,
-  };
+  const shown = fetched.fetchedCollections.has(`${cr.namespace}:${cr.nativeId}`);
+  if (!shown || !catalog || !gate?.conflicts?.some((c) => c.code === "year_mismatch")) return {};
+  const collection = collectionFilmCredits(cr, fetched);
   return { filmIdentity: { collection, catalog } as unknown as JsonObject };
+}
+
+/** The credits the session was shown for the request's collection; empty where it lists none. */
+function collectionFilmCredits(cr: ChangeRequestRecord, fetched: SessionFetches): FilmCredits {
+  const info = fetched.fetchedCollections.get(`${cr.namespace}:${cr.nativeId}`);
+  return {
+    directors: info?.directors ?? [],
+    cast: info?.cast ?? [],
+    runtimeMinutes: info?.runtimeMinutes ?? null,
+  };
 }
 
 /** Whether the session fetched the collection and every season of these segments. */

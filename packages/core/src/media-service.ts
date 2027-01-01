@@ -51,11 +51,13 @@ import {
   collectionPositionsOverlap,
   doesCatalogTargetMatchMediaSnapshot,
   findReusableMediaForPrefetchedCatalogInTx,
+  isUsableTitle,
   loadMediaMergeCandidateSnapshotInTx,
   parseMediaSeasonsJson,
   resolveCanonicalMediaIdInTx,
   tmdbSeasonStructure,
   type ApprovedFilmIdentity,
+  type ApprovedPlaceholderFilm,
   type CatalogEntrySeasonPlacement,
   type FilmCredits,
   type MergeCandidateMediaSnapshot,
@@ -78,6 +80,7 @@ import { enforceSubmissionQuotaInTx, type SubmissionQuotaConfig } from "./quota.
 import {
   createTmdbGateway,
   parseTmdbNativeId,
+  TmdbGatewayError,
   type TmdbGateway,
   type TmdbGatewayConfig,
   type TmdbMediaFetchResult,
@@ -242,6 +245,8 @@ export interface ApproveChangeRequestInTransactionInput {
    * placed on its seasons, as exploration and convergence place it (#411).
    */
   targetTmdbSeasons?: TmdbSeasonStructure | null;
+  /** What names a film TMDB lists under a placeholder (`fetchApprovalPlaceholderFilm`, #661). */
+  placeholderFilm?: ApprovedPlaceholderFilm | null;
   allowedStatuses?: readonly ChangeRequestStatus[];
   replacesAssociationId?: string | null;
   enforceUnlockedCheck?: boolean;
@@ -370,7 +375,7 @@ function reviewAgentApproved(evidence: JsonObject | null): boolean {
  */
 function reviewAgentExplained(
   evidence: JsonObject | null,
-  code: "title_mismatch" | "year_mismatch",
+  code: "title_mismatch" | "title_missing" | "year_mismatch",
 ): boolean {
   const review = parseJsonObject(evidence?.reviewAgent);
   if (!review || review.verdict !== "approve" || !Array.isArray(review.reasons)) return false;
@@ -1574,6 +1579,95 @@ export async function fetchApprovalTargetTmdbSeasons(
       : structure;
   } catch {
     return null;
+  }
+}
+
+/**
+ * What names the film an approved request targets, when TMDB has only a placeholder for a title
+ * (「?」) and other media holds the request's entry, so that the approval has to merge the two (#661):
+ * Trakt's entry for the same TMDB ID, both read again here. The merge still decides whether it is
+ * the entry's film (`isApprovedPlaceholderFilm`).
+ *
+ * `film` is null when nothing like it applies, or no single Trakt entry names the film without an ID
+ * that differs from TMDB's. `unavailable` when a catalog did not answer, which says nothing about
+ * the request: review it again later.
+ */
+export async function fetchApprovalPlaceholderFilm(
+  db: DbExecutor,
+  cr: ChangeRequestRecord,
+  /** The catalog entry the approval creates the request's media from; null when it has one. */
+  catalog: CatalogTargetSnapshot | null,
+  /** What the session was shown of the request's collection. */
+  collection: FilmCredits,
+  gateway: TmdbGateway,
+  now: Date,
+): Promise<{ film: ApprovedPlaceholderFilm | null; unavailable?: true }> {
+  const none = { film: null };
+  if (!isCatalogNamespace(cr.namespace) || !gateway.fetchIdentityDetails) return none;
+  const mediaId = cr.mediaId ? await resolveCanonicalMediaIdInTx(db, cr.mediaId) : null;
+  const media = mediaId ? await loadMediaMergeCandidateSnapshotInTx(db, mediaId) : null;
+  const listed = media ?? catalog?.snapshot;
+  if (listed?.type !== "movie") return none;
+  if (isUsableTitle(listed.title) || isUsableTitle(listed.originalTitle)) return none;
+  const tmdbId = media
+    ? media.externalIds.find((e) => e.namespace === "tmdb" && e.status === "confirmed")?.nativeId
+    : catalog?.externalIds.tmdb;
+  const tmdb = tmdbId ? parseTmdbNativeId(tmdbId) : null;
+  if (!tmdbId || tmdb?.type !== "movie") return none;
+  const heldElsewhere = await db
+    .selectFrom("associations")
+    .select("media_id")
+    .where("is_external_id", "=", false)
+    .where("namespace", "=", cr.namespace)
+    .where("native_id", "=", cr.nativeId)
+    .where("status", "=", "confirmed")
+    .$if(mediaId !== null, (qb) => qb.where("media_id", "!=", mediaId!))
+    .executeTakeFirst();
+  if (!heldElsewhere) return none;
+
+  try {
+    const details = await gateway.fetchIdentityDetails("movie", tmdb.id);
+    if (!details || details.externalIds.tmdb !== tmdbId) return none;
+    // TMDB has named the film since: its own title decides, on the next review.
+    if ([details.snapshot.title, details.snapshot.originalTitle].some(isUsableTitle)) return none;
+    // The ID search gives null for an outage too. An entry the evidence check found that still
+    // links this film says it was one.
+    const evidenceIds = parseJsonObject(parseJsonObject(cr.evidence?.catalog)?.externalIds);
+    const recorded = catalog?.externalIds.trakt ?? evidenceIds?.trakt;
+    const traktId = details.externalIds.trakt ?? (typeof recorded === "string" ? recorded : null);
+    const trakt = traktId ? await gateway.lookupTrakt(traktId) : null;
+    if (!trakt || trakt.type !== "movie" || trakt.externalIds?.tmdb !== tmdbId) return none;
+    if (!details.externalIds.trakt) return { film: null, unavailable: true };
+    const imdb = [details.externalIds.imdb, trakt.externalIds.imdb].filter((id) => !!id);
+    if (new Set(imdb).size > 1) return none;
+    const years = [trakt.year, details.snapshot.year].filter((y) => y !== null);
+    if (years.length === 2 && Math.abs(years[0]! - years[1]!) > 1) return none;
+    return {
+      film: {
+        tmdbId,
+        externalIds: {
+          tmdb: tmdbId,
+          trakt: trakt.nativeId,
+          ...(imdb[0] ? { imdb: imdb[0] } : {}),
+        },
+        title: trakt.title,
+        originalTitle: trakt.originalTitle,
+        year: years[0] ?? null,
+        tmdbTitles: details.aliases.filter(isUsableTitle),
+        credits: {
+          collection,
+          catalog: {
+            directors: details.directorsAndCreators,
+            cast: details.cast,
+            runtimeMinutes: details.runtimeMinutes ?? null,
+          },
+        },
+        readAt: now.toISOString(),
+      },
+    };
+  } catch (error) {
+    if (error instanceof TmdbGatewayError && error.code === "TRAKT_ID_CONFLICT") return none;
+    return { film: null, unavailable: true };
   }
 }
 
@@ -2795,7 +2889,8 @@ export async function approveChangeRequestInTransaction(
             // The other media holds this very collection and the target this very catalog entry:
             // the approved request bridges them, so each side also goes by the other's titles
             // (#445, #516). Type, year and external IDs are still checked by the merge.
-            if (bridgesTitles && bridgedTargetTitles.length > 0) {
+            // A placeholder names no work to bridge to (#661).
+            if (bridgesTitles && bridgedTargetTitles.some(isUsableTitle)) {
               const bridged = [...bridgedTargetTitles, ...collectionTitles];
               extraTitlesByMediaId.set(mediaId, bridged);
               extraTitlesByMediaId.set(otherId, bridged);
@@ -2819,6 +2914,9 @@ export async function approveChangeRequestInTransaction(
                 nativeId,
                 segments: requestedSegments,
                 filmIdentity: approvedFilmIdentity(parsedEvidence),
+                placeholderFilm: reviewAgentExplained(parsedEvidence, "title_missing")
+                  ? (input.placeholderFilm ?? null)
+                  : null,
               }
             : null,
           now,

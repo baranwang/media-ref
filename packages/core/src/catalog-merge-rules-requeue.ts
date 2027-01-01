@@ -101,8 +101,11 @@ import { sql } from "kysely";
  *   the gap of its count its title's number points to, as TMDB's date of the gap's first episode
  *   confirms, where several gaps are of that count or the one season TMDB numbers on began in an
  *   earlier year (`placeInDatedGap`, #639).
+ * - 18: an approved film TMDB lists under a placeholder title (「?」) merges with its entry's media
+ *   when the Trakt entry of that TMDB ID has the entry's original title, not `missing_titles`
+ *   (`isApprovedPlaceholderFilm`, #661).
  */
-export const CATALOG_MERGE_RULES_VERSION = 17;
+export const CATALOG_MERGE_RULES_VERSION = 18;
 
 /** Demands moved per sweep. The scheduler's daily budget still bounds how many run. */
 export const CATALOG_MERGE_RULES_REQUEUE_BATCH_SIZE = 100;
