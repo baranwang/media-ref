@@ -48,6 +48,8 @@ export interface TmdbSeries {
   aliases?: string[];
   imdb?: string;
   seasons: TmdbSeason[];
+  /** TMDB genre IDs (16 is Animation); none unless given. */
+  genres?: number[];
 }
 
 export interface Case {
@@ -60,6 +62,7 @@ export interface Case {
     pubdate?: string[];
     aka?: string[];
     cast?: string[];
+    genres?: string[];
     /** An IMDb ID the entry's media holds and TMDB's `/find` doesn't know. */
     imdb?: string;
   };
@@ -90,14 +93,19 @@ const yearOf = (date: string | null) => (date ? Number(date.slice(0, 4)) : null)
 const weeksAfter = (from: string, weeks: number) =>
   new Date(Date.parse(from) + weeks * 7 * 86_400_000).toISOString().slice(0, 10);
 
-/** Call it in a `describe`: it drops the test's databases after each test. */
+/**
+ * Call it in a `describe`. Each run drops the database of the one before, as a test with many cases
+ * would otherwise use up the server's connections; the last is dropped after the test.
+ */
 export function orphanSeasonExploration() {
   const handles: TestDbHandle[] = [];
-  afterEach(async () => {
+  const cleanup = async () => {
     while (handles.length > 0) await handles.pop()?.cleanup();
-  });
+  };
+  afterEach(cleanup);
 
   return async function explore(c: Case) {
+    await cleanup();
     const testDb = await createTestDb();
     handles.push(testDb);
     const db = testDb.writeDb;
@@ -187,7 +195,7 @@ export function orphanSeasonExploration() {
       .executeTakeFirstOrThrow();
     const entryId = await addEntry(
       orphan.id,
-      { ...c.entry, title: null, count: null, season: 1, end: c.entry.episodes },
+      { ...c.entry, title: null, count: null, season: 1, end: c.entry.episodes || null },
       "douban",
     );
     if (c.entry.imdb)
@@ -235,6 +243,7 @@ export function orphanSeasonExploration() {
             episodes_count: c.entry.episodes,
             pubdate: c.entry.pubdate ?? [],
             aka: c.entry.aka ?? [],
+            genres: c.entry.genres ?? [],
             actors: (c.entry.cast ?? []).map((name) => ({ name })),
           });
         if (request.namespace !== "tmdb") return json(request.url, {}, 404);
@@ -275,6 +284,7 @@ export function orphanSeasonExploration() {
             episode_count: s.count,
             air_date: s.from,
           })),
+          genres: (series.genres ?? []).map((id) => ({ id })),
           external_ids: { imdb_id: series.imdb ?? null },
           ...Object.fromEntries(
             series.seasons

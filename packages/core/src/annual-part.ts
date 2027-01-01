@@ -196,6 +196,97 @@ export function annualPartFollowsHeldParts(
 }
 
 /**
+ * Whether a later 「X 年番N」 fills `range` of a season `holder` numbers its yearly parts on in, as its
+ * alias and the entries there say (#667). `planAnnualPartOnParent` counts parts of one length from
+ * the start of a series' only season; 「斗破苍穹 年番2」 (53 集) is tv:79481's S5 E53–105, after four
+ * other seasons and a 年番1 of 52. All of these must hold:
+ *
+ * - the holder is on TMDB's numbering and titled X, with no derivative-work marker of the entry's;
+ * - an alias names exactly the range (「第53-105集」). Any other alias range is the same one counted
+ *   from the show's first episode (「第113-165集」, 60 episodes into S1–S4);
+ * - every entry of the catalog on the season is confirmed, unflagged and at known positions;
+ * - exactly N − 1 of them lie before the range, end to end from E1 up to it. At least one is
+ *   titled 「X 年番M」, and each so titled is the Mth;
+ * - none holds an episode of the range, which the season's count covers.
+ *
+ * Whether the first episode aired in the entry's year is for the caller, which fetches it.
+ */
+export function annualPartFillsHeldGap(
+  entry: AnnualPartEntry,
+  holder: Pick<
+    MergeCandidateMediaSnapshot,
+    "baseline" | "title" | "originalTitle" | "associations"
+  > & { seasons: readonly SeasonSnapshot[] },
+  range: { season: number; firstEpisode: number },
+): boolean {
+  const own = parseAnnualPartTitle(entry.title);
+  const counted = entry.seasons.filter((s) => s.season > 0);
+  const length = counted.length === 1 && counted[0]!.season === 1 ? counted[0]!.episodeCount : 0;
+  const season = holder.seasons.find((s) => s.season === range.season);
+  if (!own || own.part < 2 || length < 4 || holder.baseline !== "tmdb") return false;
+  if (!season || season.season < 1) return false;
+  if ((parseAnnualPartTitle(entry.originalTitle)?.part ?? own.part) !== own.part) return false;
+  const show = normalizeTitleForComparison(own.show);
+  const holderTitles = [holder.title, holder.originalTitle];
+  if (!holderTitles.some((t) => t && normalizeTitleForComparison(t) === show)) return false;
+  const aliases = entry.aliases?.filter((a): a is string => typeof a === "string") ?? [];
+  if (
+    derivativeWorkSignal(holderTitles, {
+      title: entry.title,
+      originalTitle: entry.originalTitle,
+      aliases,
+      featureEpisodes: [],
+    })
+  )
+    return false;
+
+  const { firstEpisode } = range;
+  const lastEpisode = firstEpisode + length - 1;
+  if (lastEpisode > season.episodeCount) return false;
+  const before = holder.seasons
+    .filter((s) => s.season > 0 && s.season < season.season)
+    .reduce((sum, s) => sum + s.episodeCount, 0);
+  const named = aliases.flatMap((alias) => {
+    const match = ALIAS_EPISODE_RANGE.exec(alias);
+    return match ? [{ start: Number(match[1]), end: Number(match[2]) }] : [];
+  });
+  const isRange = (r: { start: number; end: number }, offset: number) =>
+    r.start === firstEpisode + offset && r.end === lastEpisode + offset;
+  if (!named.some((r) => isRange(r, 0))) return false;
+  if (!named.every((r) => isRange(r, 0) || isRange(r, before))) return false;
+
+  const runs = catalogEntryRuns(entry, holder, season);
+  if (!Array.isArray(runs)) return false;
+  const heldOf = (id: string) => holder.associations.find((a) => a.id === id)!;
+  if (
+    runs.some((run) => {
+      const held = heldOf(run.id);
+      return held.status !== "confirmed" || held.needsReview === true;
+    })
+  )
+    return false;
+  const earlier = runs.filter((r) => r.start < firstEpisode);
+  if (earlier.length !== own.part - 1) return false;
+  if (runs.some((r) => r.start >= firstEpisode && r.start <= lastEpisode)) return false;
+  let next = 1;
+  let titled = 0;
+  for (const [i, run] of earlier.entries()) {
+    if (run.start !== next) return false;
+    next = run.end + 1;
+    const title = heldOf(run.id).title;
+    const part = parseAnnualPartTitle(title);
+    if (!part) {
+      // An untitled entry says nothing; one of another name is no earlier part of this show.
+      if (title?.trim()) return false;
+      continue;
+    }
+    if (part.part !== i + 1 || normalizeTitleForComparison(part.show) !== show) return false;
+    titled += 1;
+  }
+  return titled > 0 && next === firstEpisode;
+}
+
+/**
  * The entry's own season-1 run on the parent's season under `placement`: E1–52 of 年番2 as S1
  * E53–104 in the parent's coordinates, flagged when it runs past the season's known count.
  */
