@@ -9,14 +9,14 @@
     "./app": "./src/app.ts"
   },
   "dependencies": {
-    "@better-auth/api-key": "1.7.30",
+    "@better-auth/api-key": "1.7.32",
     "@bufbuild/protobuf": "catalog:",
     "@connectrpc/connect": "catalog:",
     "@media-ref/client": "workspace:*",
     "@media-ref/core": "workspace:*",
     "@media-ref/db": "workspace:*",
     "@modelcontextprotocol/server": "2.5.0",
-    "better-auth": "1.7.30",
+    "better-auth": "1.7.32",
     "kysely": "catalog:"
   },
   "devDependencies": {
