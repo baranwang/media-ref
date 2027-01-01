@@ -87,6 +87,8 @@ const IQIYI_ALBUM_BASEINFO_API = "https://pcw-api.iqiyi.com/album/album/baseinfo
 const IQIYI_ALBUM_AVLIST_API = "https://pcw-api.iqiyi.com/albums/album/avlistinfo";
 const IQIYI_VIDEO_BASEINFO_API = "https://pcw-api.iqiyi.com/video/video/baseinfo";
 const IQIYI_SEARCH_API = "https://search.video.iqiyi.com/o";
+/** " search key is invalid ": a blocked word or too long a keyword, the same on every request. */
+const IQIYI_SEARCH_KEYWORD_REFUSED_CODE = "A00004";
 
 const IQIYI_AVLIST_PAGE_SIZE = 50;
 const IQIYI_MAX_AVLIST_PAGES = 100;
@@ -1460,6 +1462,9 @@ export const iqiyiAdapter: Tier3Adapter<"iqiyi"> = {
         status: "transient_error",
         reason: "missing_code",
       };
+    }
+    if (code === IQIYI_SEARCH_KEYWORD_REFUSED_CODE) {
+      return { status: "refused", reason: `iqiyi_code_${code}` };
     }
     if (code !== "A00000") {
       return {

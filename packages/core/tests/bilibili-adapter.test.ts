@@ -944,4 +944,15 @@ describe("Bilibili Tier 3 search", () => {
       }
     }
   });
+
+  test("a keyword Bilibili refuses is neither a failure to retry nor an empty result (#652)", async () => {
+    const outbound = createFakeOutboundClient({
+      fetchExternal: (request) =>
+        jsonResponse(request.url, { code: -111, message: "csrf 校验失败", ttl: 1 }),
+    });
+    expect(await bilibiliAdapter.search({ title: "死亡笔记" }, outbound)).toEqual({
+      status: "refused",
+      reason: "bilibili_code_-111",
+    });
+  });
 });

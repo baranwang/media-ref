@@ -4736,6 +4736,7 @@ describe("search_platform on Bilibili's region-bound index (#595)", () => {
           }),
         }),
         noteTransient: () => {},
+        noteSearch: () => {},
       } as unknown as ToolContext,
       "search_platform",
       { platform: "bilibili", keyword: "侏罗纪世界3" },

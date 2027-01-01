@@ -42,6 +42,12 @@ const BILIBILI_SEARCH_API = "https://api.bilibili.com/x/web-interface/search/typ
 const BILIBILI_SEARCH_TYPES = ["media_bangumi", "media_ft"] as const;
 const CST_OFFSET_MS = 8 * 60 * 60 * 1000;
 
+/**
+ * Worded as a failed CSRF check, but on this API it follows the keyword: 死亡笔记, 东京喰种 and
+ * 暗杀教室 get it on every request while other titles are answered with the same headers (#652).
+ */
+const BILIBILI_SEARCH_KEYWORD_REFUSED_CODE = -111;
+
 function buildBilibiliSearchHeaders(): Record<string, string> {
   const rawUuid =
     typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -769,6 +775,9 @@ export const bilibiliAdapter: Tier3Adapter<"bilibili"> = {
         };
       }
 
+      if (envelope.code === BILIBILI_SEARCH_KEYWORD_REFUSED_CODE) {
+        return { status: "refused", reason: `bilibili_code_${envelope.code}` };
+      }
       if (envelope.code !== 0) {
         return {
           status: "transient_error",

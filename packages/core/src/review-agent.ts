@@ -1582,6 +1582,7 @@ export function createReviewAgentJobHandler(options: ReviewAgentJobOptions = {})
           return false;
         },
         noteTransient: () => {},
+        noteSearch: () => {},
       };
       const queryTools = buildQueryTools(toolCtx).filter((t) => !OMITTED_QUERY_TOOLS.has(t.name));
       const offered = new Set(queryTools.map((t) => t.name));

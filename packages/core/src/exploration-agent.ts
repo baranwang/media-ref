@@ -54,6 +54,7 @@ import {
 } from "./episode-evidence.ts";
 import {
   discoverCandidates,
+  KEYWORD_REFUSED,
   lookupDoubanSeasonSubject,
   type DiscoveryMediaInput,
   type DiscoveryResult,
@@ -137,6 +138,7 @@ import {
   buildCatalogLookupTools,
   buildQueryTools,
   runQueryTool,
+  type PlatformSearchState,
   type ToolContext,
 } from "./exploration-tools.ts";
 import {
@@ -947,6 +949,8 @@ interface NamespaceCandidates {
   sourcesById: Map<string, string[]>;
   /** Which source failed and how, kept in the outcome so re-runs can be traced to it. */
   sourceErrored: string | null;
+  /** How the platform's own search took the title, where discovery asked it. */
+  platformSearch?: PlatformSearchState;
 }
 
 /**
@@ -973,8 +977,13 @@ function platformCandidates(
       );
     }
   }
+  const ownSearch = discovery.sources.find((s) => s.source === `${namespace}_search`);
   return {
     sourcesById,
+    ...(ownSearch?.status === "ok" ? { platformSearch: "answered" } : {}),
+    ...(ownSearch?.status === "skipped" && ownSearch.reason === KEYWORD_REFUSED
+      ? { platformSearch: "refused" }
+      : {}),
     // A source error, or a link for this platform that could not be resolved for now, means
     // the absence of candidates is not evidence of absence.
     sourceErrored: doubanSeasonUnknown
@@ -1076,6 +1085,8 @@ interface OpenTarget {
   candidateCount: number;
   /** Collections the session looked up that the platform definitively does not have. */
   negativeLookups: number;
+  /** The platform's own search: one answered keyword outweighs refused ones; null if not asked. */
+  platformSearch: PlatformSearchState | null;
 }
 
 /** What every namespace of one job shares: the time budget and the gate checks. */
@@ -1267,9 +1278,9 @@ function transientOutcome(
 
 /**
  * "None found": inconclusive while a source or fetch failed for this namespace. With no candidate
- * at all and no collection looked up on a video platform that has no search of its own, nothing
- * was checked: the demand backs off, but the platform is not recorded as not carrying the media
- * (#346). A lookup the platform answered "no such collection" is a check.
+ * at all and no collection looked up on a video platform that has no search of its own, or whose
+ * search only refused the keywords (#652), nothing was checked: the demand backs off, but the
+ * platform is not recorded as not carrying the media (#346). A lookup the platform answered "no such collection" is a check.
  */
 function notFoundOutcome(
   run: JobRun,
@@ -1290,12 +1301,14 @@ function notFoundOutcome(
     target.candidateCount === 0 &&
     target.negativeLookups === 0 &&
     target.fetched.size === 0 &&
-    !isTier3Adapter(target.adapter)
+    (!isTier3Adapter(target.adapter) || target.platformSearch === "refused")
   ) {
     return {
       namespace: target.namespace,
       status: "not_found",
-      reason: `${reason} (unsearched: no candidates, and ${target.namespace} has no search)`,
+      reason: `${reason} (unsearched: no candidates, and ${target.namespace} ${
+        target.platformSearch === "refused" ? "refuses the keyword" : "has no search"
+      })`,
       unsearched: true,
     };
   }
@@ -1537,6 +1550,7 @@ async function prepareTarget(
     transient: null,
     candidateCount: 0,
     negativeLookups: 0,
+    platformSearch: candidates.platformSearch ?? null,
   };
 
   // Candidate IDs: discovery plus client leads (untrusted, but they still go through fetch).
@@ -1710,6 +1724,12 @@ async function runAgentSession(
       const target = byNamespace.get(namespace);
       if (target) {
         target.transient = new PlatformTransient(reason);
+      }
+    },
+    noteSearch: (namespace, result) => {
+      const target = byNamespace.get(namespace);
+      if (target && target.platformSearch !== "answered") {
+        target.platformSearch = result;
       }
     },
     noteNotFound: (namespace) => {
@@ -4168,6 +4188,7 @@ async function runTmdbAgentFallback(
       collectionNamespaces: [],
       register: () => false,
       noteTransient: () => {},
+      noteSearch: () => {},
       seasons: ctx.media.snapshot.seasons,
       tmdbTvId: null,
     };
@@ -4422,6 +4443,9 @@ async function runTmdbAgentFallback(
       wrapUpMessage: () =>
         "Budget is almost spent: call `submit_tmdb_id` for a verified match or `mark_not_found`.",
       wrapUpRefusal: "No more searches: call `submit_tmdb_id` or `mark_not_found`.",
+      // As in the platform session: a text-only turn would re-run the whole job later (#653).
+      noDecisionNudge: () =>
+        "You stopped without a conclusion. End now by calling `submit_tmdb_id` for a verified match or `mark_not_found`.",
       conclude,
       done: () => outcome !== null,
     });
