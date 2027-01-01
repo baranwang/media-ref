@@ -48,6 +48,8 @@ export interface TmdbSeries {
   aliases?: string[];
   imdb?: string;
   seasons: TmdbSeason[];
+  /** TMDB genre IDs (16 is Animation); none unless given. */
+  genres?: number[];
 }
 
 export interface Case {
@@ -60,6 +62,7 @@ export interface Case {
     pubdate?: string[];
     aka?: string[];
     cast?: string[];
+    genres?: string[];
     /** An IMDb ID the entry's media holds and TMDB's `/find` doesn't know. */
     imdb?: string;
   };
@@ -187,7 +190,7 @@ export function orphanSeasonExploration() {
       .executeTakeFirstOrThrow();
     const entryId = await addEntry(
       orphan.id,
-      { ...c.entry, title: null, count: null, season: 1, end: c.entry.episodes },
+      { ...c.entry, title: null, count: null, season: 1, end: c.entry.episodes || null },
       "douban",
     );
     if (c.entry.imdb)
@@ -235,6 +238,7 @@ export function orphanSeasonExploration() {
             episodes_count: c.entry.episodes,
             pubdate: c.entry.pubdate ?? [],
             aka: c.entry.aka ?? [],
+            genres: c.entry.genres ?? [],
             actors: (c.entry.cast ?? []).map((name) => ({ name })),
           });
         if (request.namespace !== "tmdb") return json(request.url, {}, 404);
@@ -275,6 +279,7 @@ export function orphanSeasonExploration() {
             episode_count: s.count,
             air_date: s.from,
           })),
+          genres: (series.genres ?? []).map((id) => ({ id })),
           external_ids: { imdb_id: series.imdb ?? null },
           ...Object.fromEntries(
             series.seasons

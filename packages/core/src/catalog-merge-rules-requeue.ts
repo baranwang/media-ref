@@ -101,8 +101,15 @@ import { sql } from "kysely";
  *   the gap of its count its title's number points to, as TMDB's date of the gap's first episode
  *   confirms, where several gaps are of that count or the one season TMDB numbers on began in an
  *   earlier year (`placeInDatedGap`, #639).
+ * - 18: on a confirmed parent, a search cut short no longer blocks an entry of unknown count on the
+ *   season both its title and its premiere say (#664), nor one on the season TMDB names by its
+ *   title and number after a rename that Douban dates up to a week earlier (#665); an unreleased
+ *   season with one title and no credits passes when the parent holds every season before it under
+ *   that title (`continuesHeldSeasons`, #666); a 「年番N」 on the range its alias names right after
+ *   the parent's earlier parts, in any regular season, is no longer ambiguous beside same-title
+ *   shows too short for it (`annualPartFillsHeldGap`, #667).
  */
-export const CATALOG_MERGE_RULES_VERSION = 17;
+export const CATALOG_MERGE_RULES_VERSION = 18;
 
 /** Demands moved per sweep. The scheduler's daily budget still bounds how many run. */
 export const CATALOG_MERGE_RULES_REQUEUE_BATCH_SIZE = 100;

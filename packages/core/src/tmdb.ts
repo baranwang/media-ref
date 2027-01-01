@@ -41,7 +41,12 @@ export interface TmdbIdentityDetails extends TmdbMediaFetchResult {
   directorsAndCreators: string[];
   productionCompanies: string[];
   cast: string[];
+  /** Whether TMDB files it under Animation; absent when it lists no genre. */
+  animation?: boolean;
 }
+
+/** TMDB's genre ID for Animation, the same for films and shows. */
+const TMDB_ANIMATION_GENRE_ID = 16;
 
 export interface TmdbFetchMediaOptions {
   throwOnNotFound?: boolean;
@@ -888,8 +893,16 @@ export function createTmdbGateway(
       if (!fetched) {
         return null;
       }
+      const genres = Array.isArray(fetched.data.genres) ? fetched.data.genres : [];
       return {
         ...fetched.base,
+        ...(genres.length > 0
+          ? {
+              animation: genres.some(
+                (g) => (g as { id?: unknown } | null)?.id === TMDB_ANIMATION_GENRE_ID,
+              ),
+            }
+          : {}),
         aliases: extractTmdbAliases(
           fetched.data,
           fetched.base.snapshot.title,

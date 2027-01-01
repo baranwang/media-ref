@@ -111,6 +111,7 @@ import {
 } from "./duplicate-merge-policy.ts";
 import {
   ANNUAL_PART_SUFFIX,
+  annualPartFillsHeldGap,
   annualPartFollowsHeldParts,
   planAnnualPartOnParent,
 } from "./annual-part.ts";
@@ -2010,6 +2011,8 @@ interface TmdbLookupSourceContext {
   catalogSources: Array<{ namespace: "douban" | "bangumi"; id: string }>;
   /** The Douban entry's premiere dates (`CollectionInfo.premiereDates`, ADR 0009), when one is linked. */
   premiereDates?: readonly string[];
+  /** Whether Douban files the one linked entry under 动画; absent when that isn't known. */
+  animation?: boolean;
 }
 
 const UNCONFIGURED_MODEL_PATTERN =
@@ -2050,6 +2053,7 @@ async function loadDoubanSubjectSummary(
   year: number | null;
   episodeCount: number | null;
   premiereDates: string[];
+  animation: boolean | null;
 } | null> {
   try {
     const res = await fetchDoubanFrodo(outbound, `/subject/${subjectId}`, { kind: "catalog" });
@@ -2091,6 +2095,7 @@ async function loadDoubanSubjectSummary(
       year: Number.isInteger(rawYear) && rawYear > 1800 ? rawYear : null,
       episodeCount: Number.isInteger(rawEps) && rawEps > 0 ? rawEps : null,
       premiereDates: parseDoubanPremiereDates(d),
+      animation: Array.isArray(d.genres) && d.genres.length > 0 ? d.genres.includes("动画") : null,
     };
   } catch {
     return null;
@@ -2128,6 +2133,7 @@ async function loadTmdbLookupSourceContext(
 
   const catalogSources: Array<{ namespace: "douban" | "bangumi"; id: string }> = [];
   const premiereDates: string[] = [];
+  let animation: boolean | null = null;
   for (const row of catalogRows) {
     const ns = row.namespace === "douban" || row.namespace === "bangumi" ? row.namespace : null;
     if (!ns) continue;
@@ -2151,6 +2157,7 @@ async function loadTmdbLookupSourceContext(
         aliases.push(...douban.aliases);
         directors.push(...douban.directors);
         cast.push(...douban.cast);
+        animation = douban.animation;
         if (imdbId && douban.imdbId && imdbId !== douban.imdbId) return null;
         imdbId ??= douban.imdbId;
         sourceYear ??= douban.year;
@@ -2172,6 +2179,7 @@ async function loadTmdbLookupSourceContext(
     catalogSources,
     // Only one entry's dates say where that entry premiered.
     ...(catalogSources.length === 1 && premiereDates.length > 0 ? { premiereDates } : {}),
+    ...(catalogSources.length === 1 && animation !== null ? { animation } : {}),
   };
 }
 
@@ -2268,6 +2276,48 @@ function listsSeasonOfYearAndCount(
       s.season > 0 &&
       s.airYear != null &&
       seasons.some((t) => t.airYear === s.airYear && t.episodeCount === s.episodeCount),
+  );
+}
+
+/** Counts this close may be one season counted two ways: a special or a finale more or less. */
+const NEAR_SEASON_EPISODES = 5;
+
+/**
+ * Whether no season of a same-title `rival` could be the yearly part `entry` (#667), once the part
+ * fills its range on the parent: 「斗破苍穹 年番2」 (2023, 53 集) is neither the live-action tv:81500
+ * (2018, 45 集) nor tv:241007 (2023, 34). Every regular season of the rival must be dated and
+ * counted, and shorter than the entry by more than `NEAR_SEASON_EPISODES`, as must be all those
+ * within a year of it together: TMDB may split the part in two. `over` tells whether a season has
+ * ended; one within a year of the entry, or after it, that hasn't may still grow to its count.
+ */
+async function isTooShortForAnnualPart(
+  rival: TmdbIdentityDetails,
+  entry: { airYear: number; episodeCount: number },
+  over: (season: number) => Promise<boolean>,
+): Promise<boolean> {
+  if (!listsAllSeasonYearsAndCounts(rival)) return false;
+  const regular = rival.snapshot.seasons.filter((s) => s.season > 0);
+  const short = (count: number) => count < entry.episodeCount - NEAR_SEASON_EPISODES;
+  const near = regular.filter((s) => s.airYear! >= entry.airYear - 1);
+  if (!regular.every((s) => short(s.episodeCount))) return false;
+  if (!short(near.reduce((sum, s) => sum + s.episodeCount, 0))) return false;
+  for (const s of near) if (!(await over(s.season))) return false;
+  return true;
+}
+
+/**
+ * Whether TMDB lists `rival` as a show nothing of which has aired: no year, and no regular season
+ * but undated ones of a single placeholder episode at most. It has no later season to announce:
+ * 「剑来 第三季」 is not the live-action tv:290684 (#666).
+ */
+function hasOnlyPlaceholderSeasons(rival: TmdbIdentityDetails): boolean {
+  const regular = rival.snapshot.seasons.filter((s) => s.season > 0);
+  return (
+    rival.snapshot.year == null &&
+    regular.length === 1 &&
+    regular[0]!.season === 1 &&
+    regular[0]!.airYear == null &&
+    regular[0]!.episodeCount <= 1
   );
 }
 
@@ -2507,6 +2557,11 @@ function evaluateTmdbIdentityMatch(
    * passes when another title or name matches too.
    */
   undatedSeason = false,
+  /**
+   * The parent holds every earlier season of the entry's own numbering (`continuesHeldSeasons`,
+   * #666): with the undated season, that stands in for another title or name.
+   */
+  continuesHeld = false,
 ): TmdbIdentityMatch {
   if (candidate.type !== media.type) return { reason: "type_mismatch" };
 
@@ -2573,7 +2628,7 @@ function evaluateTmdbIdentityMatch(
       placedSeason &&
       parentSeries &&
       titleCount > 0 &&
-      (titleCount >= 2 || sharesPeople)
+      (titleCount >= 2 || sharesPeople || continuesHeld)
     )
   ) {
     return { reason: "year_mismatch" };
@@ -3558,10 +3613,39 @@ function createTmdbLookup(
     return part !== null && isConfirmedParentOnce(candidate);
   };
   /**
+   * Whether this Douban entry of unknown count (0) is the season of `candidate` both its title and
+   * its premiere say (#664): 「菜鸟老警 第九季」 (The Rookie Season 9) premiered 2027-01-06, the day
+   * tv:79744's S9 began, on a series another media holds confirmed. The titles must end in that
+   * number explicitly, from 2 on. Number, year and day together tell the series apart where a
+   * search cut short could hide a rival; the rivals it did return are judged as before, since
+   * without a count one that hasn't listed the season yet can't be ruled out.
+   */
+  const isPremieredNamedSeasonOfConfirmedParent = async (
+    candidate: TmdbIdentityDetails,
+    season: number | null,
+    signal: AbortSignal,
+  ) => {
+    if (season === null || season < 2 || entryCounted) return false;
+    const { title, originalTitle } = ctx.media.snapshot;
+    const endsInSeason = (t: string) => {
+      const suffix = titleSeasonSuffix(t);
+      return suffix?.explicit === true && suffix.season === season;
+    };
+    if (!endsInSeason(title)) return false;
+    if (titleSeasonNumber(originalTitle) !== null && !endsInSeason(originalTitle!)) return false;
+    const listed = candidate.snapshot.seasons.find((s) => s.season === season);
+    if (listed?.airYear == null || placeEntrySeason(candidate, true)?.season !== season)
+      return false;
+    if (!(await premierePlacesEntry(candidate, signal))) return false;
+    const placed = await placeEntryByPremiere(candidate, true, signal);
+    return placed !== null && "placement" in placed && placed.placement.season === season;
+  };
+  /**
    * Whether this entry is a season of `candidate`, a series another media holds confirmed, that
    * TMDB names by the entry's own title and number after the show was renamed
-   * (`renamedSeasonOfEntry`, #625), and premiered the day that season began: 「奔跑吧 第一季」 is
-   * tv:98031's S5 「奔跑吧 第1季」. The parent's link and the season's year, count and name tell the
+   * (`renamedSeasonOfEntry`, #625), and premiered the day that season began, or up to a week
+   * before (`leadInDays`): 「奔跑吧 第一季」 is tv:98031's S5 「奔跑吧 第1季」, and 「奔跑吧 第四季」, dated
+   * 2020-05-22 on Douban, its S8 from 2020-05-29 (#665). The parent's link and the season's year, count and name tell the
    * series apart as on TMDB's own numbering (`isPlacedSeasonOfConfirmedParent`).
    */
   const isRenamedSeasonOfConfirmedParent = async (
@@ -3573,7 +3657,7 @@ function createTmdbLookup(
       names: candidate.seasonNames,
       seriesTitles: [],
     });
-    if (season === null || !(await premierePlacesEntry(candidate, signal))) return false;
+    if (season === null || !(await isConfirmedParentOnce(candidate))) return false;
     const placed = await placeEntryByPremiere(candidate, true, signal);
     return placed !== null && "placement" in placed && placed.placement.season === season;
   };
@@ -3822,26 +3906,77 @@ function createTmdbLookup(
    * Whether `range`, already checked against TMDB's dates (`checkEntryRange`), is where this
    * 「X 年番N」 belongs on `candidate`, the 「X」 another media holds confirmed on one regular season
    * (`planAnnualPartOnParent`), after the parts that media already has
-   * (`annualPartFollowsHeldParts`, #638): 「遮天 年番2」 is tv:224839's S1 E53–104 after 年番1. The
+   * (`annualPartFollowsHeldParts`, #638): 「遮天 年番2」 is tv:224839's S1 E53–104 after 年番1. Or,
+   * on any regular season, the range its alias names right after them (`annualPartFillsHeldGap`,
+   * #667): 「斗破苍穹 年番2」 is tv:79481's S5 E53–105. The
    * parent's link and the exact range tell the series apart as a placed season does
-   * (`isPlacedSeasonOfConfirmedParent`): a search for 「遮天」 is always cut short.
+   * (`isPlacedSeasonOfConfirmedParent`): a search for 「遮天」 is always cut short. Says which of the
+   * two it is, `counted` or `gap`, or null.
    */
   const isAnnualPartOfConfirmedParent = async (
     candidate: TmdbIdentityDetails,
     range: { season: number; firstEpisode: number },
-  ) => {
+  ): Promise<"counted" | "gap" | null> => {
     const holder = ctx.media.type === "tv" ? await loadConfirmedHolder(candidate) : null;
-    if (!holder) return false;
+    if (!holder) return null;
     // The parent's stored seasons may lag behind TMDB's.
     const parent = { ...holder, seasons: candidate.snapshot.seasons };
     const entry = { ...entrySide, aliases: source.aliases };
     const plan = planAnnualPartOnParent(entry, parent);
-    return (
+    if (
       plan.ok &&
       plan.season === range.season &&
       plan.firstEpisode === range.firstEpisode &&
       annualPartFollowsHeldParts(entry, parent, plan)
-    );
+    )
+      return "counted";
+    return annualPartFillsHeldGap(entry, parent, range) ? "gap" : null;
+  };
+  /**
+   * Whether the media holding `candidate` has every season before this entry's in the same catalog,
+   * titled as the entry is (#666): 「剑来 第三季」 (2027, 0 集) after 「剑来 第一季」 and 「剑来 第二季」 on
+   * tv:259537's S1 and S2. Douban often lists an announced season with one title and no credits;
+   * that the parent's own entries count up to it then says it is the same show. Only when:
+   * - the entry's title, and its original title if it names a season, end in `season` explicitly,
+   *   and the title before it is exactly `candidate`'s;
+   * - one media holds `candidate` confirmed, on TMDB's numbering, and each season before `season`
+   *   has exactly one entry of the catalog there: confirmed, unflagged, from E1, on no other
+   *   season, and titled with the same title and that season's number;
+   * - no entry of the catalog is on `season` itself;
+   * - Douban and TMDB both say animation, or both say not: a live-action remake shares the title.
+   */
+  const continuesHeldSeasons = async (candidate: TmdbIdentityDetails, season: number) => {
+    const { title, originalTitle } = ctx.media.snapshot;
+    const own = titleSeasonSuffix(title);
+    if (!own?.explicit || own.season !== season || season < 2) return false;
+    if ((titleSeasonNumber(originalTitle) ?? season) !== season) return false;
+    const base = normalizeTitleForComparison(own.base);
+    if (base.length < 2 || base !== normalizeTitleForComparison(candidate.snapshot.title))
+      return false;
+    if (source.animation === undefined || source.animation !== candidate.animation) return false;
+    const catalogs = source.catalogSources.map((c) => c.namespace);
+    const holder = catalogs.length === 1 ? await loadConfirmedHolder(candidate) : null;
+    if (holder?.baseline !== "tmdb") return false;
+    const entries = holder.associations.filter((a) => a.namespace === catalogs[0]);
+    const on = (n: number) => entries.filter((a) => a.segments.some((s) => s.season === n));
+    // One without segments covers the whole show: it leaves no season free.
+    if (entries.some((a) => a.segments.length === 0) || on(season).length > 0) return false;
+    return Array.from({ length: season - 1 }, (_, i) => i + 1).every((n) => {
+      const held = on(n);
+      const suffix = titleSeasonSuffix(held[0]?.title);
+      return (
+        held.length === 1 &&
+        held[0]!.status === "confirmed" &&
+        held[0]!.needsReview !== true &&
+        held[0]!.segments.every(
+          (s) => s.season === n && s.baseline === "tmdb" && s.needsReview !== true,
+        ) &&
+        held[0]!.segments.some((s) => s.episodeStart === 1) &&
+        suffix?.explicit === true &&
+        suffix.season === n &&
+        normalizeTitleForComparison(suffix.base) === base
+      );
+    });
   };
   const arcParts = new Map<string, Promise<ArcPartPlacement | null>>();
   /**
@@ -3970,7 +4105,7 @@ function createTmdbLookup(
       seriesTitle === null
         ? source
         : { ...source, aliases: source.aliases.map((alias) => asSeriesTitle(alias) ?? alias) };
-    const evaluate = async (undatedSeason: boolean) =>
+    const evaluate = async (undatedSeason: boolean, continuesHeld = false) =>
       evaluateTmdbIdentityMatch(
         media,
         seriesSource,
@@ -3982,6 +4117,7 @@ function createTmdbLookup(
         placedSeason && (await isConfirmedParentOnce(candidate)),
         placedSeason ? season : null,
         undatedSeason,
+        continuesHeld,
       );
     let match = await evaluate(false);
     // Only a submission whose years don't meet rests on the undated season (#576), be it named by
@@ -3992,6 +4128,14 @@ function createTmdbLookup(
       placedSeason &&
       (numbered?.season === season || (await placesOnUndatedSeason(candidate, season)));
     if (undatedSeason) match = await evaluate(true);
+    // One title and no credits: the parent's own earlier seasons have to lead up to it (#666).
+    const continuesHeld =
+      undatedSeason &&
+      !numbered &&
+      "reason" in match &&
+      match.reason === "year_mismatch" &&
+      (await continuesHeldSeasons(candidate, season!));
+    if (continuesHeld) match = await evaluate(true, true);
     // On a season TMDB has only announced, a counted entry's rivals can't be told apart by the
     // season either, whatever the years (#628).
     const announcedSeason =
@@ -4000,7 +4144,7 @@ function createTmdbLookup(
     const byTitle = match.matchedBy === "title";
     let seasonPlaced = placedSeason;
     let parentPlaced = false;
-    let annualPart = false;
+    let annualPart: "counted" | "gap" | null = null;
     if (byTitle) {
       // A hit found but not yet inspected is inspected now, so it is judged as a rival (#271).
       await inspectUncheckedCandidates(budget);
@@ -4008,13 +4152,19 @@ function createTmdbLookup(
         (await isPlacedSeasonOfConfirmedParent(candidate)) ||
         (await isRenamedSeasonOfConfirmedParent(candidate, budget.signal));
       annualPart =
-        entryRange !== null && (await isAnnualPartOfConfirmedParent(candidate, entryRange));
+        entryRange === null ? null : await isAnnualPartOfConfirmedParent(candidate, entryRange);
       // An earlier part on the parent tells the series apart like a placed season does (#584).
       if (
         truncated &&
         !parentPlaced &&
         !annualPart &&
+        !continuesHeld &&
         seriesPart === null &&
+        !(
+          placedSeason &&
+          entryRange === null &&
+          (await isPremieredNamedSeasonOfConfirmedParent(candidate, season, budget.signal))
+        ) &&
         !(await isNamedPartOfConfirmedParent(candidate))
       )
         return { reason: "incomplete_tmdb_search" };
@@ -4057,6 +4207,25 @@ function createTmdbLookup(
           return { reason: "ambiguous_tmdb_find" };
         continue;
       }
+      // No rival either: a show TMDB lists nothing aired of, beside a later season of the parent's (#666), or
+      // one too short for the yearly part the parent leaves room for (#667).
+      const entrySeason = ctx.media.snapshot.seasons.find((s) => s.season > 0);
+      if (
+        (continuesHeld && hasOnlyPlaceholderSeasons(other)) ||
+        (byTitle &&
+          annualPart === "gap" &&
+          entrySeason?.airYear != null &&
+          (await isTooShortForAnnualPart(
+            other,
+            { airYear: entrySeason.airYear, episodeCount: entrySeason.episodeCount },
+            (n) => seasonEndedYearBefore(other, n, budget.signal),
+          )))
+      ) {
+        const rival = evaluateTmdbIdentityMatch(ctx.media, source, finds, other);
+        if ("matchedBy" in rival && rival.matchedBy !== "title")
+          return { reason: "ambiguous_tmdb_find" };
+        continue;
+      }
       if (
         byTitle &&
         (undatedSeason || announcedSeason) &&
@@ -4064,13 +4233,13 @@ function createTmdbLookup(
       )
         return { reason: "ambiguous_tmdb_find" };
       // A rival the same placement rules reach has the same evidence the submission relied on.
+      // Beside a part that fills a gap, one with any episode of the entry's year counts, as well as
+      // one listing the first episode undated.
       const rivalRange =
         entryRange !== null &&
-        (await couldHoldEntryRange(
-          other,
-          budget.signal,
-          annualPart ? entryRange.firstEpisode : null,
-        ));
+        ((annualPart !== "counted" && (await couldHoldEntryRange(other, budget.signal))) ||
+          (annualPart !== null &&
+            (await couldHoldEntryRange(other, budget.signal, entryRange.firstEpisode))));
       // The submission holds the entry on the season its title names; a rival without that season,
       // sharing fewer of the entry's titles than the submission, reaches it only through another
       // season of the entry's year and count (#483). One sharing as many (a same-name remake,
