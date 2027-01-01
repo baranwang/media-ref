@@ -109,7 +109,11 @@ import {
   tmdbSeasonNamePlacement,
   tmdbSeasonStructure,
 } from "./duplicate-merge-policy.ts";
-import { ANNUAL_PART_SUFFIX } from "./annual-part.ts";
+import {
+  ANNUAL_PART_SUFFIX,
+  annualPartFollowsHeldParts,
+  planAnnualPartOnParent,
+} from "./annual-part.ts";
 import {
   comparableExternalId,
   IDENTITY_NAMESPACES,
@@ -3196,11 +3200,14 @@ function createTmdbLookup(
    * Whether `rival` could hold this entry as a yearly part as well: one of its regular seasons
    * lists an episode after its first that first aired in the entry's year. A rival with that much
    * range evidence is judged as the submission was, so a parent title without 「年番N」 or an earlier
-   * start year does not rule it out (#241).
+   * start year does not rule it out (#241). With `firstEpisode`, the episode a verified 年番 starts
+   * at (`isAnnualPartOfConfirmedParent`), only a season that lists that one, dated in the entry's
+   * year or not at all: 「遮天」 tv:278875 (2025, 60 集) has no E105 for 年番3 (#638).
    */
   const couldHoldEntryRange = async (
     rival: TmdbIdentityDetails,
     signal: AbortSignal,
+    firstEpisode: number | null = null,
   ): Promise<boolean> => {
     const own = ctx.media.snapshot.seasons.filter((s) => s.season > 0);
     const entryYear = own.length === 1 ? own[0]!.airYear : null;
@@ -3214,8 +3221,11 @@ function createTmdbLookup(
       // Unknown episodes can't rule the rival out.
       if (!episodes) return true;
       if (
-        episodes.some(
-          (e) => e.episode > 1 && e.airDate !== null && Number(e.airDate.slice(0, 4)) === entryYear,
+        episodes.some((e) =>
+          firstEpisode === null
+            ? e.episode > 1 && e.airDate !== null && Number(e.airDate.slice(0, 4)) === entryYear
+            : e.episode === firstEpisode &&
+              (e.airDate === null || Number(e.airDate.slice(0, 4)) === entryYear),
         )
       )
         return true;
@@ -3790,6 +3800,49 @@ function createTmdbLookup(
       listed.airYear == null || entryYear === null || Math.abs(listed.airYear - entryYear) <= 1
     );
   };
+  /** The one other media that holds `candidate`'s TMDB ID confirmed, or null. */
+  const loadConfirmedHolder = async (candidate: TmdbIdentityDetails) => {
+    const holders = await ctx.db
+      .selectFrom("associations")
+      .innerJoin("media", "media.id", "associations.media_id")
+      .select("media.id")
+      .where("associations.is_external_id", "=", true)
+      .where("associations.namespace", "=", "tmdb")
+      .where("associations.native_id", "=", candidate.externalIds.tmdb ?? "")
+      .where("associations.status", "=", "confirmed")
+      .where("associations.media_id", "!=", ctx.media.id)
+      .where("media.merged_into_media_id", "is", null)
+      .where("media.type", "=", ctx.media.type)
+      .execute();
+    return holders.length === 1
+      ? loadMediaMergeCandidateSnapshotInTx(ctx.db, holders[0]!.id)
+      : null;
+  };
+  /**
+   * Whether `range`, already checked against TMDB's dates (`checkEntryRange`), is where this
+   * 「X 年番N」 belongs on `candidate`, the 「X」 another media holds confirmed on one regular season
+   * (`planAnnualPartOnParent`), after the parts that media already has
+   * (`annualPartFollowsHeldParts`, #638): 「遮天 年番2」 is tv:224839's S1 E53–104 after 年番1. The
+   * parent's link and the exact range tell the series apart as a placed season does
+   * (`isPlacedSeasonOfConfirmedParent`): a search for 「遮天」 is always cut short.
+   */
+  const isAnnualPartOfConfirmedParent = async (
+    candidate: TmdbIdentityDetails,
+    range: { season: number; firstEpisode: number },
+  ) => {
+    const holder = ctx.media.type === "tv" ? await loadConfirmedHolder(candidate) : null;
+    if (!holder) return false;
+    // The parent's stored seasons may lag behind TMDB's.
+    const parent = { ...holder, seasons: candidate.snapshot.seasons };
+    const entry = { ...entrySide, aliases: source.aliases };
+    const plan = planAnnualPartOnParent(entry, parent);
+    return (
+      plan.ok &&
+      plan.season === range.season &&
+      plan.firstEpisode === range.firstEpisode &&
+      annualPartFollowsHeldParts(entry, parent, plan)
+    );
+  };
   const arcParts = new Map<string, Promise<ArcPartPlacement | null>>();
   /**
    * Where this entry goes on `candidate` when its title names a later part of the arc TMDB calls
@@ -3816,22 +3869,7 @@ function createTmdbLookup(
         (s) => titlesWithoutPlacedArcPart([ctx.media.snapshot.title], s.season, names).length > 0,
       );
       if (!arcSeason) return null;
-      const holders = await ctx.db
-        .selectFrom("associations")
-        .innerJoin("media", "media.id", "associations.media_id")
-        .select("media.id")
-        .where("associations.is_external_id", "=", true)
-        .where("associations.namespace", "=", "tmdb")
-        .where("associations.native_id", "=", key)
-        .where("associations.status", "=", "confirmed")
-        .where("associations.media_id", "!=", ctx.media.id)
-        .where("media.merged_into_media_id", "is", null)
-        .where("media.type", "=", ctx.media.type)
-        .execute();
-      const holder =
-        holders.length === 1
-          ? await loadMediaMergeCandidateSnapshotInTx(ctx.db, holders[0]!.id)
-          : null;
+      const holder = await loadConfirmedHolder(candidate);
       if (!holder) return null;
       // TMDB unread: the open range decides, as in the merge.
       const unread = (error: unknown) => {
@@ -3962,16 +4000,20 @@ function createTmdbLookup(
     const byTitle = match.matchedBy === "title";
     let seasonPlaced = placedSeason;
     let parentPlaced = false;
+    let annualPart = false;
     if (byTitle) {
       // A hit found but not yet inspected is inspected now, so it is judged as a rival (#271).
       await inspectUncheckedCandidates(budget);
       parentPlaced =
         (await isPlacedSeasonOfConfirmedParent(candidate)) ||
         (await isRenamedSeasonOfConfirmedParent(candidate, budget.signal));
+      annualPart =
+        entryRange !== null && (await isAnnualPartOfConfirmedParent(candidate, entryRange));
       // An earlier part on the parent tells the series apart like a placed season does (#584).
       if (
         truncated &&
         !parentPlaced &&
+        !annualPart &&
         seriesPart === null &&
         !(await isNamedPartOfConfirmedParent(candidate))
       )
@@ -4022,7 +4064,13 @@ function createTmdbLookup(
       )
         return { reason: "ambiguous_tmdb_find" };
       // A rival the same placement rules reach has the same evidence the submission relied on.
-      const rivalRange = entryRange !== null && (await couldHoldEntryRange(other, budget.signal));
+      const rivalRange =
+        entryRange !== null &&
+        (await couldHoldEntryRange(
+          other,
+          budget.signal,
+          annualPart ? entryRange.firstEpisode : null,
+        ));
       // The submission holds the entry on the season its title names; a rival without that season,
       // sharing fewer of the entry's titles than the submission, reaches it only through another
       // season of the entry's year and count (#483). One sharing as many (a same-name remake,
