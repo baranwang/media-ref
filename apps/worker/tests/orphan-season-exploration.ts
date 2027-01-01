@@ -93,14 +93,19 @@ const yearOf = (date: string | null) => (date ? Number(date.slice(0, 4)) : null)
 const weeksAfter = (from: string, weeks: number) =>
   new Date(Date.parse(from) + weeks * 7 * 86_400_000).toISOString().slice(0, 10);
 
-/** Call it in a `describe`: it drops the test's databases after each test. */
+/**
+ * Call it in a `describe`. Each run drops the database of the one before, as a test with many cases
+ * would otherwise use up the server's connections; the last is dropped after the test.
+ */
 export function orphanSeasonExploration() {
   const handles: TestDbHandle[] = [];
-  afterEach(async () => {
+  const cleanup = async () => {
     while (handles.length > 0) await handles.pop()?.cleanup();
-  });
+  };
+  afterEach(cleanup);
 
   return async function explore(c: Case) {
+    await cleanup();
     const testDb = await createTestDb();
     handles.push(testDb);
     const db = testDb.writeDb;
