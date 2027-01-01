@@ -15,7 +15,7 @@
     "@connectrpc/connect": "catalog:",
     "@media-ref/client": "workspace:*",
     "@media-ref/ui": "workspace:*",
-    "expo": "~58.1.1",
+    "expo": "~58.1.5",
     "expo-clipboard": "~58.0.4",
     "expo-constants": "~58.0.16",
     "expo-font": "~58.0.12",
